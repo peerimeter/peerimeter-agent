@@ -378,6 +378,9 @@ func retryableTransportError(ctx context.Context, err error) bool {
 	if ctx.Err() != nil {
 		return false
 	}
+	if errors.Is(err, io.EOF) {
+		return true
+	}
 	var operationError *net.OpError
 	if errors.As(err, &operationError) {
 		return true

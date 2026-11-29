@@ -343,6 +343,19 @@ func TestRequestRetriesConnectionFailures(t *testing.T) {
 	}
 }
 
+func TestRetryableTransportErrorHandlesEOFButNotCancellation(t *testing.T) {
+	wrappedEOF := fmt.Errorf("connection closed before response headers: %w", io.EOF)
+	if !retryableTransportError(context.Background(), wrappedEOF) {
+		t.Fatal("wrapped EOF should be retried")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if retryableTransportError(ctx, wrappedEOF) {
+		t.Fatal("request cancellation should not be retried")
+	}
+}
+
 func TestDebugTransportErrorRedactsTokenFromMalformedStatusLine(t *testing.T) {
 	const token = "private-enrollment-token"
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

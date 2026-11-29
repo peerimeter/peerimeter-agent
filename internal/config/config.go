@@ -220,7 +220,7 @@ func validatePeer(index int, peer Peer, local []netip.Prefix, state *peerValidat
 		return invalid(field + ".endpoint must be a numeric unicast IP:port")
 	}
 	if previous, exists := state.endpoints[endpoint]; exists {
-		return invalid(fmt.Sprintf("%s.endpoint %s duplicates peers[%d].endpoint", field, endpoint, previous))
+		return invalid(fmt.Sprintf("%s.endpoint duplicates peers[%d].endpoint", field, previous))
 	}
 	state.endpoints[endpoint] = index
 	for _, own := range local {
