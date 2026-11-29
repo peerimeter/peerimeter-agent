@@ -68,3 +68,131 @@ func TestSyncDoesNotTakeOverAnExistingHostname(t *testing.T) {
 		t.Fatalf("Sync took over a hostname already owned by another entry:\n%s", data)
 	}
 }
+
+func TestSyncAcceptsLoopbackEndpoint(t *testing.T) {
+	path := t.TempDir() + "/hosts"
+	if err := os.WriteFile(path, []byte("127.0.0.1 localhost\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncAt(path, "net-a", "home", []Entry{{Name: "peer", Address: "127.0.0.1"}}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "peer.home # peerimeter:net-a") {
+		t.Fatalf("loopback endpoint was omitted:\n%s", data)
+	}
+}
+
+func TestSyncReportsNormalizedPeerNameCollision(t *testing.T) {
+	path := t.TempDir() + "/hosts"
+	if err := os.WriteFile(path, []byte("127.0.0.1 localhost\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	err := SyncAt(path, "net-a", "home", []Entry{{Name: "Peer", Address: "192.0.2.1"}, {Name: "peer", Address: "192.0.2.2"}})
+	if err == nil || !strings.Contains(err.Error(), "collide") {
+		t.Fatalf("SyncAt collision error = %v", err)
+	}
+	data, readErr := os.ReadFile(path)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if strings.Contains(string(data), "peerimeter:") {
+		t.Fatalf("collision partially changed hosts file:\n%s", data)
+	}
+}
+
+func TestSyncSerializesIndependentHostfileCalls(t *testing.T) {
+	path := t.TempDir() + "/hosts"
+	if err := os.WriteFile(path, []byte("127.0.0.1 localhost\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 2)
+	for _, item := range []struct{ network, peer, address string }{
+		{"net-a", "peer-a", "192.0.2.1"},
+		{"net-b", "peer-b", "192.0.2.2"},
+	} {
+		go func(item struct{ network, peer, address string }) {
+			done <- SyncAt(path, item.network, "home", []Entry{{Name: item.peer, Address: item.address}})
+		}(item)
+	}
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{"peer-a.home # peerimeter:net-a", "peer-b.home # peerimeter:net-b"} {
+		if !strings.Contains(string(data), expected) {
+			t.Fatalf("serialized updates lost %q:\n%s", expected, data)
+		}
+	}
+}
+
+func TestSyncClearsObsoleteRecordsWithEmptyPeerSet(t *testing.T) {
+	path := t.TempDir() + "/hosts"
+	if err := os.WriteFile(path, []byte("127.0.0.1 localhost\n192.0.2.8 peer.home # peerimeter:net-a\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncAt(path, "net-a", "home", nil); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "peerimeter:net-a") || !strings.Contains(string(data), "localhost") {
+		t.Fatalf("empty synchronization did not remove stale network records:\n%s", data)
+	}
+}
+
+func TestSyncPreservesHostsFileMode(t *testing.T) {
+	path := t.TempDir() + "/hosts"
+	if err := os.WriteFile(path, []byte("127.0.0.1 localhost\n"), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncAt(path, "net-a", "home", []Entry{{Name: "peer", Address: "192.0.2.1"}}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0640 {
+		t.Fatalf("hosts file mode = %#o, want %#o", got, 0640)
+	}
+}
+
+func TestSyncPreservesSymlinkedHostsTarget(t *testing.T) {
+	directory := t.TempDir()
+	target := directory + "/hosts.real"
+	path := directory + "/hosts"
+	if err := os.WriteFile(target, []byte("127.0.0.1 localhost\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := SyncAt(path, "net-a", "home", []Entry{{Name: "peer", Address: "192.0.2.1"}}); err != nil {
+		t.Fatal(err)
+	}
+	link, err := os.Readlink(path)
+	if err != nil || link != target {
+		t.Fatalf("hosts symlink target = %q, %v; want %q", link, err, target)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "peer.home # peerimeter:net-a") {
+		t.Fatalf("symlink target was not updated:\n%s", data)
+	}
+}

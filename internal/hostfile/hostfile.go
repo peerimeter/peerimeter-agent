@@ -5,10 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 
+	"github.com/gofrs/flock"
 	"github.com/txn2/txeh"
 )
 
@@ -44,10 +48,17 @@ func RemoveAllAt(path string) error { return removeAllAt(path) }
 func removeAllAt(path string) error {
 	mu.Lock()
 	defer mu.Unlock()
+	path = resolvePath(path)
+	unlock, err := lock(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	h, err := open(path)
 	if err != nil {
 		return err
 	}
+	before := h.RenderHostsFile()
 	comments := []string{}
 	for _, line := range h.GetHostFileLines() {
 		if strings.HasPrefix(line.Comment, markerPrefix) {
@@ -55,10 +66,10 @@ func removeAllAt(path string) error {
 		}
 	}
 	h.RemoveByComments(comments)
-	if len(comments) == 0 {
+	if len(comments) == 0 || h.RenderHostsFile() == before {
 		return nil
 	}
-	return h.Save()
+	return save(path, h.RenderHostsFile())
 }
 
 // SyncAt is exposed for tests and callers using an alternate hosts file.
@@ -73,14 +84,22 @@ func syncAt(path, networkID, networkName string, entries []Entry) error {
 	marker := markerPrefix + networkID
 	mu.Lock()
 	defer mu.Unlock()
+	path = resolvePath(path)
+	unlock, err := lock(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	h, err := open(path)
 	if err != nil {
 		return err
 	}
+	before := h.RenderHostsFile()
 	h.RemoveByComment(marker)
+	seen := make(map[string]string, len(entries))
 	for _, entry := range entries {
 		address, err := netip.ParseAddr(entry.Address)
-		if err != nil || !address.IsGlobalUnicast() {
+		if err != nil || (!address.IsGlobalUnicast() && !address.IsLoopback()) {
 			continue
 		}
 		peerLabel, networkLabel := hostLabel(entry.Name), hostLabel(networkName)
@@ -94,9 +113,19 @@ func syncAt(path, networkID, networkName string, entries []Entry) error {
 		if hasUnownedHost(h, host, marker) {
 			continue
 		}
+		if existing, exists := seen[host]; exists {
+			if existing != address.String() {
+				return fmt.Errorf("peer names collide at hosts entry %q", host)
+			}
+			continue
+		}
+		seen[host] = address.String()
 		h.AddHostWithComment(address.String(), host, marker)
 	}
-	if err := h.Save(); err != nil {
+	if h.RenderHostsFile() == before {
+		return nil
+	}
+	if err := save(path, h.RenderHostsFile()); err != nil {
 		return fmt.Errorf("save system hosts file: %w", err)
 	}
 	return nil
@@ -122,6 +151,12 @@ func removeAt(path, marker string) error {
 	}
 	mu.Lock()
 	defer mu.Unlock()
+	path = resolvePath(path)
+	unlock, err := lock(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	h, err := open(path)
 	if err != nil {
 		return err
@@ -131,17 +166,101 @@ func removeAt(path, marker string) error {
 	if before == len(h.GetHostFileLines()) {
 		return nil
 	}
-	if err := h.Save(); err != nil {
+	if err := save(path, h.RenderHostsFile()); err != nil {
 		return fmt.Errorf("save system hosts file: %w", err)
 	}
 	return nil
 }
 
 func open(path string) (*txeh.Hosts, error) {
-	if path == "" {
-		return txeh.NewHostsDefault()
-	}
 	return txeh.NewHosts(&txeh.HostsConfig{ReadFilePath: path, WriteFilePath: path})
+}
+
+func resolvePath(path string) string {
+	if path != "" {
+		return path
+	}
+	if runtime.GOOS != "windows" {
+		return "/etc/hosts"
+	}
+	root := os.Getenv("SystemRoot")
+	if root == "" {
+		root = `C:\Windows`
+	}
+	return filepath.Join(root, "System32", "drivers", "etc", "hosts")
+}
+
+func lock(path string) (func(), error) {
+	fileLock := flock.New(path+".peerimeter.lock", flock.SetPermissions(0600))
+	if err := fileLock.Lock(); err != nil {
+		_ = fileLock.Close()
+		return nil, fmt.Errorf("lock system hosts file: %w", err)
+	}
+	return func() {
+		_ = fileLock.Unlock()
+		_ = fileLock.Close()
+	}, nil
+}
+
+func save(path, content string) error {
+	old, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	linkInfo, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if linkInfo.Mode()&os.ModeSymlink != 0 {
+		return writeInPlace(path, []byte(content), old)
+	}
+	temporary, err := os.CreateTemp(filepath.Dir(path), ".peerimeter-hosts-*")
+	if err != nil {
+		return err
+	}
+	temporaryPath := temporary.Name()
+	defer os.Remove(temporaryPath)
+	if err := temporary.Chmod(info.Mode().Perm()); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := copyOwner(temporary, info); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if _, err := temporary.WriteString(content); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(temporaryPath, path); err != nil {
+		return writeInPlace(path, []byte(content), old)
+	}
+	return nil
+}
+
+func writeInPlace(path string, content, previous []byte) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
+		return err
+	}
+	_, writeErr := file.Write(content)
+	syncErr := file.Sync()
+	closeErr := file.Close()
+	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
+		return errors.Join(err, os.WriteFile(path, previous, 0))
+	}
+	return nil
 }
 
 func hostLabel(value string) string {

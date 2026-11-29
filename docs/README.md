@@ -250,8 +250,10 @@ as `<peer.name>.<network.name>` using the endpoint IP. Managed peer names come
 from the service node ID (by default the joining machine's hostname); for
 offline YAML, set `name` explicitly. The agent uses the cross-platform `txeh`
 library and comments each entry with its owning network so refresh, normal
-shutdown, and full uninstall remove only Peerimeter-managed lines. Hosts-file
-updates require administrator/root privileges. Labels are lowercased and
+shutdown, and full uninstall remove only Peerimeter-managed lines. It clears
+stale records on startup, serializes updates from multiple network runtimes,
+and stages file writes before replacing the hosts file. Hosts-file updates
+require administrator/root privileges. Labels are lowercased and
 normalized to DNS-safe ASCII; a pre-existing hostname owned by another hosts
 entry is left untouched. Peers without a name or current
 numeric endpoint are omitted; endpoint changes are refreshed every 30 seconds
