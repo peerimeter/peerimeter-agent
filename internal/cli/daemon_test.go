@@ -1,12 +1,16 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/peerimeter/peerimeter-agent/internal/logging"
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
 )
 
@@ -17,18 +21,43 @@ func TestDaemonSyncIntervalDefaultsToFiveMinutes(t *testing.T) {
 }
 
 func TestDaemonSyncArgsTargetActiveNetworkAndCarryDirectoryOverrides(t *testing.T) {
-	got := daemonSyncArgs(paths.Options{ConfigDir: "/config", StateDir: "/state", RuntimeDir: "/runtime"}, "network-1", false)
+	got := daemonSyncArgs(paths.Options{ConfigDir: "/config", StateDir: "/state", RuntimeDir: "/runtime"}, "network-1")
 	want := []string{"sync", "--network-id", "network-1", "--config-dir", "/config", "--state-dir", "/state", "--runtime-dir", "/runtime"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("daemonSyncArgs() = %#v; want %#v", got, want)
 	}
-	localOnly := daemonSyncArgs(paths.Options{}, "", false)
+	localOnly := daemonSyncArgs(paths.Options{}, "")
 	if !reflect.DeepEqual(localOnly, []string{"sync"}) {
 		t.Fatalf("daemonSyncArgs() without a joined network = %#v; want local sync", localOnly)
 	}
-	jsonSync := daemonSyncArgs(paths.Options{}, "network-1", true)
-	if !reflect.DeepEqual(jsonSync, []string{"sync", "--json", "--network-id", "network-1"}) {
-		t.Fatalf("daemonSyncArgs() in JSON mode = %#v; want JSON sync arguments", jsonSync)
+}
+
+func TestDaemonSyncResultUsesTimestampedInfoLog(t *testing.T) {
+	var output bytes.Buffer
+	handler, err := logging.NewDaemonHandler("console", &output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(handler))
+	defer slog.SetDefault(previous)
+
+	if err := logDaemonSyncResult("Synced 1 network and 3 peers: home.\n"); err != nil {
+		t.Fatal(err)
+	}
+	line := output.String()
+	if !strings.Contains(line, " INFO Synced 1 network and 3 peers: home.\n") {
+		t.Fatalf("daemon sync log = %q; want timestamped INFO summary", line)
+	}
+	timestamp, _, _ := strings.Cut(line, " ")
+	if _, err := time.Parse(time.RFC3339, timestamp); err != nil {
+		t.Fatalf("daemon sync log timestamp %q is not RFC3339: %v", timestamp, err)
+	}
+}
+
+func TestDaemonSyncResultRejectsEmptyOutput(t *testing.T) {
+	if err := logDaemonSyncResult(" \n"); err == nil {
+		t.Fatal("logDaemonSyncResult() should reject an empty summary")
 	}
 }
 
