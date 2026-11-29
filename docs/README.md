@@ -650,8 +650,10 @@ diagnostic details, along with the captured source stack trace:
 peerimeter-agent validate-config --config ./peer-a.yaml --debug
 ```
 
-Resource paths and stack traces are omitted by default. Config values and private
-key contents remain excluded from validation errors.
+Resource paths and stack traces are omitted by default. Duplicate peer endpoint
+errors include the conflicting IP:port and peer indexes to identify the
+collision. Other config values and private key contents remain excluded from
+validation errors.
 
 ## Verification
 
