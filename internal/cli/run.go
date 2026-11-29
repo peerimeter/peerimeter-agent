@@ -25,6 +25,20 @@ func withJSONStderrLogger(enabled bool) (func(), error) {
 	return func() { slog.SetDefault(previous) }, nil
 }
 
+func withDaemonStderrLogger(jsonOutput bool) (func(), error) {
+	format := os.Getenv(logging.FormatEnv)
+	if jsonOutput {
+		format = "json"
+	}
+	handler, err := logging.NewDaemonHandler(format, os.Stderr)
+	if err != nil {
+		return nil, err
+	}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(handler))
+	return func() { slog.SetDefault(previous) }, nil
+}
+
 func newRunCommand(app *application) *cobra.Command {
 	var path, override, operator, networkID string
 	var manageHosts bool

@@ -17,14 +17,18 @@ func TestDaemonSyncIntervalDefaultsToFiveMinutes(t *testing.T) {
 }
 
 func TestDaemonSyncArgsTargetActiveNetworkAndCarryDirectoryOverrides(t *testing.T) {
-	got := daemonSyncArgs(paths.Options{ConfigDir: "/config", StateDir: "/state", RuntimeDir: "/runtime"}, "network-1")
+	got := daemonSyncArgs(paths.Options{ConfigDir: "/config", StateDir: "/state", RuntimeDir: "/runtime"}, "network-1", false)
 	want := []string{"sync", "--network-id", "network-1", "--config-dir", "/config", "--state-dir", "/state", "--runtime-dir", "/runtime"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("daemonSyncArgs() = %#v; want %#v", got, want)
 	}
-	localOnly := daemonSyncArgs(paths.Options{}, "")
+	localOnly := daemonSyncArgs(paths.Options{}, "", false)
 	if !reflect.DeepEqual(localOnly, []string{"sync"}) {
 		t.Fatalf("daemonSyncArgs() without a joined network = %#v; want local sync", localOnly)
+	}
+	jsonSync := daemonSyncArgs(paths.Options{}, "network-1", true)
+	if !reflect.DeepEqual(jsonSync, []string{"sync", "--json", "--network-id", "network-1"}) {
+		t.Fatalf("daemonSyncArgs() in JSON mode = %#v; want JSON sync arguments", jsonSync)
 	}
 }
 
