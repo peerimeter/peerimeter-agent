@@ -281,10 +281,10 @@ func (runner *managedRunner) syncHostsLocked(ctx context.Context) error {
 		}
 		entries = append(entries, hostfile.Entry{Name: name, Address: endpoint.Addr().String()})
 	}
-	if len(entries) == 0 && !runner.hostsManaged {
+	if runner.currentDesired.Config.Network.Name == "" {
 		return nil
 	}
-	if err := hostfile.Sync(runner.desired.Config.Network.ID, runner.desired.Config.Network.Name, entries); err != nil {
+	if err := hostfile.Sync(runner.desired.Config.Network.ID, runner.currentDesired.Config.Network.Name, entries); err != nil {
 		return err
 	}
 	runner.hostsManaged = len(entries) > 0
