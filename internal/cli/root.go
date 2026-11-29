@@ -105,11 +105,19 @@ func executeWithEnvironment(ctx context.Context, args []string, out, errOut io.W
 	} else {
 		logger := slog.New(handler)
 		if app.debug {
-			if trace, ok := diagnostic.StackTrace(err); ok {
-				logger.Error(err.Error(), "stacktrace", trace)
-			} else {
-				logger.Error(err.Error())
+			var attrs []any
+			if resource, detail, ok := diagnostic.Resource(err); ok {
+				if resource != "" {
+					attrs = append(attrs, "resource", resource)
+				}
+				if detail != "" {
+					attrs = append(attrs, "detail", detail)
+				}
 			}
+			if trace, ok := diagnostic.StackTrace(err); ok {
+				attrs = append(attrs, "stacktrace", trace)
+			}
+			logger.Error(err.Error(), attrs...)
 		} else {
 			logger.Error(err.Error())
 		}
@@ -181,7 +189,7 @@ Use "peerimeter-agent info" to view environment variables and resolved directori
 	root.SetOut(app.out)
 	root.PersistentFlags().StringVar(&app.color, "color", "auto", "Color mode: auto, always or never (auto respects NO_COLOR)")
 	root.PersistentFlags().BoolVar(&app.jsonOutput, "json", false, "Use JSON output and structured logs where supported")
-	root.PersistentFlags().BoolVar(&app.debug, "debug", false, "include captured stack trace and service API response details on errors")
+	root.PersistentFlags().BoolVar(&app.debug, "debug", false, "include concrete resource paths, captured stack trace, and service API response details on errors")
 	var showHidden bool
 	root.Flags().BoolVar(&showHidden, "all", false, "List all commands, including hidden commands")
 	defaultHelp := root.HelpFunc()
