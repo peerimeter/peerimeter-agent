@@ -629,8 +629,8 @@ always` to force ANSI; automatic color respects `NO_COLOR` and pipes.
 
 Runtime logs use concise console formatting by default: uppercase level,
 message and `key=value` attributes, without timestamps. Daemon logs include an
-RFC3339 timestamp and never use ANSI colors; daemon sync summaries are written
-to stdout. For example, `ERROR unknown error param1=test`. Other command levels
+RFC3339 timestamp and never use ANSI colors; successful daemon sync summaries
+are logged at `INFO` with the same timestamped format. For example, `ERROR unknown error param1=test`. Other command levels
 are colored when stderr is an interactive terminal. Set `PEERIMETER_LOG_FORMAT` to `text` for uncolored
 console output or `json` for structured JSON logs. Console mode respects
 `NO_COLOR` and does not emit ANSI codes when output is piped:
