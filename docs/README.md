@@ -38,7 +38,9 @@ the Nix-on-Droid app shares with Termux. Use `--hosts-file PATH` to select a
 different file. The app's DNS forwarder does not yet read these records, so
 hostname resolution is not available yet. Android cannot reconcile peer or
 interface configuration changes in place; stop the tunnel and run it again to
-apply a changed configuration. Android is not part of the native CI matrix.
+apply a changed configuration. Android `status` returns a single snapshot and
+does not support `--network` or `--watch`. Android is not part of the native CI
+matrix.
 
 ## Quick start from source
 
@@ -423,7 +425,7 @@ does not guarantee reachability.
 
 | Command | Output or action |
 | --- | --- |
-| `status` | Readable state for all configured networks and native service installation/running state; `--network` selects one and `--watch` requires a selection when ambiguous |
+| `status` | Readable state for configured networks and native service state; `--network` selects one and `--watch` requires a selection when ambiguous. Android returns a single snapshot and supports neither option |
 | `wg` / `wg show` | WireGuard interface and peer listing for all configured networks; `--network` selects one |
 | `stop` | Stop all configured tunnels; `--network` selects one |
 | `sync` | Refresh all joined network registrations and peer lists; `--network-id` selects one |

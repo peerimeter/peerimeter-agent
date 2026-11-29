@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 
 	"golang.org/x/term"
@@ -72,10 +73,33 @@ func Execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 func ExecuteWithEnvironment(ctx context.Context, args []string, out, errOut io.Writer, settings config.Environment) int {
 	backend, err := platform.SelectBackend(os.Getenv("PEERIMETER_WG_BACKEND"), os.Getenv("TERMUX_APP__PACKAGE_NAME"))
 	if err != nil {
-		writeCLIError(errOut, settings.LogFormat, err)
+		format := settings.LogFormat
+		if requestedJSONOutput(args) {
+			format = "json"
+		}
+		writeCLIError(errOut, format, err)
 		return 2
 	}
 	return executeWithEnvironment(ctx, args, out, errOut, backend, settings)
+}
+
+func requestedJSONOutput(args []string) bool {
+	requested := false
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		switch arg {
+		case "--json":
+			requested = true
+		default:
+			if strings.HasPrefix(arg, "--json=") {
+				value, err := strconv.ParseBool(strings.TrimPrefix(arg, "--json="))
+				requested = err == nil && value
+			}
+		}
+	}
+	return requested
 }
 
 func writeCLIError(out io.Writer, format string, err error) {

@@ -24,7 +24,7 @@ default. Symbolic-link checks and private key file checks remain enabled.
 | `daemon` | Run configured networks, sync joined networks at startup, then periodically; `--manage-hosts=false` disables hosts-file updates |
 | `join` | Enroll this agent in a service-managed network (`--token` or `--token-file`) |
 | `sync` | Refresh all joined networks or select one with `--network-id`; under `sudo`, detects managed credentials in the invoking user's state directory |
-| `status` | Show all local network tunnels and native service installation/running state; use `--network` to select one |
+| `status` | Show local tunnel status; native backends support `--network` and `--watch`, while Android returns one snapshot and supports neither |
 | `wg [show]` | Show all local WireGuard interfaces and peers |
 | `stop` | Stop all configured tunnels or select one with `--network` |
 | `service install` | Install and register the native OS service |
