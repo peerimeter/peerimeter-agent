@@ -251,21 +251,22 @@ not permit symbolic links or reparse points, and private key file checks remain
 in force. Leave this unset for normal use.
 
 An optional peer `name` supplies the hostname part of the system hosts entry.
-When an agent runs as a daemon, it records peers with a known WireGuard endpoint
-as `<peer.name>.<network.name>` using the endpoint IP. Managed peer names come
-from the service node ID (by default the joining machine's hostname); for
-offline YAML, set `name` explicitly. The agent uses the cross-platform `txeh`
-library and comments each entry with its owning network so refresh, normal
-shutdown, and full uninstall remove only Peerimeter-managed lines. It clears
-stale records on startup, serializes updates from multiple network runtimes,
-and stages file writes before replacing the hosts file. Hosts-file updates
-require administrator/root privileges. Labels are lowercased and normalized
-to DNS-safe ASCII. Labels longer than the DNS 63-byte limit are shortened
-with a stable identity-derived suffix. A peer name already present in an
-administrator entry is left untouched; collisions with another Peerimeter
-network are reported. Peers without a name or current
-numeric endpoint are omitted; endpoint changes are refreshed every 30 seconds
-and when managed configuration is reconciled.
+When an agent runs as a daemon, it records peers with a single-address
+WireGuard `AllowedIPs` prefix (`/32` or `/128`) as
+`<peer.name>.<network.name>` using that tunnel IP, not the peer's UDP endpoint.
+Managed peer names come from the service node ID (by default the joining
+machine's hostname); for offline YAML, set `name` explicitly. The agent uses the
+cross-platform `txeh` library and comments each entry with its owning network so
+refresh, normal shutdown, and full uninstall remove only Peerimeter-managed
+lines. It clears stale records on startup, serializes updates from multiple
+network runtimes, and stages file writes before replacing the hosts file.
+Hosts-file updates require administrator/root privileges. Labels are lowercased
+and normalized to DNS-safe ASCII. Labels longer than the DNS 63-byte limit are
+shortened with a stable identity-derived suffix. A peer name already present in
+an administrator entry is left untouched; collisions with another Peerimeter
+network are reported. Peers without a name or WireGuard host address are omitted;
+peer changes are refreshed every 30 seconds and when managed configuration is
+reconciled.
 
 ## Managed enrollment with join
 

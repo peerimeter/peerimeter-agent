@@ -47,10 +47,10 @@ sudo peerimeter-agent status
 ```
 
 Daemon mode also maintains marked hosts-file entries for named peers with
-known endpoints (`<peer-name>.<network-name>`). Managed peer names default to
-their service node IDs (normally hostnames); static YAML peers can set `name`.
-Entries are refreshed as endpoint state changes and removed on shutdown or
-full uninstall. This requires administrator/root privileges.
+WireGuard host addresses (`<peer-name>.<network-name>`). Managed peer names
+default to their service node IDs (normally hostnames); static YAML peers can
+set `name`. Entries are refreshed as peer state changes and removed on shutdown
+or full uninstall. This requires administrator/root privileges.
 
 ## Install
 
