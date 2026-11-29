@@ -382,6 +382,12 @@ affected network. Without the required metadata or overrides, sync returns an
 error instead of reloading local configuration. Manual overrides apply only to
 that invocation; scheduled daemon sync does not reuse them. Rejoin the network
 to save YAML metadata and restore scheduled sync.
+When `sync` runs through `sudo` without an explicit `--state-dir`, it checks
+the invoking user's standard XDG state directory for managed credentials if
+the root state directory has none. The credentials remain subject to the same
+private-file ownership, permission and ACL checks; the root command trusts only
+the UID supplied by `sudo`. Its local control requests continue to use the
+root runtime directory, matching a root-owned `run` or `daemon`.
 
 While the WireGuard tunnel owns its UDP listen port, `sync` cannot bind that
 port for a STUN probe. In that case it preserves the last registered public
@@ -440,6 +446,10 @@ and `runtime-dir/networks/`. Pass `--network <network-id>` to run one network.
 On Unix, when run as root through `sudo` with `SUDO_HOME` set and
 `$SUDO_HOME/.config/peerimeter-agent` present, `run` uses that directory by
 default; `--config-dir` overrides it.
+When `sync` runs through `sudo` without `--state-dir`, it also checks the
+invoking user's standard XDG state directory for saved managed-network
+credentials if none are present in the root state directory. It keeps using
+the root runtime directory to contact a root-owned agent.
 The commands read the directory at startup; restart the process after joining
 another network so it loads the new configuration.
 `status`, `wg`, and `stop` default to all configured networks. `status --watch`

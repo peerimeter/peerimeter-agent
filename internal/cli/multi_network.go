@@ -142,7 +142,7 @@ func runManagedConfigs(ctx context.Context, commandName, override, operator stri
 	}
 	if commandName == "run" || commandName == "daemon" {
 		installstate.TrustSudoUserForRun()
-		secret.TrustSudoUserForRun()
+		secret.TrustSudoUser()
 	}
 	for _, item := range configs {
 		if _, err := keycheck.LoadAndVerifyInterfaceKey(item.config); err != nil {

@@ -50,7 +50,7 @@ func staticCommandWithBackground(ctx context.Context, commandName, path, overrid
 	}
 	if commandName == "run" || commandName == "daemon" {
 		installstate.TrustSudoUserForRun()
-		secret.TrustSudoUserForRun()
+		secret.TrustSudoUser()
 	}
 	cfg, err := config.Load(path)
 	if err != nil {

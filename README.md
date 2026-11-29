@@ -22,7 +22,7 @@ default. Symbolic-link checks and private key file checks remain enabled.
 | `run` | Run every network YAML in `--config-dir` (or one with `--network`/`--config`); `--manage-hosts=false` disables hosts-file updates |
 | `daemon` | Run configured networks, sync joined networks at startup, then periodically; `--manage-hosts=false` disables hosts-file updates |
 | `join` | Enroll this agent in a service-managed network (`--token` or `--token-file`) |
-| `sync` | Refresh all joined networks or select one with `--network-id` |
+| `sync` | Refresh all joined networks or select one with `--network-id`; under `sudo`, detects managed credentials in the invoking user's state directory |
 | `status` | Show all local network tunnels and native service installation/running state; use `--network` to select one |
 | `wg [show]` | Show all local WireGuard interfaces and peers |
 | `stop` | Stop all configured tunnels or select one with `--network` |

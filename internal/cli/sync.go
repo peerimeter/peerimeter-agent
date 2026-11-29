@@ -6,14 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/discovery"
 	"github.com/peerimeter/peerimeter-agent/internal/local"
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
+	"github.com/peerimeter/peerimeter-agent/internal/secret"
 	"github.com/spf13/cobra"
 )
 
@@ -49,11 +53,15 @@ type syncOptions struct {
 }
 
 func runSync(ctx context.Context, app *application, opts syncOptions) error {
+	if runtime.GOOS != "windows" && os.Geteuid() == 0 && os.Getenv("SUDO_USER") != "" {
+		secret.TrustSudoUser()
+	}
 	layout, err := paths.Resolve(opts.dirs)
 	if err != nil {
 		return err
 	}
-	networks, err := managedNetworkIDs(layout.StateDir)
+	sudoStateDir, _ := sudoUserManagedStateDir()
+	layout, networks, err := syncStateLayout(layout, opts.dirs.StateDir != "", sudoStateDir)
 	if err != nil {
 		return err
 	}
@@ -86,6 +94,50 @@ func runSync(ctx context.Context, app *application, opts syncOptions) error {
 		return json.NewEncoder(originalOutput).Encode(map[string]string{"state": "reconciled", "network_id": selected[0]})
 	}
 	return json.NewEncoder(originalOutput).Encode(map[string]any{"state": "reconciled", "network_ids": selected})
+}
+
+func syncStateLayout(layout paths.Layout, stateDirExplicit bool, sudoStateDir string) (paths.Layout, []string, error) {
+	networks, err := managedNetworkIDs(layout.StateDir)
+	if err != nil {
+		return paths.Layout{}, nil, err
+	}
+	if len(networks) > 0 || stateDirExplicit || sudoStateDir == "" {
+		return layout, networks, nil
+	}
+	userNetworks, err := managedNetworkIDs(sudoStateDir)
+	if err != nil {
+		return paths.Layout{}, nil, err
+	}
+	if len(userNetworks) > 0 {
+		layout.StateDir = sudoStateDir
+		return layout, userNetworks, nil
+	}
+	return layout, networks, nil
+}
+
+func sudoUserManagedStateDir() (string, bool) {
+	if runtime.GOOS == "windows" || os.Geteuid() != 0 || os.Getenv("SUDO_USER") == "" {
+		return "", false
+	}
+	uid, err := strconv.ParseUint(os.Getenv("SUDO_UID"), 10, 32)
+	if err != nil || uid == 0 {
+		return "", false
+	}
+	account, err := user.LookupId(strconv.FormatUint(uid, 10))
+	if err != nil || !filepath.IsAbs(account.HomeDir) {
+		return "", false
+	}
+	return sudoUserStateDir(account.HomeDir, os.Getenv("XDG_STATE_HOME"))
+}
+
+func sudoUserStateDir(home, xdgStateHome string) (string, bool) {
+	if !filepath.IsAbs(home) {
+		return "", false
+	}
+	if !filepath.IsAbs(xdgStateHome) {
+		xdgStateHome = filepath.Join(home, ".local", "state")
+	}
+	return filepath.Join(xdgStateHome, "peerimeter-agent"), true
 }
 
 func syncManagedNetwork(ctx context.Context, app *application, opts syncOptions, layout paths.Layout, networkID string) error {

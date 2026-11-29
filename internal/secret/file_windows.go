@@ -9,8 +9,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// TrustSudoUserForRun is a no-op on Windows.
-func TrustSudoUserForRun() {}
+// TrustSudoUser is a no-op on Windows.
+func TrustSudoUser() {}
 
 func trustedSIDs() ([]*windows.SID, error) {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()

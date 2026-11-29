@@ -13,17 +13,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-var runTrustedUID atomic.Int64
+var trustedSudoUID atomic.Int64
 
-// TrustSudoUserForRun allows root's run command to read the invoking user's
-// private key while preserving the key's private mode and ACL checks.
-func TrustSudoUserForRun() {
+// TrustSudoUser allows a root command to read protected files owned by its
+// invoking sudo user while preserving private mode and ACL checks.
+func TrustSudoUser() {
 	if os.Geteuid() != 0 {
 		return
 	}
 	uid, err := strconv.ParseUint(os.Getenv("SUDO_UID"), 10, 32)
 	if err == nil && uid > 0 {
-		runTrustedUID.Store(int64(uid) + 1)
+		trustedSudoUID.Store(int64(uid) + 1)
 	}
 }
 
@@ -43,7 +43,7 @@ func openProtected(path string) (*os.File, error) {
 		f.Close()
 		return nil, diagnostic.WithResource(errors.New("private key: require a regular file without hard links (re-run with --debug to see the path)"), path, fmt.Sprintf("nlink=%d", st.Nlink))
 	}
-	ownerOK := st.Uid == uint32(os.Geteuid()) || os.Geteuid() == 0 && runTrustedUID.Load() > 0 && st.Uid == uint32(runTrustedUID.Load()-1)
+	ownerOK := st.Uid == uint32(os.Geteuid()) || os.Geteuid() == 0 && trustedSudoUID.Load() > 0 && st.Uid == uint32(trustedSudoUID.Load()-1)
 	if !ownerOK || st.Mode&0077 != 0 {
 		f.Close()
 		return nil, diagnostic.WithResource(
