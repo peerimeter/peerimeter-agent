@@ -268,36 +268,49 @@ function Verify-HistoricalRuntimeReuse {
     }
     $sharedRuntime = Join-Path $reuseRoot 'shared runtime'
     $processes = @()
+    $ownerProcesses = @($null, $null)
     try {
         $snapshots = @()
         for ($index=0; $index -lt 2; $index++) {
             $prefix = @($reuseInstallX,$reuseInstallY)[$index]
             $binary = Join-Path $prefix 'peerimeter-agent.exe'
             $ownState = Join-Path $reuseRoot "state $index"
-            # Start-Process joins ArgumentList entries into one command line;
-            # preserve quotes around every path, including those with spaces.
-            $arguments = @('run','--config',('"{0}"' -f $reuseConfig),'--state-dir',('"{0}"' -f $ownState),'--runtime-dir',('"{0}"' -f $sharedRuntime))
-            $process = Start-Process -FilePath $binary -ArgumentList $arguments -RedirectStandardOutput (Join-Path $reuseRoot "agent-$index.log") -RedirectStandardError (Join-Path $reuseRoot "agent-$index-error.log") -PassThru
-            $processes += $process
             $ready = $false
-            for ($attempt=0; $attempt -lt 60; $attempt++) {
-                $raw = & $agentExe status --json --runtime-dir $sharedRuntime 2>$null
-                if ($LASTEXITCODE -eq 0) { $snapshot=$raw | ConvertFrom-Json; if ($snapshot.state -eq 'running') { $ready=$true;break } }
-                if ($process.HasExited) {
-                    $stdoutPath = Join-Path $reuseRoot "agent-$index.log"
-                    $stderrPath = Join-Path $reuseRoot "agent-$index-error.log"
-                    $stdout = if (Test-Path -LiteralPath $stdoutPath) { (Get-Content -LiteralPath $stdoutPath -Tail 20) -join "`n" } else { '<no stdout>' }
-                    $stderr = if (Test-Path -LiteralPath $stderrPath) { (Get-Content -LiteralPath $stderrPath -Tail 20) -join "`n" } else { '<no stderr>' }
-                    throw "Historical-reuse native agent $index exited before readiness (exit=$($process.ExitCode)). stdout: $stdout stderr: $stderr"
+            for ($startAttempt=1; $startAttempt -le 2 -and -not $ready; $startAttempt++) {
+                # Start-Process joins ArgumentList entries into one command line;
+                # preserve quotes around every path, including those with spaces.
+                $arguments = @('run','--config',('"{0}"' -f $reuseConfig),'--state-dir',('"{0}"' -f $ownState),'--runtime-dir',('"{0}"' -f $sharedRuntime))
+                $stdoutPath = Join-Path $reuseRoot "agent-$index-attempt-$startAttempt.log"
+                $stderrPath = Join-Path $reuseRoot "agent-$index-attempt-$startAttempt-error.log"
+                $process = Start-Process -FilePath $binary -ArgumentList $arguments -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath -PassThru
+                $processes += $process
+                $retryDriverStart = $false
+                for ($attempt=0; $attempt -lt 60; $attempt++) {
+                    $raw = & $agentExe status --json --runtime-dir $sharedRuntime 2>$null
+                    if ($LASTEXITCODE -eq 0) { $snapshot=$raw | ConvertFrom-Json; if ($snapshot.state -eq 'running') { $ready=$true;break } }
+                    if ($process.HasExited) {
+                        $stdout = if (Test-Path -LiteralPath $stdoutPath) { (Get-Content -LiteralPath $stdoutPath -Tail 20) -join "`n" } else { '<no stdout>' }
+                        $stderr = if (Test-Path -LiteralPath $stderrPath) { (Get-Content -LiteralPath $stderrPath -Tail 20) -join "`n" } else { '<no stderr>' }
+                        if ($startAttempt -eq 1 -and $stderr -match '(?i)start WireGuardNT adapter: Access is denied') {
+                            Write-Output 'WireGuardNT adapter start was denied once; retrying the historical-runtime scenario after driver cleanup'
+                            $retryDriverStart = $true
+                            break
+                        }
+                        throw "Historical-reuse native agent $index exited before readiness (exit=$($process.ExitCode)). stdout: $stdout stderr: $stderr"
+                    }
+                    Start-Sleep -Milliseconds 500
                 }
-                Start-Sleep -Milliseconds 500
+                if ($ready) { break }
+                if (-not $retryDriverStart) { throw 'Historical-reuse native agent did not become ready' }
+                Start-Sleep -Seconds 2
             }
             if (-not $ready) { throw 'Historical-reuse native agent did not become ready' }
+            $ownerProcesses[$index] = $process
             $snapshots += $snapshot
             if ($index -eq 0) {
                 $firstMarker = (Get-FileHash -LiteralPath (Join-Path $sharedRuntime '.runtime')).Hash
                 & $agentExe stop --runtime-dir $sharedRuntime | Out-Null
-                if ($LASTEXITCODE -ne 0 -or -not $process.WaitForExit(30000) -or $process.ExitCode -ne 0) { throw 'Historical owner did not stop cleanly' }
+                if ($LASTEXITCODE -ne 0 -or -not $ownerProcesses[0].WaitForExit(30000) -or $ownerProcesses[0].ExitCode -ne 0) { throw 'Historical owner did not stop cleanly' }
                 for ($attempt=0; $attempt -lt 60; $attempt++) {
                     if (-not (Get-NetAdapter -Name $snapshot.interface_name -ErrorAction SilentlyContinue)) { break }
                     Start-Sleep -Milliseconds 500
@@ -312,9 +325,9 @@ function Verify-HistoricalRuntimeReuse {
         if ($LASTEXITCODE -ne 0) { Show-RecentRemovalDiagnostics; throw 'Historical-owner uninstall failed' }
         Confirm-RemovalReceipt $removed
         $live = & $agentExe status --json --runtime-dir $sharedRuntime | ConvertFrom-Json
-        if ($LASTEXITCODE -ne 0 -or $live.state -ne 'running' -or $live.interface_name -ne $snapshots[1].interface_name -or $processes[1].HasExited -or (Get-FileHash -LiteralPath $markerPath).Hash -ne $currentMarker) { throw 'Historical-owner uninstall damaged the newer installation runtime/adapter' }
+        if ($LASTEXITCODE -ne 0 -or $live.state -ne 'running' -or $live.interface_name -ne $snapshots[1].interface_name -or $ownerProcesses[1].HasExited -or (Get-FileHash -LiteralPath $markerPath).Hash -ne $currentMarker) { throw 'Historical-owner uninstall damaged the newer installation runtime/adapter' }
         & $agentExe stop --runtime-dir $sharedRuntime | Out-Null
-        if ($LASTEXITCODE -ne 0 -or -not $processes[1].WaitForExit(30000)) { throw 'New runtime owner failed to stop' }
+        if ($LASTEXITCODE -ne 0 -or -not $ownerProcesses[1].WaitForExit(30000)) { throw 'New runtime owner failed to stop' }
         $removed = & (Join-Path $reuseInstallY 'peerimeter-agent.exe') uninstall --json --yes --install-dir $reuseInstallY | ConvertFrom-Json
         if ($LASTEXITCODE -ne 0) { Show-RecentRemovalDiagnostics; throw 'New runtime owner cleanup failed' }
         Confirm-RemovalReceipt $removed
