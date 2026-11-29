@@ -26,6 +26,9 @@ import (
 
 func prepareUninstall(t *testing.T) (string, installstate.Profile) {
 	t.Helper()
+	removeHostsEntries := removePeerimeterHostsEntries
+	removePeerimeterHostsEntries = func() error { return nil }
+	t.Cleanup(func() { removePeerimeterHostsEntries = removeHostsEntries })
 	base, err := os.MkdirTemp("/tmp", "pm-uninstall-")
 	if err != nil {
 		t.Fatal(err)

@@ -2,6 +2,8 @@ package hostfile
 
 import (
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -163,6 +165,9 @@ func TestSyncClearsObsoleteRecordsWithEmptyPeerSet(t *testing.T) {
 }
 
 func TestSyncPreservesHostsFileMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not expose Unix permission bits for hosts files")
+	}
 	path := t.TempDir() + "/hosts"
 	if err := os.WriteFile(path, []byte("127.0.0.1 localhost\n"), 0640); err != nil {
 		t.Fatal(err)
@@ -196,7 +201,7 @@ func TestSyncPreservesSymlinkedHostsTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	link, err := os.Readlink(path)
-	if err != nil || link != target {
+	if err != nil || filepath.Clean(link) != filepath.Clean(target) {
 		t.Fatalf("hosts symlink target = %q, %v; want %q", link, err, target)
 	}
 	data, err := os.ReadFile(target)
