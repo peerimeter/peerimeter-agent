@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 type consoleAttr struct {
@@ -16,20 +17,29 @@ type consoleAttr struct {
 }
 
 type consoleHandler struct {
-	out    io.Writer
-	mu     *sync.Mutex
-	attrs  []consoleAttr
-	groups []string
+	out        io.Writer
+	mu         *sync.Mutex
+	timestamps bool
+	attrs      []consoleAttr
+	groups     []string
 }
 
 func newConsoleHandler(out io.Writer) *consoleHandler {
 	return &consoleHandler{out: out, mu: &sync.Mutex{}}
 }
 
+func newTimestampConsoleHandler(out io.Writer) *consoleHandler {
+	return &consoleHandler{out: out, mu: &sync.Mutex{}, timestamps: true}
+}
+
 func (h *consoleHandler) Enabled(context.Context, slog.Level) bool { return true }
 
 func (h *consoleHandler) Handle(_ context.Context, record slog.Record) error {
 	var line strings.Builder
+	if h.timestamps {
+		line.WriteString(record.Time.Format(time.RFC3339))
+		line.WriteByte(' ')
+	}
 	line.WriteString(strings.ToUpper(record.Level.String()))
 	line.WriteByte(' ')
 	line.WriteString(strings.NewReplacer("\r", `\r`, "\n", `\n`).Replace(record.Message))

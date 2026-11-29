@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -10,6 +12,30 @@ import (
 
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
 )
+
+func TestWriteSyncResultUsesSingleLineSummary(t *testing.T) {
+	var output bytes.Buffer
+	if err := writeSyncResult(&output, false, []string{"home", "work"}, 3); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := output.String(), "Synced 2 networks and 3 peers: home, work.\n"; got != want {
+		t.Fatalf("sync summary = %q, want %q", got, want)
+	}
+}
+
+func TestWriteSyncResultIncludesPeerCountInJSON(t *testing.T) {
+	var output bytes.Buffer
+	if err := writeSyncResult(&output, true, []string{"home"}, 3); err != nil {
+		t.Fatal(err)
+	}
+	var result map[string]any
+	if err := json.Unmarshal(output.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result["state"] != "reconciled" || result["peer_count"] != float64(3) {
+		t.Fatalf("sync result = %#v", result)
+	}
+}
 
 func TestSelectManagedNetwork(t *testing.T) {
 	stateDir := t.TempDir()

@@ -51,7 +51,7 @@ func runDaemon(cmd *cobra.Command, app *application, opts daemonOptions) error {
 	if opts.interval <= 0 {
 		return errors.New("--sync-interval must be greater than zero")
 	}
-	restoreLogger, err := withJSONStderrLogger(app.jsonOutput)
+	restoreLogger, err := withDaemonStderrLogger(app.jsonOutput)
 	if err != nil {
 		return err
 	}
@@ -72,7 +72,7 @@ func runDaemon(cmd *cobra.Command, app *application, opts daemonOptions) error {
 		profileOptions.RuntimeDir = layout.RuntimeDir
 		background := func(ctx context.Context) {
 			runPeriodicSync(ctx, opts.interval, func(ctx context.Context) error {
-				return syncActiveDaemonNetwork(ctx, layout, profileOptions, activeConfig.Network.ID)
+				return syncActiveDaemonNetwork(ctx, layout, profileOptions, activeConfig.Network.ID, app.jsonOutput)
 			})
 		}
 		return staticCommandWithBackground(cmd.Context(), cmd.Name(), opts.path, opts.override, layout, opts.operator, app.out, app.backend, nil, 0, !opts.manageHosts, background)
@@ -84,11 +84,11 @@ func runDaemon(cmd *cobra.Command, app *application, opts daemonOptions) error {
 	return runManagedConfigs(cmd.Context(), cmd.Name(), opts.override, opts.operator, layout, configs, opts.interval, app.out, app.backend, !opts.manageHosts, func(ctx context.Context, item managedConfig, profile paths.Layout) error {
 		profileOptions := opts.paths
 		profileOptions.RuntimeDir = profile.RuntimeDir
-		return syncActiveDaemonNetwork(ctx, layout, profileOptions, item.networkID)
+		return syncActiveDaemonNetwork(ctx, layout, profileOptions, item.networkID, app.jsonOutput)
 	})
 }
 
-func syncActiveDaemonNetwork(ctx context.Context, layout paths.Layout, options paths.Options, activeNetworkID string) error {
+func syncActiveDaemonNetwork(ctx context.Context, layout paths.Layout, options paths.Options, activeNetworkID string, jsonOutput bool) error {
 	networks, err := managedNetworkIDs(layout.StateDir)
 	if err != nil {
 		return err
@@ -105,7 +105,7 @@ func syncActiveDaemonNetwork(ctx context.Context, layout paths.Layout, options p
 	if targetNetwork == "" {
 		return local.Request(ctx, options.RuntimeDir, "reload", io.Discard)
 	}
-	if code := Execute(ctx, daemonSyncArgs(options, targetNetwork), io.Discard, os.Stderr); code != 0 {
+	if code := Execute(ctx, daemonSyncArgs(options, targetNetwork, jsonOutput), os.Stdout, os.Stderr); code != 0 {
 		return errors.New("sync command failed")
 	}
 	return nil
@@ -133,8 +133,11 @@ func runPeriodicSync(ctx context.Context, interval time.Duration, syncOnce func(
 	}
 }
 
-func daemonSyncArgs(options paths.Options, networkID string) []string {
+func daemonSyncArgs(options paths.Options, networkID string, jsonOutput bool) []string {
 	args := []string{"sync"}
+	if jsonOutput {
+		args = append(args, "--json")
+	}
 	if networkID != "" {
 		args = append(args, "--network-id", networkID)
 	}

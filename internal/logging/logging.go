@@ -34,6 +34,18 @@ func NewHandler(format string, out io.Writer) (slog.Handler, error) {
 	}
 }
 
+// NewDaemonHandler formats daemon logs with timestamps and no ANSI colors.
+func NewDaemonHandler(format string, out io.Writer) (slog.Handler, error) {
+	format = strings.ToLower(strings.TrimSpace(format))
+	if format == "json" {
+		return slog.NewJSONHandler(out, nil), nil
+	}
+	if format != "" && format != "console" && format != "text" {
+		return nil, fmt.Errorf("%s must be console, text, or json", FormatEnv)
+	}
+	return newTimestampConsoleHandler(out), nil
+}
+
 // NewWireGuardDriverWriter adapts WireGuardNT's standard-library logs to the
 // agent logger. The Windows binding drops the native log level, so known
 // failures need to be classified from their messages.

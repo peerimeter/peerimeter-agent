@@ -30,7 +30,7 @@ func newSyncCommand(app *application) *cobra.Command {
 		Short: "Refresh all joined networks or select one with --network-id",
 		Long:  "For each selected joined network, sync updates this node's primary interface addresses in the Service API, then pulls the current peer list and applies it to that network's running configuration. It verifies each selected network matches its running agent. --config, if supplied, must identify the selected active file. Windows UNC config paths are not supported. Joined networks without saved YAML metadata must be rejoined or synced with --api-url and --node-id on every invocation. Manual overrides do not restore scheduled daemon sync; rejoin to save metadata for scheduled sync. By default all joined networks are selected; --network-id selects one. Pass --network-id to sync a network without metadata, and repeat the command for each affected network. It preserves the last public endpoint when STUN cannot bind the configured WireGuard port.",
 		Args:  noArguments,
-		RunE: app.handleResponse(func(cmd *cobra.Command) error {
+		RunE: app.handle(func(cmd *cobra.Command) error {
 			return runSync(cmd.Context(), app, syncOptions{networkID: networkID, nodeID: nodeID, apiURL: apiURL, configPath: configPath, allowInsecureHTTP: allowInsecureHTTP, dirs: dirs})
 		}),
 	}
@@ -69,7 +69,10 @@ func runSync(ctx context.Context, app *application, opts syncOptions) error {
 		if opts.networkID != "" {
 			return errors.New("no joined network credentials found; run join before syncing Service API peers")
 		}
-		return syncManagedNetwork(ctx, app, opts, layout, "")
+		if _, err := syncManagedNetwork(ctx, app, opts, layout, ""); err != nil {
+			return err
+		}
+		return writeSyncResult(app.out, app.jsonOutput, nil, 0)
 	}
 	selected, err := selectManagedNetworkIDs(networks, opts.networkID)
 	if err != nil {
@@ -82,18 +85,45 @@ func runSync(ctx context.Context, app *application, opts syncOptions) error {
 	app.out = io.Discard
 	defer func() { app.out = originalOutput }()
 	var failures []error
+	peerCount := 0
 	for _, networkID := range selected {
-		if err := syncManagedNetwork(ctx, app, opts, layout, networkID); err != nil {
+		count, err := syncManagedNetwork(ctx, app, opts, layout, networkID)
+		if err != nil {
 			failures = append(failures, fmt.Errorf("network %q: %w", networkID, err))
+		} else {
+			peerCount += count
 		}
 	}
 	if err := errors.Join(failures...); err != nil {
 		return err
 	}
-	if len(selected) == 1 {
-		return json.NewEncoder(originalOutput).Encode(map[string]string{"state": "reconciled", "network_id": selected[0]})
+	return writeSyncResult(originalOutput, app.jsonOutput, selected, peerCount)
+}
+
+func writeSyncResult(out io.Writer, jsonOutput bool, networkIDs []string, peerCount int) error {
+	if jsonOutput {
+		result := map[string]any{"state": "reconciled", "peer_count": peerCount}
+		if len(networkIDs) == 1 {
+			result["network_id"] = networkIDs[0]
+		} else if len(networkIDs) > 1 {
+			result["network_ids"] = networkIDs
+		}
+		return json.NewEncoder(out).Encode(result)
 	}
-	return json.NewEncoder(originalOutput).Encode(map[string]any{"state": "reconciled", "network_ids": selected})
+	if len(networkIDs) == 0 {
+		_, err := fmt.Fprintln(out, "Synced local configuration.")
+		return err
+	}
+	networkLabel := "networks"
+	if len(networkIDs) == 1 {
+		networkLabel = "network"
+	}
+	peerLabel := "peers"
+	if peerCount == 1 {
+		peerLabel = "peer"
+	}
+	_, err := fmt.Fprintf(out, "Synced %d %s and %d %s: %s.\n", len(networkIDs), networkLabel, peerCount, peerLabel, strings.Join(networkIDs, ", "))
+	return err
 }
 
 func syncStateLayout(layout paths.Layout, stateDirExplicit bool, sudoStateDir string) (paths.Layout, []string, error) {
@@ -140,78 +170,78 @@ func sudoUserStateDir(home, xdgStateHome string) (string, bool) {
 	return filepath.Join(xdgStateHome, "peerimeter-agent"), true
 }
 
-func syncManagedNetwork(ctx context.Context, app *application, opts syncOptions, layout paths.Layout, networkID string) error {
+func syncManagedNetwork(ctx context.Context, app *application, opts syncOptions, layout paths.Layout, networkID string) (int, error) {
 	if networkID == "" {
-		return local.Request(ctx, layout.RuntimeDir, "reload", app.out)
+		return 0, local.Request(ctx, layout.RuntimeDir, "reload", io.Discard)
 	}
 	runtimeLayout, err := controlNetworkLayout(ctx, layout, networkID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	runtimeDir := runtimeLayout.RuntimeDir
 	metadata, metadataErr := readManagedNetworkMetadata(layout.StateDir, networkID)
 	if metadataErr != nil && opts.apiURL == "" {
-		return metadataErr
+		return 0, metadataErr
 	}
 	nodeID := opts.nodeID
 	if nodeID == "" && metadataErr == nil {
 		nodeID = metadata.NodeID
 	}
 	if nodeID == "" {
-		return errors.New("--node-id is required because this network has no saved node ID")
+		return 0, errors.New("--node-id is required because this network has no saved node ID")
 	}
 	serviceOptions := serviceConfigOptions{networkID: networkID, apiURL: opts.apiURL, allowInsecureHTTP: opts.allowInsecureHTTP, debug: app.debug}
 	identity, err := local.GetIdentity(ctx, runtimeDir)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if identity.NetworkID != networkID {
-		return fmt.Errorf("running agent network %q does not match selected network %q", identity.NetworkID, networkID)
+		return 0, fmt.Errorf("running agent network %q does not match selected network %q", identity.NetworkID, networkID)
 	}
 	if identity.PublicKey == "" {
-		return errors.New("running agent did not report its public key; restart it with the updated agent before syncing")
+		return 0, errors.New("running agent did not report its public key; restart it with the updated agent before syncing")
 	}
 	_, err = syncConfigPath(opts.configPath, identity.ConfigPath)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	configData, err := local.GetConfig(ctx, runtimeDir, identity)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	var current config.Config
 	if err := json.Unmarshal(configData, &current); err != nil {
-		return errors.New("running agent returned an invalid configuration")
+		return 0, errors.New("running agent returned an invalid configuration")
 	}
 	client, err := managedServiceClient(serviceOptions, layout)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if current.Network.ID != networkID {
-		return errors.New("joined configuration network ID does not match --network-id")
+		return 0, errors.New("joined configuration network ID does not match --network-id")
 	}
 	underlay, err := discovery.PrimaryUnderlay(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if err := refreshManagedRegistration(ctx, client, networkID, nodeID, identity.PublicKey, underlay, current); err != nil {
-		return err
+		return 0, err
 	}
 	updated, err := refreshManagedPeers(ctx, client, networkID, nodeID, underlay.Addresses, current)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if err := config.Validate(updated, runtime.GOOS); err != nil {
-		return err
+		return 0, err
 	}
 	data, err := config.MarshalYAML(updated)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if err := local.ApplyConfig(ctx, runtimeDir, identity, data, app.out); err != nil {
-		return fmt.Errorf("cannot apply refreshed peer configuration: %w", err)
+		return 0, fmt.Errorf("cannot apply refreshed peer configuration: %w", err)
 	}
-	return nil
+	return len(updated.Peers), nil
 }
 
 func selectManagedNetworkIDs(networks []string, requestedID string) ([]string, error) {

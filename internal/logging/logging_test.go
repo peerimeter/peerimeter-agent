@@ -75,6 +75,21 @@ func TestNewHandlerJSON(t *testing.T) {
 	}
 }
 
+func TestNewDaemonHandlerAddsTimestampWithoutColors(t *testing.T) {
+	var out bytes.Buffer
+	handler, err := NewDaemonHandler("console", &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := slog.NewRecord(time.Date(2026, 11, 29, 12, 30, 0, 0, time.UTC), slog.LevelInfo, "sync complete", 0)
+	if err := handler.Handle(context.Background(), record); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := out.String(), "2026-11-29T12:30:00Z INFO sync complete\n"; got != want {
+		t.Fatalf("daemon log = %q, want %q", got, want)
+	}
+}
+
 func TestNewHandlerRejectsUnsupportedFormat(t *testing.T) {
 	if _, err := NewHandler("yaml", &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), FormatEnv) {
 		t.Fatalf("NewHandler error = %v, want unsupported-format error mentioning %s", err, FormatEnv)

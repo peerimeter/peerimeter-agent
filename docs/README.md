@@ -591,7 +591,7 @@ explicit.
 `status` uses responsive Lip Gloss tables for interface details and peer state.
 Watch mode refreshes the view in place and exits with `q` or Ctrl-C. `wg` keeps
 the traditional interface and peer listing. Example generation, validation,
-service actions, sync, stop, uninstall and STUN also use tables. No extra branded heading is added. Help retains Cobra's
+service actions, stop, uninstall and STUN also use tables. Sync prints a one-line summary with the networks and peer count. No extra branded heading is added. Help retains Cobra's
 standard layout, and `version` retains its original unboxed, gradient-colored logo.
 Runtime diagnostics continue to use console logging; completion output remains
 valid shell code.
@@ -628,9 +628,10 @@ human-readable build details, with terminal-aware pink/purple color. Use
 always` to force ANSI; automatic color respects `NO_COLOR` and pipes.
 
 Runtime logs use concise console formatting by default: uppercase level,
-message and `key=value` attributes, without timestamps. For example,
-`ERROR unknown error param1=test`. Levels are colored when stderr is an
-interactive terminal. Set `PEERIMETER_LOG_FORMAT` to `text` for uncolored
+message and `key=value` attributes, without timestamps. Daemon logs include an
+RFC3339 timestamp and never use ANSI colors; daemon sync summaries are written
+to stdout. For example, `ERROR unknown error param1=test`. Other command levels
+are colored when stderr is an interactive terminal. Set `PEERIMETER_LOG_FORMAT` to `text` for uncolored
 console output or `json` for structured JSON logs. Console mode respects
 `NO_COLOR` and does not emit ANSI codes when output is piped:
 
