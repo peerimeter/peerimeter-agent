@@ -453,9 +453,9 @@ relocates it. Without `--config`, `run` and `daemon` load every YAML config in
 remains supported for an installed single-network profile. Each discovered
 network gets its own state and runtime subdirectory under `state-dir/networks/`
 and `runtime-dir/networks/`. Pass `--network <network-id>` to run one network.
-On Unix, when run as root through `sudo` with `SUDO_HOME` set and
-`$SUDO_HOME/.config/peerimeter-agent` present, `run` uses that directory by
-default; `--config-dir` overrides it.
+On Unix, when `run` or `daemon` runs as root through `sudo` with `SUDO_HOME`
+set and `$SUDO_HOME/.config/peerimeter-agent` present, it uses that directory
+by default; `--config-dir` overrides it.
 When `sync` runs through `sudo` without `--state-dir`, it also checks the
 invoking user's standard XDG state directory for saved managed-network
 credentials if none are present in the root state directory. It keeps using

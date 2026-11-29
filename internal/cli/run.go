@@ -62,11 +62,7 @@ func runForeground(cmd *cobra.Command, app *application, opts daemonOptions) err
 	}
 	defer restoreLogger()
 
-	if opts.paths.ConfigDir == "" && runtime.GOOS != "windows" && os.Geteuid() == 0 && os.Getenv("SUDO_USER") != "" {
-		if configDir, ok := sudoUserConfigDir(os.Getenv("SUDO_HOME")); ok {
-			opts.paths.ConfigDir = configDir
-		}
-	}
+	opts.paths = useSudoUserConfigDir(opts.paths)
 	layout, err := paths.Resolve(opts.paths)
 	if err != nil {
 		return err
@@ -82,6 +78,24 @@ func runForeground(cmd *cobra.Command, app *application, opts daemonOptions) err
 		return err
 	}
 	return runManagedConfigs(cmd.Context(), cmd.Name(), opts.override, opts.operator, layout, configs, 0, app.out, app.backend, !opts.manageHosts, nil)
+}
+
+func useSudoUserConfigDir(options paths.Options) paths.Options {
+	if options.ConfigDir != "" || runtime.GOOS == "windows" || os.Geteuid() != 0 || os.Getenv("SUDO_USER") == "" {
+		return options
+	}
+	if configDir, ok := sudoUserConfigDir(os.Getenv("SUDO_HOME")); ok {
+		options.ConfigDir = configDir
+	}
+	return options
+}
+
+func sudoUserConfigDirectorySelected(configDir string) bool {
+	if runtime.GOOS == "windows" || os.Geteuid() != 0 || os.Getenv("SUDO_USER") == "" {
+		return false
+	}
+	sudoConfigDir, ok := sudoUserConfigDir(os.Getenv("SUDO_HOME"))
+	return ok && configDir == sudoConfigDir
 }
 
 func sudoUserConfigDir(home string) (string, bool) {

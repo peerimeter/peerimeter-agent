@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -29,6 +31,51 @@ func TestDaemonSyncArgsTargetActiveNetworkAndCarryDirectoryOverrides(t *testing.
 	localOnly := daemonSyncArgs(paths.Options{}, "")
 	if !reflect.DeepEqual(localOnly, []string{"sync"}) {
 		t.Fatalf("daemonSyncArgs() without a joined network = %#v; want local sync", localOnly)
+	}
+}
+
+func TestDaemonSyncOptionsFindsSudoNetworkAlongsideSystemNetworks(t *testing.T) {
+	rootStateDir := t.TempDir()
+	sudoStateDir := t.TempDir()
+	writeManagedToken(t, rootStateDir, "system-network")
+	writeManagedToken(t, sudoStateDir, "user-network")
+	layout := paths.Layout{StateDir: rootStateDir}
+
+	options, joined, err := daemonSyncOptions(layout, paths.Options{}, "user-network", sudoStateDir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !joined || options.StateDir != sudoStateDir {
+		t.Fatalf("daemonSyncOptions() = %#v, %t; want sudo state %q and joined", options, joined, sudoStateDir)
+	}
+
+	options, joined, err = daemonSyncOptions(layout, paths.Options{StateDir: rootStateDir}, "user-network", sudoStateDir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if joined || options.StateDir != rootStateDir {
+		t.Fatalf("explicit state directory was not respected: %#v, %t", options, joined)
+	}
+
+	writeManagedToken(t, rootStateDir, "same-network")
+	writeManagedToken(t, sudoStateDir, "same-network")
+	options, joined, err = daemonSyncOptions(layout, paths.Options{}, "same-network", sudoStateDir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !joined || options.StateDir != sudoStateDir {
+		t.Fatalf("sudo config selected root enrollment: %#v, %t", options, joined)
+	}
+}
+
+func writeManagedToken(t *testing.T, stateDir, networkID string) {
+	t.Helper()
+	managedDir := filepath.Join(stateDir, "managed")
+	if err := os.MkdirAll(managedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(managedDir, networkID+".token"), nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
