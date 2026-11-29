@@ -2,6 +2,8 @@
 package hostfile
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -102,7 +104,7 @@ func syncAt(path, networkID, networkName string, entries []Entry) error {
 		if err != nil || (!address.IsGlobalUnicast() && !address.IsLoopback()) {
 			continue
 		}
-		peerLabel, networkLabel := hostLabel(entry.Name), hostLabel(networkName)
+		peerLabel, networkLabel := hostLabel(entry.Name, entry.Name, "peer"), hostLabel(networkName, networkID, "network")
 		host, ok := peerLabel+"."+networkLabel, true
 		if len(peerLabel) == 0 || len(peerLabel) > 63 || len(networkLabel) == 0 || len(networkLabel) > 63 {
 			ok = false
@@ -110,12 +112,15 @@ func syncAt(path, networkID, networkName string, entries []Entry) error {
 		if !ok || len(host) > 253 {
 			continue
 		}
-		if hasUnownedHost(h, host, marker) {
-			continue
-		}
 		if existing, exists := seen[host]; exists {
 			if existing != address.String() {
 				return fmt.Errorf("peer names collide at hosts entry %q", host)
+			}
+			continue
+		}
+		if owner, exists := hostnameOwner(h, host); exists {
+			if strings.HasPrefix(owner, markerPrefix) && owner != marker {
+				return fmt.Errorf("hosts entry %q is already owned by another Peerimeter network", host)
 			}
 			continue
 		}
@@ -131,18 +136,15 @@ func syncAt(path, networkID, networkName string, entries []Entry) error {
 	return nil
 }
 
-func hasUnownedHost(hosts *txeh.Hosts, hostname, owner string) bool {
+func hostnameOwner(hosts *txeh.Hosts, hostname string) (string, bool) {
 	for _, line := range hosts.GetHostFileLines() {
-		if line.Comment == owner {
-			continue
-		}
 		for _, existing := range line.Hostnames {
 			if strings.EqualFold(existing, hostname) {
-				return true
+				return line.Comment, true
 			}
 		}
 	}
-	return false
+	return "", false
 }
 
 func removeAt(path, marker string) error {
@@ -263,8 +265,21 @@ func writeInPlace(path string, content, previous []byte) error {
 	return nil
 }
 
-func hostLabel(value string) string {
-	value = strings.ToLower(strings.TrimSpace(value))
-	value = invalidDNS.ReplaceAllString(value, "-")
-	return trimHyphens.ReplaceAllString(value, "")
+func hostLabel(value, hashSource, fallback string) string {
+	normalized := strings.ToLower(strings.TrimSpace(value))
+	label := trimHyphens.ReplaceAllString(invalidDNS.ReplaceAllString(normalized, "-"), "")
+	if label == "" {
+		label = fallback + "-" + shortHash(hashSource)
+	}
+	if len(label) <= 63 {
+		return label
+	}
+	suffix := "-" + shortHash(hashSource)
+	label = strings.TrimRight(label[:63-len(suffix)], "-")
+	return label + suffix
+}
+
+func shortHash(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:4])
 }

@@ -104,6 +104,17 @@ func TestSyncReportsNormalizedPeerNameCollision(t *testing.T) {
 	}
 }
 
+func TestSyncReportsCollisionWithAnotherNetwork(t *testing.T) {
+	path := t.TempDir() + "/hosts"
+	if err := os.WriteFile(path, []byte("192.0.2.1 peer.home # peerimeter:net-a\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	err := SyncAt(path, "net-b", "home", []Entry{{Name: "peer", Address: "192.0.2.2"}})
+	if err == nil || !strings.Contains(err.Error(), "another Peerimeter network") {
+		t.Fatalf("cross-network host collision error = %v", err)
+	}
+}
+
 func TestSyncSerializesIndependentHostfileCalls(t *testing.T) {
 	path := t.TempDir() + "/hosts"
 	if err := os.WriteFile(path, []byte("127.0.0.1 localhost\n"), 0644); err != nil {
@@ -194,5 +205,19 @@ func TestSyncPreservesSymlinkedHostsTarget(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "peer.home # peerimeter:net-a") {
 		t.Fatalf("symlink target was not updated:\n%s", data)
+	}
+}
+
+func TestHostLabelShortensLongLabelsDeterministically(t *testing.T) {
+	long := strings.Repeat("a", 70)
+	first := hostLabel(long, "stable-id", "network")
+	if len(first) > 63 || first != hostLabel(long, "stable-id", "network") {
+		t.Fatalf("hostLabel() = %q, want stable label <= 63 bytes", first)
+	}
+	if first == hostLabel(long, "different-id", "network") {
+		t.Fatalf("long labels with distinct identities collided: %q", first)
+	}
+	if got := hostLabel("☃", "snowman", "peer"); !strings.HasPrefix(got, "peer-") {
+		t.Fatalf("empty normalized labels should use a stable fallback, got %q", got)
 	}
 }
