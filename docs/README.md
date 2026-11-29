@@ -253,9 +253,11 @@ library and comments each entry with its owning network so refresh, normal
 shutdown, and full uninstall remove only Peerimeter-managed lines. It clears
 stale records on startup, serializes updates from multiple network runtimes,
 and stages file writes before replacing the hosts file. Hosts-file updates
-require administrator/root privileges. Labels are lowercased and
-normalized to DNS-safe ASCII; a pre-existing hostname owned by another hosts
-entry is left untouched. Peers without a name or current
+require administrator/root privileges. Labels are lowercased and normalized
+to DNS-safe ASCII. Labels longer than the DNS 63-byte limit are shortened
+with a stable identity-derived suffix. A peer name already present in an
+administrator entry is left untouched; collisions with another Peerimeter
+network are reported. Peers without a name or current
 numeric endpoint are omitted; endpoint changes are refreshed every 30 seconds
 and when managed configuration is reconciled.
 
