@@ -142,8 +142,11 @@ func TestValidateReportsDuplicatePeerEndpoint(t *testing.T) {
 	cfg.Peers = append(cfg.Peers, second)
 
 	err := Validate(cfg, "linux")
-	if err == nil || !strings.Contains(err.Error(), "peers[1].endpoint 127.0.0.1:51821 duplicates peers[0].endpoint") {
-		t.Fatalf("duplicate endpoint error = %v, want both peer indexes and endpoint", err)
+	if err == nil || !strings.Contains(err.Error(), "peers[1].endpoint duplicates peers[0].endpoint") {
+		t.Fatalf("duplicate endpoint error = %v, want both peer indexes", err)
+	}
+	if strings.Contains(err.Error(), "127.0.0.1:51821") {
+		t.Fatalf("duplicate endpoint error exposed a config value: %v", err)
 	}
 }
 func TestLoadStrictAndRelativePath(t *testing.T) {
