@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
+	"github.com/peerimeter/peerimeter-agent/internal/hostfile"
 	"github.com/peerimeter/peerimeter-agent/internal/platform"
 )
 
@@ -129,5 +130,30 @@ func TestErrorsPropagate(t *testing.T) {
 		if !errors.Is(err, sentinel) {
 			t.Fatalf("error lost: %v", err)
 		}
+	}
+}
+
+func TestHostEntriesUseWireGuardAddressesInsteadOfEndpoints(t *testing.T) {
+	peerKey := "peer-public-key"
+	entries := hostEntries(platform.Snapshot{Peers: []platform.PeerState{{
+		PublicKey:  peerKey,
+		Endpoint:   "89.134.15.229:51820",
+		AllowedIPs: []string{"10.88.0.9/32"},
+	}}}, []config.Peer{{PublicKey: peerKey, Name: "home-nucbox5"}})
+	if len(entries) != 1 {
+		t.Fatalf("hostEntries() returned %d entries, want 1", len(entries))
+	}
+	if entries[0] != (hostfile.Entry{Name: "home-nucbox5", Address: "10.88.0.9"}) {
+		t.Fatalf("host entry = %+v, want the peer's WireGuard address", entries[0])
+	}
+}
+
+func TestWireGuardHostAddressRequiresHostPrefix(t *testing.T) {
+	address, ok := wireGuardHostAddress([]string{"10.88.0.0/24", "fd88::9/128"})
+	if !ok || address != "fd88::9" {
+		t.Fatalf("wireGuardHostAddress() = %q, %v; want fd88::9, true", address, ok)
+	}
+	if _, ok := wireGuardHostAddress([]string{"10.88.0.0/24"}); ok {
+		t.Fatal("wireGuardHostAddress() accepted a network route instead of a host address")
 	}
 }

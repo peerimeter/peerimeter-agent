@@ -266,21 +266,7 @@ func (runner *managedRunner) syncHostsLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	names := make(map[string]string, len(runner.currentDesired.Config.Peers))
-	for _, peer := range runner.currentDesired.Config.Peers {
-		if peer.Name != "" {
-			names[peer.PublicKey] = peer.Name
-		}
-	}
-	entries := make([]hostfile.Entry, 0, len(snapshot.Peers))
-	for _, peer := range snapshot.Peers {
-		name := names[peer.PublicKey]
-		endpoint, err := netip.ParseAddrPort(peer.Endpoint)
-		if name == "" || err != nil {
-			continue
-		}
-		entries = append(entries, hostfile.Entry{Name: name, Address: endpoint.Addr().String()})
-	}
+	entries := hostEntries(snapshot, runner.currentDesired.Config.Peers)
 	if runner.currentDesired.Config.Network.Name == "" {
 		return nil
 	}
@@ -289,6 +275,39 @@ func (runner *managedRunner) syncHostsLocked(ctx context.Context) error {
 	}
 	runner.hostsManaged = len(entries) > 0
 	return nil
+}
+
+func hostEntries(snapshot platform.Snapshot, configuredPeers []config.Peer) []hostfile.Entry {
+	names := make(map[string]string, len(configuredPeers))
+	for _, peer := range configuredPeers {
+		if peer.Name != "" {
+			names[peer.PublicKey] = peer.Name
+		}
+	}
+	entries := make([]hostfile.Entry, 0, len(snapshot.Peers))
+	for _, peer := range snapshot.Peers {
+		name := names[peer.PublicKey]
+		if name == "" {
+			continue
+		}
+		address, ok := wireGuardHostAddress(peer.AllowedIPs)
+		if !ok {
+			continue
+		}
+		entries = append(entries, hostfile.Entry{Name: name, Address: address})
+	}
+	return entries
+}
+
+func wireGuardHostAddress(allowedIPs []string) (string, bool) {
+	for _, raw := range allowedIPs {
+		prefix, err := netip.ParsePrefix(raw)
+		if err != nil || prefix.Bits() != prefix.Addr().BitLen() {
+			continue
+		}
+		return prefix.Addr().String(), true
+	}
+	return "", false
 }
 
 func (runner *managedRunner) runHostsLoop(ctx context.Context) {
