@@ -36,6 +36,8 @@ const (
 	maxUDPPort                = 65535
 )
 
+var errListenPortAssigned = errors.New("WireGuard listen port is already assigned")
+
 func discoverManagedConfigs(layout paths.Layout) ([]managedConfig, error) {
 	networkIDs, err := managedNetworkIDs(layout.StateDir)
 	if err != nil {
@@ -294,7 +296,7 @@ func ensureListenPortAvailable(configDir, stateDir, networkID string, port int) 
 		return err
 	}
 	if otherNetwork, used := usedPorts[port]; used {
-		return fmt.Errorf("--listen-port %d is already assigned to network %q", port, otherNetwork)
+		return fmt.Errorf("%w: --listen-port %d is already assigned to network %q", errListenPortAssigned, port, otherNetwork)
 	}
 	return nil
 }
