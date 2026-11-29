@@ -4,9 +4,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"golang.org/x/sys/unix"
 	"syscall"
 	"unsafe"
+
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
+	"golang.org/x/sys/unix"
 )
 
 // Darwin ACL grants are independent of chmod mode bits. Query the same file
@@ -31,14 +33,22 @@ func checkExtendedTrust(path string, private, directory bool) error {
 		return nil
 	}
 	if size < 44 || size > uint64(len(buf)) || binary.NativeEndian.Uint32(buf[0:4]) != 0x012cc16d {
-		return errors.New("unrecognized macOS installation security metadata")
+		return diagnostic.WithResource(
+			errors.New("unrecognized macOS installation security metadata"),
+			path,
+			fmt.Sprintf("size=%d", size),
+		)
 	}
 	count := binary.NativeEndian.Uint32(buf[36:40])
 	if count == ^uint32(0) {
 		return nil
 	}
 	if count > 128 || 44+uint64(count)*24 > size {
-		return errors.New("invalid macOS installation ACL size")
+		return diagnostic.WithResource(
+			errors.New("invalid macOS installation ACL size"),
+			path,
+			fmt.Sprintf("count=%d size=%d", count, size),
+		)
 	}
 	const writeRights = uint32(1<<2 | 1<<4 | 1<<5 | 1<<6 | 1<<8 | 1<<10 | 1<<12 | 1<<13 | 1<<25)
 	for i := uint32(0); i < count; i++ {
@@ -49,10 +59,18 @@ func checkExtendedTrust(path string, private, directory bool) error {
 			continue
 		}
 		if kind != 1 {
-			return errors.New("unsupported macOS installation ACL entry")
+			return diagnostic.WithResource(
+				errors.New("unsupported macOS installation ACL entry"),
+				path,
+				fmt.Sprintf("kind=%d", kind),
+			)
 		}
 		if rights != 0 && (private || rights&writeRights != 0) {
-			return errors.New("macOS installation resource has an extended access grant; remove it with chmod -N")
+			return diagnostic.WithResource(
+				errors.New("macOS installation resource has an extended access grant; remove it with chmod -N (re-run with --debug to see the path)"),
+				path,
+				fmt.Sprintf("rights=0x%x", rights),
+			)
 		}
 	}
 	return nil

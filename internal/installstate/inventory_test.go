@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"syscall"
 	"testing"
+
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 )
 
 func TestPrivateFileDisappearedDuringInspection(t *testing.T) {
@@ -43,8 +45,21 @@ func TestCheckDirectoryRejectsWritableAncestor(t *testing.T) {
 	if err := os.Chmod(parent, 0707); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckDirectory(child); err == nil {
+	err := CheckDirectory(child)
+	if err == nil {
 		t.Fatal("trusted child directory accepted an attacker-writable ancestor")
+	}
+	res, detail, ok := diagnostic.Resource(err)
+	canonicalParent, canonicalErr := Canonical(parent)
+	if canonicalErr != nil {
+		t.Fatal(canonicalErr)
+	}
+	if !ok || res != canonicalParent || detail == "" {
+		t.Fatalf("diagnostic.Resource(err) = (%q, %q, %v), want (%q, non-empty, true)", res, detail, ok, canonicalParent)
+	}
+	t.Setenv(AllowInsecureDirsEnv, "1")
+	if err := CheckDirectory(child); err != nil {
+		t.Fatalf("CheckDirectory() with %s=1 failed: %v", AllowInsecureDirsEnv, err)
 	}
 }
 

@@ -5,8 +5,10 @@ package installstate
 import (
 	"encoding/binary"
 	"os"
+	"strings"
 	"testing"
 
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"golang.org/x/sys/unix"
 )
 
@@ -37,8 +39,13 @@ func TestCheckAncestorACLRejectsNamedUserAndGroupEntries(t *testing.T) {
 		}
 		t.Fatal(err)
 	}
-	if err := checkAncestorACL(dir); err == nil {
+	err := checkAncestorACL(dir)
+	if err == nil {
 		t.Fatal("ancestor ACL with a named user was accepted")
+	}
+	res, detail, ok := diagnostic.Resource(err)
+	if !ok || res != dir || !strings.Contains(detail, "ACL_USER") || !strings.Contains(detail, "424242") {
+		t.Fatalf("diagnostic.Resource(err) = (%q, %q, %v), want (%q, ACL_USER 424242, true)", res, detail, ok, dir)
 	}
 }
 

@@ -4,12 +4,15 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"golang.org/x/sys/windows"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"unsafe"
+
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
+	"golang.org/x/sys/windows"
 )
 
 // TrustSudoUserForRun is a no-op on Windows; run-specific owner trust applies
@@ -49,7 +52,11 @@ func checkACL(path string, private, directory bool) error {
 func checkACLWithPolicy(path string, private, directory, allowInsecureDirectory bool) error {
 	sd, e := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if e != nil {
-		return errors.New("installation security descriptor unavailable")
+		return diagnostic.WithResource(
+			errors.New("installation security descriptor unavailable (re-run with --debug to see the path)"),
+			path,
+			e.Error(),
+		)
 	}
 	all, e := trustedSIDs()
 	if e != nil {
@@ -57,23 +64,39 @@ func checkACLWithPolicy(path string, private, directory, allowInsecureDirectory 
 	}
 	owner, _, e := sd.Owner()
 	if e != nil || !trusted(owner, all) {
-		return errors.New("installation resource has an untrusted Windows owner")
+		return diagnostic.WithResource(
+			errors.New("installation resource has an untrusted Windows owner (expected current user, SYSTEM, or Administrators; re-run with --debug to see the path)"),
+			path,
+			"",
+		)
 	}
 	acl, _, e := sd.DACL()
 	if e != nil || acl == nil {
-		return errors.New("installation resource requires a restrictive Windows ACL")
+		return diagnostic.WithResource(
+			errors.New("installation resource requires a restrictive Windows ACL (re-run with --debug to see the path)"),
+			path,
+			"",
+		)
 	}
 
 	for i := uint32(0); i < uint32(acl.AceCount); i++ {
 		var a *windows.ACCESS_ALLOWED_ACE
 		if windows.GetAce(acl, i, &a) != nil {
-			return errors.New("cannot inspect installation Windows ACL")
+			return diagnostic.WithResource(
+				errors.New("cannot inspect installation Windows ACL (re-run with --debug to see the path)"),
+				path,
+				"",
+			)
 		}
 		if a.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0 || a.Header.AceType == windows.ACCESS_DENIED_ACE_TYPE {
 			continue
 		}
 		if a.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
-			return errors.New("unsupported installation Windows ACL entry")
+			return diagnostic.WithResource(
+				errors.New("unsupported installation Windows ACL entry (re-run with --debug to see the path)"),
+				path,
+				fmt.Sprintf("ace_type=%d", a.Header.AceType),
+			)
 		}
 		if trusted((*windows.SID)(unsafe.Pointer(&a.SidStart)), all) {
 			continue
@@ -82,7 +105,11 @@ func checkACLWithPolicy(path string, private, directory, allowInsecureDirectory 
 			continue
 		}
 		if !allowedUntrustedAccess(uint32(a.Mask), path, directory, private) {
-			return errors.New("installation resource grants unsafe Windows access")
+			return diagnostic.WithResource(
+				errors.New("installation resource grants unsafe Windows access outside current user, SYSTEM, and Administrators (re-run with --debug to see the path)"),
+				path,
+				fmt.Sprintf("mask=0x%x", a.Mask),
+			)
 		}
 	}
 	return nil
@@ -121,7 +148,11 @@ func checkTrustWithPolicy(path string, info os.FileInfo, directory, allowInsecur
 		err = windows.GetFileInformationByHandle(h, &metadata)
 		windows.CloseHandle(h)
 		if err != nil || metadata.NumberOfLinks != 1 || metadata.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 {
-			return errors.New("installation files must not have hard links or reparse points")
+			return diagnostic.WithResource(
+				errors.New("installation files must not have hard links or reparse points (re-run with --debug to see the path)"),
+				path,
+				"",
+			)
 		}
 	}
 	if allowInsecureDirectory && directory {
@@ -228,7 +259,11 @@ func lockInventory(path string) (*os.File, error) {
 	}
 	if !info.Mode().IsRegular() || isReparse(info) {
 		f.Close()
-		return nil, errors.New("installation lock must not be a reparse point")
+		return nil, diagnostic.WithResource(
+			errors.New("installation lock must not be a reparse point (re-run with --debug to see the path)"),
+			path,
+			"",
+		)
 	}
 	if !existed {
 		if e := protect(path); e != nil {

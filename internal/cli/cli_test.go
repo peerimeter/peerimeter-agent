@@ -477,3 +477,35 @@ func TestSTUNConsoleAndJSON(t *testing.T) {
 		t.Fatal("STUN completion did not exit UI")
 	}
 }
+
+func TestDebugIncludesResourceDetailsOnPermissionError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission test")
+	}
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "insecure.key")
+	if err := os.WriteFile(keyPath, []byte("not-a-valid-key\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(keyPath, 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "static.yaml")
+	cfg := "version: 1\nmode: static\nnetwork:\n  id: net-1\n  name: home-test\ninterface:\n  address:\n    - 10.10.0.2/24\n  listen_port: 51820\n  private_key_file: " + keyPath + "\npeers: []\n"
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, format := range []string{"console", "text", "json"} {
+		t.Run(format, func(t *testing.T) {
+			t.Setenv("PEERIMETER_LOG_FORMAT", format)
+			code, _, stderr := invoke(t, "validate-config", "--config", cfgPath)
+			if code != 1 || strings.Contains(stderr, keyPath) {
+				t.Fatalf("unexpected non-debug output: %d %s", code, stderr)
+			}
+			code, _, debugStderr := invoke(t, "validate-config", "--config", cfgPath, "--debug")
+			if code != 1 || !strings.Contains(debugStderr, keyPath) || !strings.Contains(debugStderr, "mode=0644") {
+				t.Fatalf("missing resource details with --debug: %d %s", code, debugStderr)
+			}
+		})
+	}
+}

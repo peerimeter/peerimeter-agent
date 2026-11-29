@@ -244,6 +244,12 @@ allowlisted owner/DACL; only the current user, SYSTEM and Administrators may
 have access. Symlinks/reparse points and broadly readable keys are rejected.
 Parent directories must be trusted.
 
+For constrained environments where those directory checks cannot be satisfied,
+set `PEERIMETER_ALLOW_INSECURE_DIRS=1` (or `true`) for the agent process to skip
+strict installation-directory ownership, permission and ACL checks. This does
+not permit symbolic links or reparse points, and private key file checks remain
+in force. Leave this unset for normal use.
+
 An optional peer `name` supplies the hostname part of the system hosts entry.
 When an agent runs as a daemon, it records peers with a known WireGuard endpoint
 as `<peer.name>.<network.name>` using the endpoint IP. Managed peer names come
@@ -585,6 +591,7 @@ peerimeter-agent status --watch --json
 Cobra provides contextual `--help` and `completion bash|zsh|fish|powershell`.
 Root help renders environment variables and resolved directory paths in TUI
 tables; `peerimeter-agent info` shows the same tables (or JSON with `--json`).
+This includes `PEERIMETER_ALLOW_INSECURE_DIRS`, which defaults to disabled.
 Running `peerimeter-agent` without arguments prints the version banner first,
 then the help, and checks GitHub Releases. When a newer stable release is
 available, it shows a boxed update notice recommending
@@ -615,14 +622,15 @@ In PowerShell, set it for the current session with
 `$env:PEERIMETER_LOG_FORMAT = 'json'` or `'text'` before starting the agent.
 
 Static config loading errors include the file path and underlying operating system
-or YAML decoding error. Add `--debug` to include the captured source stack trace:
+or YAML decoding error. Add `--debug` to include concrete resource paths and
+diagnostic details, along with the captured source stack trace:
 
 ```sh
 peerimeter-agent validate-config --config ./peer-a.yaml --debug
 ```
 
-Stack traces are omitted by default. Config values and private key contents remain
-excluded from validation errors.
+Resource paths and stack traces are omitted by default. Config values and private
+key contents remain excluded from validation errors.
 
 ## Verification
 

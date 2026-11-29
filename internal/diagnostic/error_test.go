@@ -33,5 +33,21 @@ func TestUntracedErrors(t *testing.T) {
 		if trace, ok := StackTrace(err); ok || trace != "" {
 			t.Fatalf("unexpected stack: %q", trace)
 		}
+		if res, detail, ok := Resource(err); ok || res != "" || detail != "" {
+			t.Fatalf("unexpected resource: %q %q", res, detail)
+		}
+	}
+}
+
+func TestWithResourcePreservesMessageAndCause(t *testing.T) {
+	cause := errors.New("permission denied")
+	err := WithResource(cause, "/tmp/example", "mode=0775")
+	if err.Error() != cause.Error() || !errors.Is(err, cause) {
+		t.Fatalf("lost cause: %v", err)
+	}
+	outer := Wrap(fmt.Errorf("wrapped: %w", err))
+	res, detail, ok := Resource(outer)
+	if !ok || res != "/tmp/example" || detail != "mode=0775" {
+		t.Fatalf("Resource() = (%q, %q, %v), want (/tmp/example, mode=0775, true)", res, detail, ok)
 	}
 }

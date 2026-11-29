@@ -4,10 +4,12 @@ package secret
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"sync/atomic"
 
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"golang.org/x/sys/unix"
 )
 
@@ -29,26 +31,30 @@ func openProtected(path string) (*os.File, error) {
 	// O_NONBLOCK avoids hanging on a FIFO before its type can be checked.
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, errors.New("open private key: unavailable or symbolic link")
+		return nil, diagnostic.WithResource(errors.New("open private key: unavailable or symbolic link (re-run with --debug to see the path)"), path, err.Error())
 	}
 	f := os.NewFile(uintptr(fd), "private-key")
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil {
 		f.Close()
-		return nil, errors.New("inspect private key: metadata unavailable")
+		return nil, diagnostic.WithResource(errors.New("inspect private key: metadata unavailable"), path, err.Error())
 	}
 	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 {
 		f.Close()
-		return nil, errors.New("private key: require a regular file without hard links")
+		return nil, diagnostic.WithResource(errors.New("private key: require a regular file without hard links (re-run with --debug to see the path)"), path, fmt.Sprintf("nlink=%d", st.Nlink))
 	}
 	ownerOK := st.Uid == uint32(os.Geteuid()) || os.Geteuid() == 0 && runTrustedUID.Load() > 0 && st.Uid == uint32(runTrustedUID.Load()-1)
 	if !ownerOK || st.Mode&0077 != 0 {
 		f.Close()
-		return nil, errors.New("private key: require current-user ownership and no group or other permissions (chmod 600)")
+		return nil, diagnostic.WithResource(
+			errors.New("private key: require current-user ownership and no group or other permissions (chmod 600; re-run with --debug to see the path)"),
+			path,
+			fmt.Sprintf("owner_uid=%d expected_uid=%d mode=%04o", st.Uid, os.Geteuid(), st.Mode&0777),
+		)
 	}
 	if err := checkExtendedPermissions(fd); err != nil {
 		f.Close()
-		return nil, err
+		return nil, diagnostic.WithResource(err, path, "")
 	}
 	return f, nil
 }

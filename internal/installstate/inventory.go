@@ -14,9 +14,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"gopkg.in/yaml.v3"
 )
 
@@ -150,11 +152,19 @@ func Canonical(path string) (string, error) {
 			continue
 		}
 		if err != nil {
-			return "", errors.New("cannot inspect installation path")
+			return "", diagnostic.WithResource(
+				errors.New("cannot inspect installation path (re-run with --debug to see the path)"),
+				current,
+				err.Error(),
+			)
 		}
 		if info.Mode()&os.ModeSymlink != 0 || isReparse(info) {
 			if !trustedSystemAlias(current, info) {
-				return "", errors.New("installation path contains an untrusted link or reparse point")
+				return "", diagnostic.WithResource(
+					errors.New("installation path contains an untrusted symbolic link or reparse point (re-run with --debug to see the path)"),
+					current,
+					"",
+				)
 			}
 			target, err := filepath.EvalSymlinks(current)
 			if err != nil {
@@ -170,10 +180,22 @@ func Canonical(path string) (string, error) {
 	return current, nil
 }
 
+const AllowInsecureDirsEnv = "PEERIMETER_ALLOW_INSECURE_DIRS"
+
+func allowInsecureDirsFromEnv() bool {
+	value, ok := os.LookupEnv(AllowInsecureDirsEnv)
+	if !ok {
+		return false
+	}
+	parsed, err := strconv.ParseBool(strings.TrimSpace(value))
+	return err == nil && parsed
+}
+
 func CheckDirectory(path string) error {
 	return CheckDirectoryWithPolicy(path, false)
 }
 func CheckDirectoryWithPolicy(path string, allowInsecure bool) error {
+	skipStrictChecks := allowInsecureDirsFromEnv()
 	canonical, err := Canonical(path)
 	if err != nil {
 		return err
@@ -182,22 +204,32 @@ func CheckDirectoryWithPolicy(path string, allowInsecure bool) error {
 		info, e := os.Lstat(p)
 		if e == nil {
 			if !info.IsDir() {
-				return errors.New("installation resource parent is not a directory")
+				return diagnostic.WithResource(
+					errors.New("installation resource parent is not a directory (re-run with --debug to see the path)"),
+					p,
+					"",
+				)
 			}
-			// A trusted leaf can still be renamed by an attacker who controls an
-			// ancestor. Validate every existing directory component, while keeping
-			// the explicit insecure-directory exception scoped to the leaf itself.
-			var trustErr error
-			if p == canonical {
-				trustErr = checkTrustWithPolicy(p, info, true, allowInsecure)
-			} else {
-				trustErr = checkAncestorDirectoryTrust(p, info)
-			}
-			if trustErr != nil {
-				return trustErr
+			if !skipStrictChecks {
+				// A trusted leaf can still be renamed by an attacker who controls an
+				// ancestor. Validate every existing directory component, while keeping
+				// the explicit insecure-directory exception scoped to the leaf itself.
+				var trustErr error
+				if p == canonical {
+					trustErr = checkTrustWithPolicy(p, info, true, allowInsecure)
+				} else {
+					trustErr = checkAncestorDirectoryTrust(p, info)
+				}
+				if trustErr != nil {
+					return trustErr
+				}
 			}
 		} else if !os.IsNotExist(e) {
-			return errors.New("cannot inspect installation resource parent")
+			return diagnostic.WithResource(
+				errors.New("cannot inspect installation resource parent (re-run with --debug to see the path)"),
+				p,
+				e.Error(),
+			)
 		}
 		if filepath.Dir(p) == p {
 			break
@@ -217,7 +249,11 @@ func CheckFile(path string) error {
 		}
 	}
 	if !info.Mode().IsRegular() || isReparse(info) {
-		return errors.New("owned installation resource must be a regular file without links")
+		return diagnostic.WithResource(
+			errors.New("owned installation resource must be a regular file without symbolic links or reparse points (re-run with --debug to see the path)"),
+			path,
+			"",
+		)
 	}
 	return checkTrust(path, info, false)
 }
