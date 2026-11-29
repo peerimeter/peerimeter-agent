@@ -65,6 +65,9 @@ IPv4:port or `[IPv6]:port`. Each file describes one local interface and the
 other peer. Public keys, AllowedIPs and ports must match the remote config. All
 three platforms accept the same config when `interface.name` is omitted. Linux
 supports an optional local name override; macOS and Windows reject it.
+Each example sets the optional peer `name`; daemon mode uses it to add
+`<peer-name>.<network-name>` to the system hosts file while that peer endpoint
+is available, then removes the marked entry when the daemon stops.
 
 ## Validate before running
 

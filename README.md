@@ -14,8 +14,8 @@ the full command list.
 | --- | --- |
 | `generate-example` | Create example mesh configs and fresh keys |
 | `validate-config` | Validate a static YAML config and its key |
-| `run` | Run every network YAML in `--config-dir` (or one with `--network`/`--config`) |
-| `daemon` | Run configured networks, sync joined networks at startup, then periodically |
+| `run` | Run every network YAML in `--config-dir` (or one with `--network`/`--config`); `--manage-hosts=false` disables hosts-file updates |
+| `daemon` | Run configured networks, sync joined networks at startup, then periodically; `--manage-hosts=false` disables hosts-file updates |
 | `join` | Enroll this agent in a service-managed network (`--token` or `--token-file`) |
 | `sync` | Refresh all joined networks or select one with `--network-id` |
 | `status` | Show all local network tunnels and native service installation/running state; use `--network` to select one |
@@ -40,6 +40,12 @@ peerimeter-agent validate-config --config ./mesh/peer-a.yaml
 sudo peerimeter-agent run --config /absolute/path/to/peer.yaml
 sudo peerimeter-agent status
 ```
+
+Daemon mode also maintains marked hosts-file entries for named peers with
+known endpoints (`<peer-name>.<network-name>`). Managed peer names default to
+their service node IDs (normally hostnames); static YAML peers can set `name`.
+Entries are refreshed as endpoint state changes and removed on shutdown or
+full uninstall. This requires administrator/root privileges.
 
 ## Install
 

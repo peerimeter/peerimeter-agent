@@ -39,6 +39,7 @@
         "additionalProperties": false,
         "required": ["public_key", "allowed_ips", "endpoint"],
         "properties": {
+          "name": {"type": "string", "maxLength": 128, "description": "Optional peer hostname used for the generated hosts entry <name>.<network.name>."},
           "public_key": {"type": "string", "pattern": "^[A-Za-z0-9+/]{43}=$"},
           "allowed_ips": {"type": "array", "minItems": 1, "maxItems": 256, "uniqueItems": true, "items": {"$ref": "#/$defs/cidr"}},
           "endpoint": {"type": "string", "description": "Numeric IPv4:port or [IPv6]:port, no DNS resolution.", "minLength": 3, "maxLength": 64},

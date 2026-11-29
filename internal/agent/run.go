@@ -9,12 +9,14 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/netip"
 	"reflect"
 	"runtime"
 	"sync"
 	"time"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
+	"github.com/peerimeter/peerimeter-agent/internal/hostfile"
 	"github.com/peerimeter/peerimeter-agent/internal/local"
 	"github.com/peerimeter/peerimeter-agent/internal/platform"
 	"github.com/peerimeter/peerimeter-agent/internal/secret"
@@ -52,6 +54,7 @@ type ManagedOptions struct {
 	ConfigPath      string
 	ReplaceConfig   func([]byte) (func() error, error)
 	Background      func(context.Context)
+	DisableHosts    bool
 }
 
 // RunManaged exposes only protected local control after the native tunnel starts.
@@ -74,17 +77,26 @@ func RunManagedWithBackground(ctx context.Context, options ManagedOptions) (resu
 	beforeServe, onClose := options.BeforeServe, options.OnClose
 	interval, configPath, replaceConfig := options.RefreshInterval, options.ConfigPath, options.ReplaceConfig
 	background := options.Background
+	hostsEnabled := !options.DisableHosts
 	session, err := backend.Start(ctx, desired)
 	if err != nil {
 		return err
 	}
 	slog.Info("native tunnel started", "network_id", desired.Config.Network.ID)
+	runner := managedRunner{session: session, desired: desired, currentDesired: desired, reload: reload, replaceConfig: replaceConfig, hostsEnabled: hostsEnabled}
 	defer func() {
 		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
 		defer done()
 		result = errors.Join(result, session.Close(cleanup))
+		if hostsEnabled && runner.hostsManaged {
+			result = errors.Join(result, hostfile.RemoveNetwork(desired.Config.Network.ID))
+		}
 	}()
-	runner := managedRunner{session: session, desired: desired, currentDesired: desired, reload: reload, replaceConfig: replaceConfig}
+	if hostsEnabled {
+		if err := runner.syncHosts(ctx); err != nil {
+			return err
+		}
+	}
 	publicKey := managedPublicKey(desired.PrivateKey)
 	closeControl, err := local.Serve(ctx, dir, local.Operations{Operator: operator, InstanceID: instanceID, NetworkID: desired.Config.Network.ID, ConfigPath: configPath, PublicKey: publicKey, BeforeListen: beforeServe, OnClose: onClose,
 		Config: func() ([]byte, error) {
@@ -114,6 +126,13 @@ func RunManagedWithBackground(ctx context.Context, options ManagedOptions) (resu
 			background(ctx)
 		}()
 	}
+	if hostsEnabled {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			runner.runHostsLoop(ctx)
+		}()
+	}
 	if interval > 0 {
 		workers.Add(1)
 		go func() {
@@ -133,6 +152,8 @@ type managedRunner struct {
 	reload         func(context.Context) (platform.Desired, error)
 	replaceConfig  func([]byte) (func() error, error)
 	mu             sync.Mutex
+	hostsManaged   bool
+	hostsEnabled   bool
 }
 
 func (runner *managedRunner) reconcile(ctx context.Context) error {
@@ -156,7 +177,10 @@ func (runner *managedRunner) reconcileLocked(ctx context.Context) error {
 		return err
 	}
 	runner.currentDesired = next
-	return nil
+	if !runner.hostsEnabled {
+		return nil
+	}
+	return runner.syncHostsLocked(ctx)
 }
 
 func (runner *managedRunner) applyConfig(ctx context.Context, data []byte) error {
@@ -225,6 +249,59 @@ func (runner *managedRunner) runRefreshLoop(ctx context.Context, interval time.D
 			refreshCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			if err := runner.reconcile(refreshCtx); err != nil && !errors.Is(err, context.Canceled) {
 				slog.Warn("managed network refresh failed", "network_id", runner.desired.Config.Network.ID, "error", err)
+			}
+			cancel()
+		}
+	}
+}
+
+func (runner *managedRunner) syncHosts(ctx context.Context) error {
+	runner.mu.Lock()
+	defer runner.mu.Unlock()
+	return runner.syncHostsLocked(ctx)
+}
+
+func (runner *managedRunner) syncHostsLocked(ctx context.Context) error {
+	snapshot, err := runner.session.Snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	names := make(map[string]string, len(runner.currentDesired.Config.Peers))
+	for _, peer := range runner.currentDesired.Config.Peers {
+		if peer.Name != "" {
+			names[peer.PublicKey] = peer.Name
+		}
+	}
+	entries := make([]hostfile.Entry, 0, len(snapshot.Peers))
+	for _, peer := range snapshot.Peers {
+		name := names[peer.PublicKey]
+		endpoint, err := netip.ParseAddrPort(peer.Endpoint)
+		if name == "" || err != nil {
+			continue
+		}
+		entries = append(entries, hostfile.Entry{Name: name, Address: endpoint.Addr().String()})
+	}
+	if len(entries) == 0 && !runner.hostsManaged {
+		return nil
+	}
+	if err := hostfile.Sync(runner.desired.Config.Network.ID, runner.desired.Config.Network.Name, entries); err != nil {
+		return err
+	}
+	runner.hostsManaged = len(entries) > 0
+	return nil
+}
+
+func (runner *managedRunner) runHostsLoop(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			syncCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			if err := runner.syncHosts(syncCtx); err != nil && !errors.Is(err, context.Canceled) {
+				slog.Warn("hosts entries could not be refreshed", "network_id", runner.desired.Config.Network.ID, "error", err)
 			}
 			cancel()
 		}

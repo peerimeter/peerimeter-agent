@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 
 	"github.com/peerimeter/peerimeter-agent/internal/helperprocess"
+	"github.com/peerimeter/peerimeter-agent/internal/hostfile"
 	"github.com/peerimeter/peerimeter-agent/internal/installstate"
 	"golang.org/x/sys/windows"
 )
@@ -18,7 +19,12 @@ import (
 // service and obtaining its persistent lock establishes that tunnel cleanup has
 // completed. Never remove another program's adapter by a cosmetic name, and do
 // not call WireGuardDeleteDriver: the installed system driver can be shared.
-func cleanupOwnedNetwork(ctx context.Context, _ installstate.Profile) error { return ctx.Err() }
+func cleanupOwnedNetwork(ctx context.Context, _ installstate.Profile) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return hostfile.RemoveAll()
+}
 
 func protectHelperDirectory(path string) error {
 	sd, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")

@@ -27,14 +27,16 @@ func withJSONStderrLogger(enabled bool) (func(), error) {
 
 func newRunCommand(app *application) *cobra.Command {
 	var path, override, operator, networkID string
+	var manageHosts bool
 	var options paths.Options
 	cmd := &cobra.Command{Use: "run", Short: "Run configured WireGuard networks in the foreground", Args: noArguments, RunE: app.handle(func(cmd *cobra.Command) error {
-		return runForeground(cmd, app, daemonOptions{path: path, override: override, operator: operator, networkID: networkID, paths: options})
+		return runForeground(cmd, app, daemonOptions{path: path, override: override, operator: operator, networkID: networkID, manageHosts: manageHosts, paths: options})
 	})}
 	cmd.Flags().StringVar(&path, "config", "", "Direct static YAML path (runs only this network)")
 	cmd.Flags().StringVar(&networkID, "network", "", "Run only this configured network (defaults to all)")
 	cmd.Flags().StringVar(&override, "interface", "", "Linux-only initial local interface name override")
 	cmd.Flags().StringVar(&operator, "operator", "", "Authorized local username/UID or Windows account/SID")
+	cmd.Flags().BoolVar(&manageHosts, "manage-hosts", true, "Add and remove peer entries in the system hosts file")
 	directoryFlags(cmd, &options)
 	return cmd
 }
@@ -59,13 +61,13 @@ func runForeground(cmd *cobra.Command, app *application, opts daemonOptions) err
 		if opts.networkID != "" {
 			return errors.New("--network cannot be used with --config")
 		}
-		return staticCommand(cmd.Context(), cmd.Name(), opts.path, opts.override, layout, opts.operator, app.out, app.backend)
+		return staticCommandWithBackground(cmd.Context(), cmd.Name(), opts.path, opts.override, layout, opts.operator, app.out, app.backend, nil, 0, !opts.manageHosts, nil)
 	}
 	configs, err := loadSelectedManagedConfigs(layout, opts.networkID)
 	if err != nil {
 		return err
 	}
-	return runManagedConfigs(cmd.Context(), cmd.Name(), opts.override, opts.operator, layout, configs, 0, app.out, app.backend, nil)
+	return runManagedConfigs(cmd.Context(), cmd.Name(), opts.override, opts.operator, layout, configs, 0, app.out, app.backend, !opts.manageHosts, nil)
 }
 
 func sudoUserConfigDir(home string) (string, bool) {
