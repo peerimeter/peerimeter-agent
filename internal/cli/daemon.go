@@ -58,6 +58,7 @@ func runDaemon(cmd *cobra.Command, app *application, opts daemonOptions) error {
 		return err
 	}
 	defer restoreLogger()
+	opts.paths = useSudoUserConfigDir(opts.paths)
 	layout, err := paths.Resolve(opts.paths)
 	if err != nil {
 		return err
@@ -74,11 +75,12 @@ func runDaemon(cmd *cobra.Command, app *application, opts daemonOptions) error {
 		profileOptions.RuntimeDir = layout.RuntimeDir
 		background := func(ctx context.Context) {
 			runPeriodicSync(ctx, opts.interval, func(ctx context.Context) error {
-				return syncActiveDaemonNetwork(ctx, layout, profileOptions, activeConfig.Network.ID)
+				return syncActiveDaemonNetwork(ctx, layout, profileOptions, activeConfig.Network.ID, false)
 			})
 		}
 		return staticCommandWithBackground(cmd.Context(), cmd.Name(), opts.path, opts.override, layout, opts.operator, app.out, app.backend, nil, 0, !opts.manageHosts, background)
 	}
+	preferSudoState := sudoUserConfigDirectorySelected(opts.paths.ConfigDir)
 	configs, err := loadSelectedManagedConfigs(layout, opts.networkID)
 	if err != nil {
 		return err
@@ -86,35 +88,76 @@ func runDaemon(cmd *cobra.Command, app *application, opts daemonOptions) error {
 	return runManagedConfigs(cmd.Context(), cmd.Name(), opts.override, opts.operator, layout, configs, opts.interval, app.out, app.backend, !opts.manageHosts, func(ctx context.Context, item managedConfig, profile paths.Layout) error {
 		profileOptions := opts.paths
 		profileOptions.RuntimeDir = profile.RuntimeDir
-		return syncActiveDaemonNetwork(ctx, layout, profileOptions, item.networkID)
+		return syncActiveDaemonNetwork(ctx, layout, profileOptions, item.networkID, preferSudoState)
 	})
 }
 
-func syncActiveDaemonNetwork(ctx context.Context, layout paths.Layout, options paths.Options, activeNetworkID string) error {
-	networks, err := managedNetworkIDs(layout.StateDir)
+func syncActiveDaemonNetwork(ctx context.Context, layout paths.Layout, options paths.Options, activeNetworkID string, preferSudoState bool) error {
+	sudoStateDir, _ := sudoUserManagedStateDir()
+	options, joined, err := daemonSyncOptions(layout, options, activeNetworkID, sudoStateDir, preferSudoState)
 	if err != nil {
 		return err
 	}
-	targetNetwork := ""
-	if len(networks) > 0 {
-		for _, id := range networks {
-			if id == activeNetworkID {
-				targetNetwork = id
-				break
-			}
-		}
-	}
-	if targetNetwork == "" {
+	if !joined {
 		return local.Request(ctx, options.RuntimeDir, "reload", io.Discard)
 	}
 	var output, diagnostic bytes.Buffer
-	if code := Execute(ctx, daemonSyncArgs(options, targetNetwork), &output, &diagnostic); code != 0 {
+	if code := Execute(ctx, daemonSyncArgs(options, activeNetworkID), &output, &diagnostic); code != 0 {
 		if message := strings.TrimSpace(diagnostic.String()); message != "" {
 			return fmt.Errorf("sync command failed: %s", message)
 		}
 		return errors.New("sync command failed")
 	}
 	return logDaemonSyncResult(output.String())
+}
+
+func daemonSyncOptions(layout paths.Layout, options paths.Options, networkID, sudoStateDir string, preferSudoState bool) (paths.Options, bool, error) {
+	if options.StateDir != "" {
+		networks, err := managedNetworkIDs(layout.StateDir)
+		if err != nil {
+			return options, false, err
+		}
+		return options, containsNetwork(networks, networkID), nil
+	}
+	if preferSudoState && sudoStateDir != "" {
+		networks, err := managedNetworkIDs(sudoStateDir)
+		if err != nil {
+			return options, false, err
+		}
+		if containsNetwork(networks, networkID) {
+			options.StateDir = sudoStateDir
+			return options, true, nil
+		}
+		return options, false, nil
+	}
+	networks, err := managedNetworkIDs(layout.StateDir)
+	if err != nil {
+		return options, false, err
+	}
+	if containsNetwork(networks, networkID) {
+		return options, true, nil
+	}
+	if sudoStateDir == "" {
+		return options, false, nil
+	}
+	networks, err = managedNetworkIDs(sudoStateDir)
+	if err != nil {
+		return options, false, err
+	}
+	if !containsNetwork(networks, networkID) {
+		return options, false, nil
+	}
+	options.StateDir = sudoStateDir
+	return options, true, nil
+}
+
+func containsNetwork(networks []string, networkID string) bool {
+	for _, id := range networks {
+		if id == networkID {
+			return true
+		}
+	}
+	return false
 }
 
 func logDaemonSyncResult(output string) error {
