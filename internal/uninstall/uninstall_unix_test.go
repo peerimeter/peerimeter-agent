@@ -26,9 +26,7 @@ import (
 
 func prepareUninstall(t *testing.T) (string, installstate.Profile) {
 	t.Helper()
-	removeHostsEntries := removePeerimeterHostsEntries
-	removePeerimeterHostsEntries = func() error { return nil }
-	t.Cleanup(func() { removePeerimeterHostsEntries = removeHostsEntries })
+	avoidHostfileMutation(t)
 	base, err := os.MkdirTemp("/tmp", "pm-uninstall-")
 	if err != nil {
 		t.Fatal(err)
@@ -63,6 +61,13 @@ func prepareUninstall(t *testing.T) (string, installstate.Profile) {
 		t.Fatal(err)
 	}
 	return dir, p
+}
+
+func avoidHostfileMutation(t *testing.T) {
+	t.Helper()
+	removeHostsEntries := removePeerimeterHostsEntries
+	removePeerimeterHostsEntries = func() error { return nil }
+	t.Cleanup(func() { removePeerimeterHostsEntries = removeHostsEntries })
 }
 
 func snapshotTree(t *testing.T, root string) map[string]string {
@@ -299,6 +304,7 @@ func TestFinalizationFailureKeepsReferenceForRetry(t *testing.T) {
 }
 
 func TestReferenceRemovalFailureRestoresInventoryForUninstallRetry(t *testing.T) {
+	avoidHostfileMutation(t)
 	base, err := os.MkdirTemp("/tmp", "pm-uninstall-external-")
 	if err != nil {
 		t.Fatal(err)
@@ -513,6 +519,7 @@ func TestPurgeAllowsExactInstallationDataAndLockDirectories(t *testing.T) {
 }
 
 func TestPurgeRemovesManagedJoinFilesWhenStateIsInstallationData(t *testing.T) {
+	avoidHostfileMutation(t)
 	base, err := os.MkdirTemp("/tmp", "pm-uninstall-shared-state-")
 	if err != nil {
 		t.Fatal(err)
