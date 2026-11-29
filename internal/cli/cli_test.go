@@ -45,6 +45,41 @@ func TestBackendSelectionErrorsUseConfiguredJSONFormat(t *testing.T) {
 	}
 }
 
+func TestBackendSelectionErrorsHonorJSONFlag(t *testing.T) {
+	t.Setenv("PEERIMETER_WG_BACKEND", "invalid")
+	var out, errOut bytes.Buffer
+	code := ExecuteWithEnvironment(context.Background(), []string{"--json", "status"},
+		&out, &errOut, config.Environment{LogFormat: "console"})
+	if code != 2 {
+		t.Fatalf("ExecuteWithEnvironment() code = %d, want 2", code)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(errOut.Bytes()), &record); err != nil {
+		t.Fatalf("--json backend selection error was not JSON: %v (%q)", err, errOut.String())
+	}
+	if record["level"] != "ERROR" {
+		t.Fatalf("unexpected structured error record: %#v", record)
+	}
+}
+
+func TestRequestedJSONOutputUsesPflagBooleanValuesAndLastFlag(t *testing.T) {
+	for _, test := range []struct {
+		args []string
+		want bool
+	}{
+		{args: []string{"--json=1"}, want: true},
+		{args: []string{"--json=t"}, want: true},
+		{args: []string{"--json=TRUE"}, want: true},
+		{args: []string{"--json", "--json=false"}, want: false},
+		{args: []string{"--json=false", "--json"}, want: true},
+		{args: []string{"--", "--json"}, want: false},
+	} {
+		if got := requestedJSONOutput(test.args); got != test.want {
+			t.Errorf("requestedJSONOutput(%q) = %t, want %t", test.args, got, test.want)
+		}
+	}
+}
+
 func invoke(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	var out, err bytes.Buffer

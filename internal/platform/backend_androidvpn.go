@@ -51,6 +51,7 @@ type androidVPNSession struct {
 	backend    androidVPNBackend
 	desired    Desired
 	generation uint64
+	sessionID  string
 }
 
 var androidVPNSessionState struct {
@@ -87,6 +88,10 @@ func (requestError *androidVPNRequestError) Unwrap() error { return requestError
 func (backend androidVPNBackend) Start(ctx context.Context, desired Desired) (Session, error) {
 	androidVPNSessionState.Lock()
 	defer androidVPNSessionState.Unlock()
+	sessionID, err := newAndroidVPNSessionID()
+	if err != nil {
+		return nil, err
+	}
 	if err := validateAndroidVPNStatusSize(desired); err != nil {
 		return nil, err
 	}
@@ -97,7 +102,7 @@ func (backend androidVPNBackend) Start(ctx context.Context, desired Desired) (Se
 	if active.State == "connected" || active.State == "up" {
 		return nil, fmt.Errorf("Android VPN network %q is already active", active.NetworkID)
 	}
-	if err := backend.send(ctx, "START", desired); err != nil {
+	if err := backend.send(ctx, "START", desired, sessionID); err != nil {
 		var requestError *androidVPNRequestError
 		if errors.As(err, &requestError) && !requestError.requestSent {
 			return nil, err
@@ -108,7 +113,7 @@ func (backend androidVPNBackend) Start(ctx context.Context, desired Desired) (Se
 		}
 		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		if rollbackErr := backend.stop(rollbackCtx, desired.Config.Network.ID); rollbackErr != nil {
+		if rollbackErr := backend.stop(rollbackCtx, desired.Config.Network.ID, sessionID); rollbackErr != nil {
 			return nil, errors.Join(err, fmt.Errorf("rollback Android VPN start: %w", rollbackErr))
 		}
 		return nil, err
@@ -116,7 +121,15 @@ func (backend androidVPNBackend) Start(ctx context.Context, desired Desired) (Se
 	androidVPNSessionState.generation++
 	androidVPNSessionState.active = androidVPNSessionState.generation
 	androidVPNSessionState.networkID = desired.Config.Network.ID
-	return &androidVPNSession{backend: backend, desired: desired, generation: androidVPNSessionState.active}, nil
+	return &androidVPNSession{backend: backend, desired: desired, generation: androidVPNSessionState.active, sessionID: sessionID}, nil
+}
+
+func newAndroidVPNSessionID() (string, error) {
+	value := make([]byte, 16)
+	if _, err := rand.Read(value); err != nil {
+		return "", fmt.Errorf("cannot create Android VPN session ID: %w", err)
+	}
+	return hex.EncodeToString(value), nil
 }
 
 func (backend androidVPNBackend) Inspect(ctx context.Context) (Snapshot, error) {
@@ -145,7 +158,7 @@ func (backend androidVPNBackend) Stop(ctx context.Context, networkID string) err
 			}
 		}
 	}
-	err := backend.stop(ctx, networkID)
+	err := backend.stop(ctx, networkID, "")
 	if err == nil && (networkID == "" || networkID == androidVPNSessionState.networkID) {
 		androidVPNSessionState.active = 0
 		androidVPNSessionState.networkID = ""
@@ -153,8 +166,8 @@ func (backend androidVPNBackend) Stop(ctx context.Context, networkID string) err
 	return err
 }
 
-func (backend androidVPNBackend) stop(ctx context.Context, networkID string) error {
-	_, err := backend.request(ctx, "STOP", map[string]any{"network_id": networkID})
+func (backend androidVPNBackend) stop(ctx context.Context, networkID, sessionID string) error {
+	_, err := backend.request(ctx, "STOP", map[string]any{"network_id": networkID, "session_id": sessionID})
 	return err
 }
 
@@ -178,7 +191,7 @@ func (session *androidVPNSession) Close(ctx context.Context) error {
 	if androidVPNSessionState.active != session.generation {
 		return nil
 	}
-	if err := session.backend.stop(ctx, session.desired.Config.Network.ID); err != nil {
+	if err := session.backend.stop(ctx, session.desired.Config.Network.ID, session.sessionID); err != nil {
 		return err
 	}
 	androidVPNSessionState.active = 0
@@ -218,7 +231,7 @@ func validateAndroidVPNStatusSize(desired Desired) error {
 	return nil
 }
 
-func (backend androidVPNBackend) send(ctx context.Context, operation string, desired Desired) error {
+func (backend androidVPNBackend) send(ctx context.Context, operation string, desired Desired, sessionID string) error {
 	key := base64.StdEncoding.EncodeToString(desired.PrivateKey[:])
 	var config strings.Builder
 	config.WriteString("[Interface]\nPrivateKey = ")
@@ -239,6 +252,7 @@ func (backend androidVPNBackend) send(ctx context.Context, operation string, des
 	}
 	_, err := backend.request(ctx, operation, map[string]any{
 		"network_id":       desired.Config.Network.ID,
+		"session_id":       sessionID,
 		"network_name":     desired.Config.Network.Name,
 		"interface_name":   desired.InterfaceName,
 		"wireguard_config": config.String(),

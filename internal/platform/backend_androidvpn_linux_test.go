@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -19,6 +20,7 @@ type androidVPNTestRequest struct {
 	Version         int    `json:"version"`
 	RequestID       string `json:"request_id"`
 	Operation       string `json:"operation"`
+	SessionID       string `json:"session_id"`
 	NetworkID       string `json:"network_id"`
 	NetworkName     string `json:"network_name"`
 	InterfaceName   string `json:"interface_name"`
@@ -47,6 +49,9 @@ func TestAndroidVPNBackendUsesMockedAppSocket(t *testing.T) {
 	if startRequest.Operation != "START" || startRequest.NetworkID != desired.Config.Network.ID {
 		t.Fatalf("start request = %+v", startRequest)
 	}
+	if startRequest.SessionID == "" {
+		t.Fatal("START request has no session ID")
+	}
 	if startRequest.NetworkName != desired.Config.Network.Name || startRequest.InterfaceName != desired.InterfaceName {
 		t.Fatalf("start identity = %+v", startRequest)
 	}
@@ -71,6 +76,9 @@ func TestAndroidVPNBackendUsesMockedAppSocket(t *testing.T) {
 	stopRequest := receiveAndroidVPNTestRequest(t, requests)
 	if stopRequest.Operation != "STOP" || stopRequest.NetworkID != desired.Config.Network.ID {
 		t.Fatalf("stop request = %+v", stopRequest)
+	}
+	if stopRequest.SessionID != startRequest.SessionID {
+		t.Fatalf("STOP session ID = %q, want START session ID %q", stopRequest.SessionID, startRequest.SessionID)
 	}
 }
 
@@ -241,13 +249,18 @@ func serveMockAndroidVPNWithState(t *testing.T, listener net.Listener, requestCo
 
 func serveMockAndroidVPNWithOptions(t *testing.T, listener net.Listener, requestCount int, startedInitially, rejectStart bool) <-chan androidVPNTestRequest {
 	t.Helper()
-	requests := make(chan androidVPNTestRequest, requestCount)
+	requests := make(chan androidVPNTestRequest, requestCount+8)
 	serverErrors := make(chan error, 1)
+	serverDone := make(chan struct{})
 	go func() {
+		defer close(serverDone)
 		started := startedInitially
-		for range requestCount {
+		for {
 			connection, err := listener.Accept()
 			if err != nil {
+				if errors.Is(err, net.ErrClosed) {
+					return
+				}
 				serverErrors <- err
 				return
 			}
@@ -260,6 +273,8 @@ func serveMockAndroidVPNWithOptions(t *testing.T, listener net.Listener, request
 		}
 	}()
 	t.Cleanup(func() {
+		_ = listener.Close()
+		<-serverDone
 		select {
 		case err := <-serverErrors:
 			t.Errorf("mock Android VPN server: %v", err)
