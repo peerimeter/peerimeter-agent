@@ -15,6 +15,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+var removePeerimeterHostsEntries = hostfile.RemoveAll
+
 // WireGuardNT adapters created by this process are handle-scoped; stopping the
 // service and obtaining its persistent lock establishes that tunnel cleanup has
 // completed. Never remove another program's adapter by a cosmetic name, and do
@@ -23,7 +25,7 @@ func cleanupOwnedNetwork(ctx context.Context, _ installstate.Profile) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return hostfile.RemoveAll()
+	return removePeerimeterHostsEntries()
 }
 
 func protectHelperDirectory(path string) error {
