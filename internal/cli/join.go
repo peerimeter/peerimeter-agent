@@ -96,7 +96,7 @@ func refreshManagedPeers(ctx context.Context, client *serviceapi.Client, network
 				continue
 			}
 		}
-		desired.Peers = append(desired.Peers, config.Peer{PublicKey: peer.PublicKey, AllowedIPs: []string{peer.TunnelAddress + "/32"}, Endpoint: endpoint, PersistentKeepaliveSeconds: defaultPersistentKeepaliveSeconds})
+		desired.Peers = append(desired.Peers, config.Peer{Name: peer.NodeID, PublicKey: peer.PublicKey, AllowedIPs: []string{peer.TunnelAddress + "/32"}, Endpoint: endpoint, PersistentKeepaliveSeconds: defaultPersistentKeepaliveSeconds})
 	}
 	return desired, nil
 }

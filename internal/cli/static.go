@@ -37,10 +37,10 @@ func staticCommand(ctx context.Context, commandName, path, override string, layo
 }
 
 func staticCommandWithRefresh(ctx context.Context, commandName, path, override string, layout paths.Layout, operator string, out io.Writer, backend platform.Backend, remoteReload func(context.Context) (config.Config, error), refresh time.Duration) error {
-	return staticCommandWithBackground(ctx, commandName, path, override, layout, operator, out, backend, remoteReload, refresh, nil)
+	return staticCommandWithBackground(ctx, commandName, path, override, layout, operator, out, backend, remoteReload, refresh, false, nil)
 }
 
-func staticCommandWithBackground(ctx context.Context, commandName, path, override string, layout paths.Layout, operator string, out io.Writer, backend platform.Backend, remoteReload func(context.Context) (config.Config, error), refresh time.Duration, background func(context.Context)) error {
+func staticCommandWithBackground(ctx context.Context, commandName, path, override string, layout paths.Layout, operator string, out io.Writer, backend platform.Backend, remoteReload func(context.Context) (config.Config, error), refresh time.Duration, disableHosts bool, background func(context.Context)) error {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
 	}
@@ -146,7 +146,8 @@ func staticCommandWithBackground(ctx context.Context, commandName, path, overrid
 	}
 	return agent.RunManagedWithBackground(ctx, agent.ManagedOptions{
 		Backend: backend, Desired: desired, Directory: layout.RuntimeDir, Reload: reload,
-		Operator: operator, InstanceID: local.InstanceID(layout.StateDir), BeforeServe: ready, OnClose: func() error {
+		DisableHosts: disableHosts,
+		Operator:     operator, InstanceID: local.InstanceID(layout.StateDir), BeforeServe: ready, OnClose: func() error {
 			return installstate.ReleaseRuntime(filepath.Dir(exe), layout.StateDir, layout.RuntimeDir)
 		}, RefreshInterval: refresh, ConfigPath: path, ReplaceConfig: replaceConfig, Background: background,
 	})

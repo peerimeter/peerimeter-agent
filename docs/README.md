@@ -244,6 +244,19 @@ allowlisted owner/DACL; only the current user, SYSTEM and Administrators may
 have access. Symlinks/reparse points and broadly readable keys are rejected.
 Parent directories must be trusted.
 
+An optional peer `name` supplies the hostname part of the system hosts entry.
+When an agent runs as a daemon, it records peers with a known WireGuard endpoint
+as `<peer.name>.<network.name>` using the endpoint IP. Managed peer names come
+from the service node ID (by default the joining machine's hostname); for
+offline YAML, set `name` explicitly. The agent uses the cross-platform `txeh`
+library and comments each entry with its owning network so refresh, normal
+shutdown, and full uninstall remove only Peerimeter-managed lines. Hosts-file
+updates require administrator/root privileges. Labels are lowercased and
+normalized to DNS-safe ASCII; a pre-existing hostname owned by another hosts
+entry is left untouched. Peers without a name or current
+numeric endpoint are omitted; endpoint changes are refreshed every 30 seconds
+and when managed configuration is reconciled.
+
 ## Managed enrollment with join
 
 To register with a network created in the service API and save its managed
@@ -326,6 +339,12 @@ sudo peerimeter-agent sync       # refresh all joined peers and reconcile their 
 sudo peerimeter-agent stop       # stop all configured tunnels and clean up routes
 ```
 
+To disable system hosts-file management explicitly:
+
+```sh
+sudo peerimeter-agent daemon --manage-hosts=false --config-dir /etc/peerimeter
+```
+
 On Windows, run the same commands from an elevated terminal.
 
 Use `run` instead of `daemon` when you want the tunnels without scheduled sync.
@@ -334,6 +353,9 @@ when that network starts, then every five minutes by default. Change the period
 with `--sync-interval` (for example, `--sync-interval 2m`). A failed sync is
 logged and retried at the next interval; it does not stop the tunnel. The
 native service installed by `service install` uses `daemon` automatically.
+Both `run` and `daemon` manage hosts-file entries by default; pass
+`--manage-hosts=false` to disable those updates. The flag also applies to
+`--config` and multi-network runs.
 
 For a network joined with `join`, `sync` refreshes this node's primary physical
 interface and local addresses in its service registration, then downloads the
@@ -362,7 +384,8 @@ does not guarantee reachability.
 | `wg` / `wg show` | WireGuard interface and peer listing for all configured networks; `--network` selects one |
 | `stop` | Stop all configured tunnels; `--network` selects one |
 | `sync` | Refresh all joined network registrations and peer lists; `--network-id` selects one |
-| `daemon` | Run configured tunnels, sync joined networks at startup and periodically (default: every five minutes) |
+| `run` | Run configured tunnels; `--manage-hosts=false` disables hosts-file updates |
+| `daemon` | Run configured tunnels and sync joined networks periodically; `--manage-hosts=false` disables hosts-file updates |
 
 `status` reads actual local adapter state through a protected Unix socket or
 Windows named pipe and reports whether the native service is installed and

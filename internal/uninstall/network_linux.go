@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"github.com/peerimeter/peerimeter-agent/internal/hostfile"
 	"github.com/peerimeter/peerimeter-agent/internal/installstate"
 	"github.com/vishvananda/netlink"
 	"os"
@@ -13,6 +14,9 @@ import (
 
 func cleanupOwnedNetwork(ctx context.Context, p installstate.Profile) error {
 	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := hostfile.RemoveAll(); err != nil {
 		return err
 	}
 	path := filepath.Join(p.StateDir, "ownership")

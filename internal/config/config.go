@@ -52,6 +52,7 @@ type Interface struct {
 	Name           string   `json:"name,omitempty" yaml:"name,omitempty"`
 }
 type Peer struct {
+	Name                       string   `json:"name,omitempty" yaml:"name,omitempty"`
 	PublicKey                  string   `json:"public_key" yaml:"public_key"`
 	AllowedIPs                 []string `json:"allowed_ips" yaml:"allowed_ips"`
 	Endpoint                   string   `json:"endpoint" yaml:"endpoint"`
@@ -203,6 +204,9 @@ func validateInterface(iface Interface, targetOS string) ([]netip.Prefix, error)
 
 func validatePeer(index int, peer Peer, local []netip.Prefix, state *peerValidationState) error {
 	field := fmt.Sprintf("peers[%d]", index)
+	if len(peer.Name) > 128 || strings.IndexFunc(peer.Name, unicode.IsControl) >= 0 {
+		return invalid(field + ".name must be at most 128 bytes without control characters")
+	}
 	key, err := base64.StdEncoding.Strict().DecodeString(peer.PublicKey)
 	if err != nil || len(key) != 32 || IsAllZeroKey(key) || base64.StdEncoding.EncodeToString(key) != peer.PublicKey {
 		return invalid(field + ".public_key must be a canonical nonzero 32-byte base64 key")

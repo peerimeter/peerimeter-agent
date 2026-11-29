@@ -90,7 +90,7 @@ func generateMesh(directory string, count, stunPeer int, stunServer string) erro
 			if j == i {
 				continue
 			}
-			cfg.Peers = append(cfg.Peers, config.Peer{PublicKey: base64.StdEncoding.EncodeToString(pubs[j][:]), AllowedIPs: []string{fmt.Sprintf("10.80.0.%d/32", j+1)}, Endpoint: endpoints[j], PersistentKeepaliveSeconds: 25})
+			cfg.Peers = append(cfg.Peers, config.Peer{Name: examplePeerName(j), PublicKey: base64.StdEncoding.EncodeToString(pubs[j][:]), AllowedIPs: []string{fmt.Sprintf("10.80.0.%d/32", j+1)}, Endpoint: endpoints[j], PersistentKeepaliveSeconds: 25})
 		}
 		data, err := config.MarshalYAML(cfg)
 		if err != nil {
