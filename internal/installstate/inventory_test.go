@@ -45,6 +45,7 @@ func TestCheckDirectoryRejectsWritableAncestor(t *testing.T) {
 	if err := os.Chmod(parent, 0707); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv(AllowInsecureDirsEnv, "false")
 	err := CheckDirectory(child)
 	if err == nil {
 		t.Fatal("trusted child directory accepted an attacker-writable ancestor")

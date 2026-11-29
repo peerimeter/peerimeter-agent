@@ -10,6 +10,11 @@ Run `peerimeter-agent <command> --help` for command options. Use
 `peerimeter-agent --help` for general options and `peerimeter-agent help` for
 the full command list.
 
+`--debug` adds concrete resource paths and diagnostic details to errors.
+`PEERIMETER_ALLOW_INSECURE_DIRS=1` skips strict installation-directory
+ownership, permission and ACL checks for constrained environments; it is off by
+default. Symbolic-link checks and private key file checks remain enabled.
+
 | Command | Description |
 | --- | --- |
 | `generate-example` | Create example mesh configs and fresh keys |

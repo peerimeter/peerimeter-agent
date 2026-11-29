@@ -22,8 +22,8 @@ func TestShouldRejectGroupWritableParent(t *testing.T) {
 	}
 
 	runTrustedUID.Store(1001) // uid 1000 + 1
-	if shouldRejectGroupWritableParent(0, 1000) {
-		t.Fatal("root with trusted sudo owner should allow invoking sudo user's group-writable parent")
+	if !shouldRejectGroupWritableParent(0, 1000) {
+		t.Fatal("root must reject a group-writable parent even when owned by the trusted sudo user")
 	}
 	if !shouldRejectGroupWritableParent(0, 2000) {
 		t.Fatal("root with trusted sudo owner must reject other user's group-writable parent")

@@ -41,7 +41,10 @@ func trustedRunOwner(uid uint32) bool {
 
 func shouldRejectGroupWritableParent(uid, ownerUID uint32) bool {
 	if uid == 0 {
-		return !trustedRunOwner(ownerUID)
+		// A trusted invoking user does not make a shared group safe. Root must
+		// not accept a group-writable ancestor without independently verifying
+		// that the group is private.
+		return true
 	}
 	return ownerUID != uid
 }
