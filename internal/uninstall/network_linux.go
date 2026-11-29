@@ -12,14 +12,14 @@ import (
 	"strings"
 )
 
-// removePeerimeterHostsEntries is replaceable in tests to avoid mutating the system hosts file.
-var removePeerimeterHostsEntries = hostfile.RemoveAll
+// removePeerimeterHostsEntries is replaceable in tests to avoid mutating a hosts file.
+var removePeerimeterHostsEntries = hostfile.RemoveAllAt
 
-func cleanupOwnedNetwork(ctx context.Context, p installstate.Profile) error {
+func cleanupOwnedNetwork(ctx context.Context, p installstate.Profile, hostsFilePath string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := removePeerimeterHostsEntries(); err != nil {
+	if err := removePeerimeterHostsEntries(hostsFilePath); err != nil {
 		return err
 	}
 	path := filepath.Join(p.StateDir, "ownership")

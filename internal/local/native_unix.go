@@ -150,7 +150,7 @@ func listenWithHooks(dir, operator string, beforeListen, onClose func() error) (
 	if err := os.Chmod(dir, 0700); err != nil {
 		return nil, fmt.Errorf("cannot protect state directory %s during local socket creation: %w", dir, err)
 	}
-	path := filepath.Join(dir, "control.sock")
+	path := controlResourcePath(dir)
 	st, err := os.Lstat(path)
 	if err == nil {
 		if st.Mode()&os.ModeSocket == 0 {
@@ -189,8 +189,10 @@ func listenWithHooks(dir, operator string, beforeListen, onClose func() error) (
 }
 func dial(ctx context.Context, dir string) (net.Conn, error) {
 	var d net.Dialer
-	return d.DialContext(ctx, "unix", filepath.Join(dir, "control.sock"))
+	return d.DialContext(ctx, "unix", controlResourcePath(dir))
 }
+
+func controlResourcePath(dir string) string { return filepath.Join(dir, "control.sock") }
 
 // Socket ownership is an access convenience, not the authorization boundary:
 // even if its owner broadens chmod permissions, only the configured delegate,

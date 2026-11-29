@@ -26,6 +26,7 @@ import (
 type Options struct {
 	InstallDir, ConfigDir, StateDir, RuntimeDir string
 	DataDir, DocDir, LockDir                    string
+	HostsFilePath                               string
 	DryRun, Purge, Yes                          bool
 	ConfirmIn                                   io.Reader
 	ConfirmOut                                  io.Writer
@@ -774,7 +775,7 @@ func executeWithRegistrationProbeAndFinalizer(ctx context.Context, opts Options,
 		if err := verifyProfile(inv, p); err != nil {
 			return err
 		}
-		if err := cleanupOwnedNetwork(ctx, p); err != nil {
+		if err := cleanupOwnedNetwork(ctx, p, opts.HostsFilePath); err != nil {
 			return err
 		}
 	}

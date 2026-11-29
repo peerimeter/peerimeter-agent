@@ -83,7 +83,7 @@ func TestValidateNetworkConflictsRejectsDuplicatePortsAndRoutes(t *testing.T) {
 
 func TestRunManagedConfigsRequiresNetworkForInterfaceOverride(t *testing.T) {
 	configs := []managedConfig{{networkID: "network-a"}, {networkID: "network-b"}}
-	err := runManagedConfigs(context.Background(), "run", "wg-test", "", paths.Layout{}, configs, 0, io.Discard, rejectBackend{}, false, nil)
+	err := runManagedConfigs(context.Background(), "run", "wg-test", "", paths.Layout{}, configs, 0, io.Discard, rejectBackend{}, false, "", nil)
 	if err == nil || err.Error() != "--interface requires selecting one network with --network" {
 		t.Fatalf("runManagedConfigs() error = %v", err)
 	}

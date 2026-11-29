@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
@@ -21,6 +22,19 @@ func newPeerViewCommand(app *application) *cobra.Command {
 	var options paths.Options
 	var networkID string
 	cmd := &cobra.Command{Use: "wg", Short: "Show interfaces and peers for configured networks (defaults to show)", Args: noArguments, RunE: app.handle(func(cmd *cobra.Command) error {
+		if platform.IsAndroidVPN(app.backend) {
+			if networkID != "" {
+				return errors.New("Android VPN supports one active network; --network is not needed")
+			}
+			snapshot, err := app.backend.Inspect(cmd.Context())
+			if err != nil {
+				return err
+			}
+			if app.jsonOutput {
+				return json.NewEncoder(app.out).Encode(snapshot.Peers)
+			}
+			return presentation.PeerList(app.out, snapshot, time.Now(), shouldColor(app.out, app.color))
+		}
 		layout, err := paths.Resolve(options)
 		if err != nil {
 			return err

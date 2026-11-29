@@ -26,11 +26,19 @@ tracker](https://github.com/peerimeter/.github/blob/main/docs/planning/progress.
 | Linux (amd64) | Kernel WireGuard via netlink/wgctrl | systemd | root / kernel networking privileges |
 | macOS (arm64) | Embedded wireguard-go, native utun | launchd | root |
 | Windows (amd64) | Bundled official signed WireGuardNT | Windows Service | Administrator / LocalSystem |
+| Nix-on-Droid (Android/arm64, experimental) | Installed app's WireGuard backend over a private local socket | Android foreground VPN service | Same app UID and Android VPN consent |
 
 macOS requires no separate `wg` or `wireguard-go` executable. Windows requires
 the complete agent package, including its pinned `wireguard.dll`; the agent
 verifies its hash and signature before creating a native adapter. No WireGuard
 GUI/MSI is required. Linux must have kernel WireGuard support.
+The Nix-on-Droid backend requires the companion app with WireGuard support and
+manages one tunnel at a time. Peer records default to `/etc/custom_hosts`, which
+the Nix-on-Droid app shares with Termux. Use `--hosts-file PATH` to select a
+different file. The app's DNS forwarder does not yet read these records, so
+hostname resolution is not available yet. Android cannot reconcile peer or
+interface configuration changes in place; stop the tunnel and run it again to
+apply a changed configuration. Android is not part of the native CI matrix.
 
 ## Quick start from source
 
@@ -267,6 +275,10 @@ an administrator entry is left untouched; collisions with another Peerimeter
 network are reported. Peers without a name or WireGuard host address are omitted;
 peer changes are refreshed every 30 seconds and when managed configuration is
 reconciled.
+On Nix-on-Droid, records default to `/etc/custom_hosts`, which is shared with
+Termux; `--hosts-file PATH` overrides the path. The app's localhost DNS
+forwarder does not yet parse this file, so use tunnel IP addresses until that
+integration is available.
 
 ## Managed enrollment with join
 
@@ -376,7 +388,11 @@ logged and retried at the next interval; it does not stop the tunnel. The
 native service installed by `service install` uses `daemon` automatically.
 Both `run` and `daemon` manage hosts-file entries by default; pass
 `--manage-hosts=false` to disable those updates. The flag also applies to
-`--config` and multi-network runs.
+`--config` and multi-network runs. Linux and Windows use their system hosts
+files by default. Nix-on-Droid uses `/etc/custom_hosts`; pass `--hosts-file PATH`
+to choose another path. The app's DNS forwarder does not yet consume this file.
+The same `--hosts-file` option is available on `stop` and `uninstall` to clean
+records from a non-default file.
 
 For a network joined with `join`, `sync` refreshes this node's primary physical
 interface and local addresses in its service registration, then downloads the

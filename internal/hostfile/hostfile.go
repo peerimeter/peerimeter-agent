@@ -36,8 +36,29 @@ func Sync(networkID, networkName string, entries []Entry) error {
 	return syncAt("", networkID, networkName, entries)
 }
 
+// DefaultPath returns the system hosts path, or Nix-on-Droid's shared custom
+// hosts file when the agent runs inside that app.
+func DefaultPath() string {
+	if runtime.GOOS == "windows" {
+		root := os.Getenv("SystemRoot")
+		if root == "" {
+			root = `C:\Windows`
+		}
+		return filepath.Join(root, "System32", "drivers", "etc", "hosts")
+	}
+	if os.Getenv("TERMUX_APP__PACKAGE_NAME") == "com.termux.nix" {
+		return "/etc/custom_hosts"
+	}
+	return "/etc/hosts"
+}
+
 // RemoveNetwork removes records owned by one network.
 func RemoveNetwork(networkID string) error { return removeAt("", markerPrefix+networkID) }
+
+// RemoveNetworkAt removes one network's records from an explicit hosts file.
+func RemoveNetworkAt(path, networkID string) error {
+	return removeAt(path, markerPrefix+networkID)
+}
 
 // RemoveAll removes every Peerimeter-owned record, for complete uninstall.
 func RemoveAll() error {
@@ -51,6 +72,11 @@ func removeAllAt(path string) error {
 	mu.Lock()
 	defer mu.Unlock()
 	path = resolvePath(path)
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
 	unlock, err := lock(path)
 	if err != nil {
 		return err
@@ -154,6 +180,11 @@ func removeAt(path, marker string) error {
 	mu.Lock()
 	defer mu.Unlock()
 	path = resolvePath(path)
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
 	unlock, err := lock(path)
 	if err != nil {
 		return err
@@ -175,6 +206,18 @@ func removeAt(path, marker string) error {
 }
 
 func open(path string) (*txeh.Hosts, error) {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err == nil {
+		if chmodErr := file.Chmod(0o644); chmodErr != nil {
+			_ = file.Close()
+			return nil, chmodErr
+		}
+		if closeErr := file.Close(); closeErr != nil {
+			return nil, closeErr
+		}
+	} else if !os.IsExist(err) {
+		return nil, err
+	}
 	return txeh.NewHosts(&txeh.HostsConfig{ReadFilePath: path, WriteFilePath: path})
 }
 
@@ -182,14 +225,7 @@ func resolvePath(path string) string {
 	if path != "" {
 		return path
 	}
-	if runtime.GOOS != "windows" {
-		return "/etc/hosts"
-	}
-	root := os.Getenv("SystemRoot")
-	if root == "" {
-		root = `C:\Windows`
-	}
-	return filepath.Join(root, "System32", "drivers", "etc", "hosts")
+	return DefaultPath()
 }
 
 func lock(path string) (func(), error) {
