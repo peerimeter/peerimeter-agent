@@ -129,9 +129,12 @@ func networkLayout(layout paths.Layout, networkID string) paths.Layout {
 	return layout
 }
 
-func runManagedConfigs(ctx context.Context, commandName, override, operator string, layout paths.Layout, configs []managedConfig, interval time.Duration, out io.Writer, backend platform.Backend, disableHosts bool, background func(context.Context, managedConfig, paths.Layout) error) error {
+func runManagedConfigs(ctx context.Context, commandName, override, operator string, layout paths.Layout, configs []managedConfig, interval time.Duration, out io.Writer, backend platform.Backend, disableHosts bool, hostsFilePath string, background func(context.Context, managedConfig, paths.Layout) error) error {
 	if len(configs) == 0 {
 		return errors.New("no registered network configurations found")
+	}
+	if platform.IsAndroidVPN(backend) && len(configs) > 1 {
+		return errors.New("Android VPN supports one configured network; select one with --network")
 	}
 	if override != "" && len(configs) > 1 {
 		return errors.New("--interface requires selecting one network with --network")
@@ -172,7 +175,7 @@ func runManagedConfigs(ctx context.Context, commandName, override, operator stri
 					})
 				}
 			}
-			err := staticCommandWithBackground(runCtx, commandName, item.path, override, profileLayout, operator, out, backend, nil, 0, disableHosts, periodic)
+			err := staticCommandWithBackground(runCtx, commandName, item.path, override, profileLayout, operator, out, backend, nil, 0, disableHosts, hostsFilePath, periodic)
 			if err != nil && !errors.Is(err, context.Canceled) {
 				results <- fmt.Errorf("network %q stopped: %w", item.networkID, err)
 				return

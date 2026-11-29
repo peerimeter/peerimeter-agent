@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"time"
 
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
+	"github.com/peerimeter/peerimeter-agent/internal/platform"
 	"github.com/peerimeter/peerimeter-agent/internal/service"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -23,6 +25,19 @@ func newStatusCommand(app *application) *cobra.Command {
 		Args:  noArguments,
 	}
 	normalRun := app.handleResponse(func(cmd *cobra.Command) error {
+		if platform.IsAndroidVPN(app.backend) {
+			if watch {
+				return errors.New("status --watch is not yet supported by the Android VPN service")
+			}
+			if networkID != "" {
+				return errors.New("Android VPN supports one active network; --network is not needed")
+			}
+			snapshot, err := app.backend.Inspect(cmd.Context())
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(app.out).Encode(snapshot)
+		}
 		serviceStatus, err := service.Inspect()
 		serviceStatusErr := err
 		layout, err := paths.Resolve(options)
@@ -44,6 +59,9 @@ func newStatusCommand(app *application) *cobra.Command {
 			return normalRun(cmd, args)
 		}
 		app.ran = true
+		if platform.IsAndroidVPN(app.backend) {
+			return errors.New("status --watch is not yet supported by the Android VPN service")
+		}
 		if interval <= 0 {
 			return errors.New("--interval must be greater than zero")
 		}

@@ -26,6 +26,8 @@ type networkRuntime struct {
 	layout    paths.Layout
 }
 
+var errRuntimeUnavailable = errors.New("no configured runtime for network")
+
 func networkRuntimeLayouts(ctx context.Context, layout paths.Layout, requestedID string) ([]networkRuntime, error) {
 	profileDir := filepath.Join(layout.RuntimeDir, "networks")
 	entries, err := os.ReadDir(profileDir)
@@ -63,7 +65,7 @@ func networkRuntimeLayouts(ctx context.Context, layout paths.Layout, requestedID
 		if root != nil && root.networkID == requestedID {
 			return []networkRuntime{*root}, nil
 		}
-		return nil, fmt.Errorf("network %q has no known runtime profile", requestedID)
+		return nil, fmt.Errorf("network %q has no known runtime profile: %w", requestedID, errRuntimeUnavailable)
 	}
 	if root != nil {
 		profiles = append([]networkRuntime{*root}, profiles...)

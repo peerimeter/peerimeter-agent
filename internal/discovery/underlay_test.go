@@ -7,7 +7,7 @@ import (
 )
 
 func TestVirtualNameFilter(t *testing.T) {
-	for _, name := range []string{"lo", "lo0", "utun3", "wg0", "wintun", "docker0", "br-abc", "vEthernet (Default Switch)"} {
+	for _, name := range []string{"lo", "lo0", "utun3", "tun0", "vpn0", "wg0", "wintun", "docker0", "br-abc", "vEthernet (Default Switch)"} {
 		if !virtualName(name) {
 			t.Errorf("virtual interface %q was not filtered", name)
 		}
@@ -42,6 +42,19 @@ func TestRouteSourceMustBelongToInterfaceAddress(t *testing.T) {
 	}
 	if ownsSourceAddress(prefix, netip.MustParseAddr("192.168.20.15")) {
 		t.Fatal("another address in the same subnet was incorrectly matched")
+	}
+}
+
+func TestEligibleUnderlayInterfaceAllowsHiddenHardwareAddress(t *testing.T) {
+	iface := net.Interface{Name: "wlan0", Flags: net.FlagUp | net.FlagBroadcast}
+	if !eligibleUnderlayInterface(iface) {
+		t.Fatal("eligible Wi-Fi interface was rejected because its hardware address is unavailable")
+	}
+	for _, name := range []string{"lo", "tun0", "wg0"} {
+		iface.Name = name
+		if eligibleUnderlayInterface(iface) {
+			t.Errorf("virtual interface %q was accepted as an underlay", name)
+		}
 	}
 }
 

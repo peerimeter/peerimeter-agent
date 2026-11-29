@@ -24,5 +24,6 @@ func newUninstallCommand(app *application) *cobra.Command {
 	cmd.Flags().StringVar(&options.ConfigDir, "config-dir", "", "Select a tracked installed configuration directory")
 	cmd.Flags().StringVar(&options.StateDir, "state-dir", "", "Select a tracked persistent state directory")
 	cmd.Flags().StringVar(&options.RuntimeDir, "runtime-dir", "", "Select a tracked runtime directory")
+	cmd.Flags().StringVar(&options.HostsFilePath, "hosts-file", "", "Hosts file path to clean (defaults to the OS hosts file; Nix-on-Droid uses /etc/custom_hosts)")
 	return cmd
 }

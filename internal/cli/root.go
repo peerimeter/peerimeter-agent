@@ -70,8 +70,23 @@ func Execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 	return ExecuteWithEnvironment(ctx, args, out, errOut, settings)
 }
 func ExecuteWithEnvironment(ctx context.Context, args []string, out, errOut io.Writer, settings config.Environment) int {
-	return executeWithEnvironment(ctx, args, out, errOut, platform.Native(), settings)
+	backend, err := platform.SelectBackend(os.Getenv("PEERIMETER_WG_BACKEND"), os.Getenv("TERMUX_APP__PACKAGE_NAME"))
+	if err != nil {
+		writeCLIError(errOut, settings.LogFormat, err)
+		return 2
+	}
+	return executeWithEnvironment(ctx, args, out, errOut, backend, settings)
 }
+
+func writeCLIError(out io.Writer, format string, err error) {
+	handler, handlerErr := logging.NewHandler(format, out)
+	if handlerErr != nil {
+		_, _ = io.WriteString(out, "ERROR: "+err.Error()+"\n")
+		return
+	}
+	slog.New(handler).Error(err.Error())
+}
+
 func execute(ctx context.Context, args []string, out, errOut io.Writer, backend platform.Backend) int {
 	settings, err := config.LoadEnvironment()
 	if err != nil {

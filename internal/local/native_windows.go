@@ -177,6 +177,8 @@ func pipeName(dir string) string {
 	sum := sha256.Sum256([]byte(strings.ToLower(filepath.Clean(path))))
 	return `\\.\pipe\peerimeter-` + hex.EncodeToString(sum[:12])
 }
+
+func controlResourcePath(dir string) string { return pipeName(dir) }
 func resolveOperator(operator string) (string, error) {
 	if operator == "" {
 		return "", nil

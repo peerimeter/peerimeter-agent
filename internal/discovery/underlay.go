@@ -55,7 +55,7 @@ func probeRouteSourceAddress(ctx context.Context, target string) (netip.Addr, bo
 
 func findInterfaceOwningAddress(interfaces []net.Interface, source netip.Addr) (Underlay, bool) {
 	for _, iface := range interfaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || len(iface.HardwareAddr) == 0 || virtualName(iface.Name) {
+		if !eligibleUnderlayInterface(iface) || !isPhysicalUnderlayInterface(iface) {
 			continue
 		}
 		addrs, err := iface.Addrs()
@@ -69,6 +69,10 @@ func findInterfaceOwningAddress(interfaces []net.Interface, source netip.Addr) (
 		}
 	}
 	return Underlay{}, false
+}
+
+func eligibleUnderlayInterface(iface net.Interface) bool {
+	return iface.Flags&net.FlagUp != 0 && iface.Flags&net.FlagLoopback == 0 && !virtualName(iface.Name)
 }
 
 func underlayForInterface(iface net.Interface, addrs []net.Addr, source netip.Addr) (Underlay, bool) {
@@ -154,7 +158,7 @@ func EndpointConflictsWithRoutes(endpoint string, routes []string) bool {
 
 func virtualName(name string) bool {
 	lower := strings.ToLower(name)
-	for _, prefix := range []string{"lo", "utun", "tun", "tap", "wg", "wintun", "wireguard", "docker", "br-", "virbr", "veth", "vbox", "vmnet", "tailscale", "zerotier", "vEthernet"} {
+	for _, prefix := range []string{"lo", "utun", "tun", "tap", "vpn", "wg", "wintun", "wireguard", "docker", "br-", "virbr", "veth", "vbox", "vmnet", "tailscale", "zerotier", "vEthernet", "dummy", "ifb"} {
 		if strings.HasPrefix(lower, strings.ToLower(prefix)) {
 			return true
 		}

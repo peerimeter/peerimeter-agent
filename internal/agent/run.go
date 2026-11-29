@@ -55,6 +55,7 @@ type ManagedOptions struct {
 	ReplaceConfig   func([]byte) (func() error, error)
 	Background      func(context.Context)
 	DisableHosts    bool
+	HostsFilePath   string
 }
 
 // RunManaged exposes only protected local control after the native tunnel starts.
@@ -83,13 +84,13 @@ func RunManagedWithBackground(ctx context.Context, options ManagedOptions) (resu
 		return err
 	}
 	slog.Info("native tunnel started", "network_id", desired.Config.Network.ID)
-	runner := managedRunner{session: session, desired: desired, currentDesired: desired, reload: reload, replaceConfig: replaceConfig, hostsEnabled: hostsEnabled}
+	runner := managedRunner{session: session, desired: desired, currentDesired: desired, reload: reload, replaceConfig: replaceConfig, hostsEnabled: hostsEnabled, hostsFilePath: options.HostsFilePath}
 	defer func() {
 		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
 		defer done()
 		result = errors.Join(result, session.Close(cleanup))
 		if hostsEnabled && runner.hostsManaged {
-			result = errors.Join(result, hostfile.RemoveNetwork(desired.Config.Network.ID))
+			result = errors.Join(result, hostfile.RemoveNetworkAt(runner.hostsFilePath, desired.Config.Network.ID))
 		}
 	}()
 	if hostsEnabled {
@@ -154,6 +155,7 @@ type managedRunner struct {
 	mu             sync.Mutex
 	hostsManaged   bool
 	hostsEnabled   bool
+	hostsFilePath  string
 }
 
 func (runner *managedRunner) reconcile(ctx context.Context) error {
@@ -270,7 +272,7 @@ func (runner *managedRunner) syncHostsLocked(ctx context.Context) error {
 	if runner.currentDesired.Config.Network.Name == "" {
 		return nil
 	}
-	if err := hostfile.Sync(runner.desired.Config.Network.ID, runner.currentDesired.Config.Network.Name, entries); err != nil {
+	if err := hostfile.SyncAt(runner.hostsFilePath, runner.desired.Config.Network.ID, runner.currentDesired.Config.Network.Name, entries); err != nil {
 		return err
 	}
 	runner.hostsManaged = len(entries) > 0

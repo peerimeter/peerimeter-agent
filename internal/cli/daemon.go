@@ -22,11 +22,12 @@ type daemonOptions struct {
 	path, override, operator, networkID string
 	interval                            time.Duration
 	manageHosts                         bool
+	hostsFilePath                       string
 	paths                               paths.Options
 }
 
 func newDaemonCommand(app *application) *cobra.Command {
-	var path, override, operator, networkID string
+	var path, override, operator, networkID, hostsFilePath string
 	var manageHosts bool
 	var interval time.Duration
 	var options paths.Options
@@ -36,7 +37,7 @@ func newDaemonCommand(app *application) *cobra.Command {
 		Long:  "Load every YAML network from config-dir and run each in its own local runtime. Refresh each joined network's service registration and peer list when the network starts, then at a regular interval. Sync failures are logged and retried at the next interval.",
 		Args:  noArguments,
 		RunE: app.handle(func(cmd *cobra.Command) error {
-			return runDaemon(cmd, app, daemonOptions{path: path, override: override, operator: operator, networkID: networkID, interval: interval, manageHosts: manageHosts, paths: options})
+			return runDaemon(cmd, app, daemonOptions{path: path, override: override, operator: operator, networkID: networkID, interval: interval, manageHosts: manageHosts, hostsFilePath: hostsFilePath, paths: options})
 		}),
 	}
 	cmd.Flags().StringVar(&path, "config", "", "Direct static YAML path (overrides installed config-dir/service.yaml)")
@@ -45,6 +46,7 @@ func newDaemonCommand(app *application) *cobra.Command {
 	cmd.Flags().StringVar(&operator, "operator", "", "Authorized local username/UID or Windows account/SID")
 	cmd.Flags().DurationVar(&interval, "sync-interval", defaultDaemonSyncInterval, "How often to sync the joined network after startup")
 	cmd.Flags().BoolVar(&manageHosts, "manage-hosts", true, "Add and remove peer entries in the system hosts file")
+	cmd.Flags().StringVar(&hostsFilePath, "hosts-file", "", "Hosts file path (defaults to the OS hosts file; Nix-on-Droid uses /etc/custom_hosts)")
 	directoryFlags(cmd, &options)
 	return cmd
 }
@@ -63,6 +65,7 @@ func runDaemon(cmd *cobra.Command, app *application, opts daemonOptions) error {
 	if err != nil {
 		return err
 	}
+	disableHosts := !opts.manageHosts
 	if opts.path != "" {
 		if opts.networkID != "" {
 			return errors.New("--network cannot be used with --config")
@@ -78,14 +81,14 @@ func runDaemon(cmd *cobra.Command, app *application, opts daemonOptions) error {
 				return syncActiveDaemonNetwork(ctx, layout, profileOptions, activeConfig.Network.ID, false)
 			})
 		}
-		return staticCommandWithBackground(cmd.Context(), cmd.Name(), opts.path, opts.override, layout, opts.operator, app.out, app.backend, nil, 0, !opts.manageHosts, background)
+		return staticCommandWithBackground(cmd.Context(), cmd.Name(), opts.path, opts.override, layout, opts.operator, app.out, app.backend, nil, 0, disableHosts, opts.hostsFilePath, background)
 	}
 	preferSudoState := sudoUserConfigDirectorySelected(opts.paths.ConfigDir)
 	configs, err := loadSelectedManagedConfigs(layout, opts.networkID)
 	if err != nil {
 		return err
 	}
-	return runManagedConfigs(cmd.Context(), cmd.Name(), opts.override, opts.operator, layout, configs, opts.interval, app.out, app.backend, !opts.manageHosts, func(ctx context.Context, item managedConfig, profile paths.Layout) error {
+	return runManagedConfigs(cmd.Context(), cmd.Name(), opts.override, opts.operator, layout, configs, opts.interval, app.out, app.backend, disableHosts, opts.hostsFilePath, func(ctx context.Context, item managedConfig, profile paths.Layout) error {
 		profileOptions := opts.paths
 		profileOptions.RuntimeDir = profile.RuntimeDir
 		return syncActiveDaemonNetwork(ctx, layout, profileOptions, item.networkID, preferSudoState)

@@ -1,8 +1,9 @@
 # Peerimeter Agent
 
-A headless WireGuard mesh agent for Linux, macOS and Windows. It supports
-offline static configuration and optional enrollment in a Peerimeter service.
-Connections are direct WireGuard connections; there is no relay.
+A headless WireGuard mesh agent for Linux, macOS and Windows, with an
+experimental Nix-on-Droid Android VPN backend. It supports offline static
+configuration and optional enrollment in a Peerimeter service. Connections are
+direct WireGuard connections; there is no relay.
 
 ## CLI reference
 
@@ -56,7 +57,11 @@ Daemon mode also maintains marked hosts-file entries for named peers with
 WireGuard host addresses (`<peer-name>.<network-name>`). Managed peer names
 default to their service node IDs (normally hostnames); static YAML peers can
 set `name`. Entries are refreshed as peer state changes and removed on shutdown
-or full uninstall. This requires administrator/root privileges.
+or full uninstall. Set `--hosts-file PATH` to choose another file. Linux and
+Windows default to their system hosts files; Nix-on-Droid defaults to
+`/etc/custom_hosts`. Hostname resolution through the Nix-on-Droid DNS forwarder
+is handled by the companion app when that DNS integration is available. On
+Android, stop and run the tunnel again after changing its configuration.
 
 ## Install
 

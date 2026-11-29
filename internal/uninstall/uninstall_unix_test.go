@@ -66,7 +66,7 @@ func prepareUninstall(t *testing.T) (string, installstate.Profile) {
 func avoidHostfileMutation(t *testing.T) {
 	t.Helper()
 	removeHostsEntries := removePeerimeterHostsEntries
-	removePeerimeterHostsEntries = func() error { return nil }
+	removePeerimeterHostsEntries = func(string) error { return nil }
 	t.Cleanup(func() { removePeerimeterHostsEntries = removeHostsEntries })
 }
 

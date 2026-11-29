@@ -36,6 +36,77 @@ func TestSyncReplacesOnlyNetworkOwnedRecords(t *testing.T) {
 	}
 }
 
+func TestSyncCreatesExplicitHostsFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "custom", "hosts")
+	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncAt(path, "net-a", "home", []Entry{{Name: "peer", Address: "192.0.2.10"}}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "peer.home # peerimeter:net-a") {
+		t.Fatalf("new custom hosts file lacks managed entry:\n%s", data)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm()&0o444 != 0o444 {
+			t.Fatalf("new custom hosts file is not readable by resolvers: mode %#o", info.Mode().Perm())
+		}
+	}
+}
+
+func TestDefaultPathUsesNixOnDroidCustomHosts(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Nix-on-Droid path detection applies to Unix platforms")
+	}
+	previous := os.Getenv("TERMUX_APP__PACKAGE_NAME")
+	t.Cleanup(func() { _ = os.Setenv("TERMUX_APP__PACKAGE_NAME", previous) })
+	if err := os.Setenv("TERMUX_APP__PACKAGE_NAME", "com.termux.nix"); err != nil {
+		t.Fatal(err)
+	}
+	if got := DefaultPath(); got != "/etc/custom_hosts" {
+		t.Fatalf("DefaultPath() = %q, want /etc/custom_hosts", got)
+	}
+}
+
+func TestDefaultPathUsesOperatingSystemHostsOutsideNixOnDroid(t *testing.T) {
+	previousPackage := os.Getenv("TERMUX_APP__PACKAGE_NAME")
+	previousRoot := os.Getenv("SystemRoot")
+	t.Cleanup(func() {
+		_ = os.Setenv("TERMUX_APP__PACKAGE_NAME", previousPackage)
+		_ = os.Setenv("SystemRoot", previousRoot)
+	})
+	if err := os.Unsetenv("TERMUX_APP__PACKAGE_NAME"); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		if err := os.Setenv("SystemRoot", `C:\Windows`); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := DefaultPath(), filepath.Join(`C:\Windows`, "System32", "drivers", "etc", "hosts"); got != want {
+			t.Fatalf("DefaultPath() = %q, want %q", got, want)
+		}
+		return
+	}
+	if got := DefaultPath(); got != "/etc/hosts" {
+		t.Fatalf("DefaultPath() = %q, want /etc/hosts", got)
+	}
+}
+
+func TestRemoveNetworkAtMissingFileSucceeds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "not-created-hosts")
+	if err := RemoveNetworkAt(path, "net-a"); err != nil {
+		t.Fatalf("RemoveNetworkAt() on missing path = %v", err)
+	}
+}
+
 func TestRemoveAllAtRemovesOnlyPeerimeterRecords(t *testing.T) {
 	path := t.TempDir() + "/hosts"
 	content := "127.0.0.1 localhost\n192.0.2.1 peer.home # peerimeter:net-a\n192.0.2.2 other # keep\n"

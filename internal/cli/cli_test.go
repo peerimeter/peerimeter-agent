@@ -22,6 +22,29 @@ import (
 	"testing"
 )
 
+func TestMain(m *testing.M) {
+	_ = os.Setenv("PEERIMETER_WG_BACKEND", "native")
+	_ = os.Unsetenv("TERMUX_APP__PACKAGE_NAME")
+	os.Exit(m.Run())
+}
+
+func TestBackendSelectionErrorsUseConfiguredJSONFormat(t *testing.T) {
+	t.Setenv("PEERIMETER_WG_BACKEND", "invalid")
+	var out, errOut bytes.Buffer
+	code := ExecuteWithEnvironment(context.Background(), nil, &out, &errOut, config.Environment{LogFormat: "json"})
+	if code != 2 {
+		t.Fatalf("ExecuteWithEnvironment() code = %d, want 2", code)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(errOut.Bytes()), &record); err != nil {
+		t.Fatalf("backend selection error was not JSON: %v (%q)", err, errOut.String())
+	}
+	message, ok := record["msg"].(string)
+	if record["level"] != "ERROR" || !ok || !strings.Contains(message, "PEERIMETER_WG_BACKEND") {
+		t.Fatalf("unexpected structured error record: %#v", record)
+	}
+}
+
 func invoke(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	var out, err bytes.Buffer
@@ -348,6 +371,8 @@ func TestStatusAndWGUseSamePublicSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(dir)
+	configDir := filepath.Join(dir, "config")
+	stateDir := filepath.Join(dir, "state")
 	runtimeDir := filepath.Join(dir, "control")
 	closeServer, err := local.Serve(context.Background(), runtimeDir, local.Operations{Snapshot: func(context.Context) (platform.Snapshot, error) {
 		return platform.Snapshot{NetworkID: "mesh-test", InterfaceName: "pm-test", ListenPort: 51820, Peers: []platform.PeerState{{PublicKey: "public-test", AllowedIPs: []string{"10.80.0.2/32"}, PersistentKeepaliveSeconds: 25}}}, nil
@@ -359,7 +384,12 @@ func TestStatusAndWGUseSamePublicSnapshot(t *testing.T) {
 
 	for _, operation := range []string{"status", "sync"} {
 		for _, machine := range []bool{false, true} {
-			args := []string{operation, "--runtime-dir", runtimeDir}
+			args := []string{
+				operation,
+				"--config-dir", configDir,
+				"--state-dir", stateDir,
+				"--runtime-dir", runtimeDir,
+			}
 			if machine {
 				args = append(args, "--json")
 			}

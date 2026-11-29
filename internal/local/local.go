@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"github.com/peerimeter/peerimeter-agent/internal/ifname"
 	"github.com/peerimeter/peerimeter-agent/internal/platform"
 	"gopkg.in/yaml.v3"
@@ -42,6 +43,9 @@ func DefaultDirectory() string {
 
 // ErrBusy distinguishes a live manager from unsafe paths or unsupported locks.
 var ErrBusy = errors.New("agent coordination lock is busy")
+
+// ErrNotReachable means no foreground agent is listening at the requested path.
+var ErrNotReachable = errors.New("agent is not reachable through its local control channel; check service status and permissions")
 
 // Guard is an OS-held exclusive lock; the lock automatically releases on crash.
 type Guard struct {
@@ -329,7 +333,7 @@ func GetIdentity(ctx context.Context, dir string) (Identity, error) {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return identity, errors.New("agent is not reachable through its local control channel; check service status and permissions")
+		return identity, controlRequestError(err, "identity", controlResourcePath(dir))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&identity) != nil {
@@ -348,7 +352,7 @@ func GetConfig(ctx context.Context, dir string, identity Identity) ([]byte, erro
 	req.Header.Set("X-Peerimeter-Runtime-ID", identity.RuntimeID)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, errors.New("agent is not reachable through its local control channel; check service status and permissions")
+		return nil, controlRequestError(err, "config", controlResourcePath(dir))
 	}
 	defer resp.Body.Close()
 	response, err := readControlResponse(resp, "cannot read running agent configuration", 2<<20)
@@ -386,7 +390,7 @@ func ApplyConfig(ctx context.Context, dir string, identity Identity, data []byte
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return errors.New("agent is not reachable through its local control channel; check service status and permissions")
+		return controlRequestError(err, "apply-config", controlResourcePath(dir))
 	}
 	defer resp.Body.Close()
 	response, err := readControlResponse(resp, "local agent request failed", 1<<20)
@@ -408,8 +412,22 @@ func write(w http.ResponseWriter, value any, err error) {
 }
 
 func newControlClient(dir string, timeout time.Duration) (*http.Client, func()) {
-	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return dial(ctx, dir) }, DisableKeepAlives: true}
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		conn, err := dial(ctx, dir)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrNotReachable, err)
+		}
+		return conn, nil
+	}, DisableKeepAlives: true}
 	return &http.Client{Transport: transport, Timeout: timeout}, transport.CloseIdleConnections
+}
+
+func controlRequestError(err error, operation, resource string) error {
+	detail := fmt.Sprintf("operation=%s; cause=%v", operation, err)
+	if errors.Is(err, ErrNotReachable) {
+		return diagnostic.WithResource(ErrNotReachable, resource, detail)
+	}
+	return diagnostic.WithResource(errors.New("local agent control request failed"), resource, detail)
 }
 
 func readControlResponse(resp *http.Response, fallback string, maxBytes int64) ([]byte, error) {
@@ -442,7 +460,7 @@ func Request(ctx context.Context, dir, operation string, out io.Writer) error {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return errors.New("agent is not reachable through its local control channel; check service status and permissions")
+		return controlRequestError(err, operation, controlResourcePath(dir))
 	}
 	defer resp.Body.Close()
 	data, err := readControlResponse(resp, "local agent request failed", 1<<20)
