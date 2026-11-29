@@ -1,6 +1,11 @@
 package config
 
-import "github.com/caarlos0/env/v11"
+import (
+	"os"
+	"strings"
+
+	"github.com/caarlos0/env/v11"
+)
 
 // LogFormatEnv names the process variable that selects diagnostic log format.
 const LogFormatEnv = "PEERIMETER_LOG_FORMAT"
@@ -17,5 +22,19 @@ type Environment struct {
 
 // LoadEnvironment reads process-level settings using caarlos0/env.
 func LoadEnvironment() (Environment, error) {
-	return env.ParseAs[Environment]()
+	values := make(map[string]string)
+	for _, entry := range os.Environ() {
+		key, value, ok := strings.Cut(entry, "=")
+		if ok {
+			values[key] = value
+		}
+	}
+	if value, ok := values[AllowInsecureDirsEnv]; ok {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			value = "false"
+		}
+		values[AllowInsecureDirsEnv] = value
+	}
+	return env.ParseAsWithOptions[Environment](env.Options{Environment: values})
 }
