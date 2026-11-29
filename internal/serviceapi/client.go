@@ -22,6 +22,10 @@ import (
 
 const maxConfigSize = 1 << 20
 const maxBundleSize = 8 << 10
+const maxServiceAPIRetries = 5
+const serviceAPIRetryBaseDelay = 250 * time.Millisecond
+
+var ErrPublicEndpointConflict = errors.New("public endpoint is already registered by another node in this network")
 
 // JoinBundle is the decoded Base64URL JSON token returned by the service.
 // enrollment_token is scoped to the bundle's network by the service.
@@ -314,20 +318,9 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte) 
 	if body != nil && !validConfig(body) {
 		return nil, errors.New("configuration must be a JSON object with version 1")
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bytes.NewReader(body))
+	res, retries, err := c.doWithRetry(ctx, method, path, body)
 	if err != nil {
-		return nil, errors.New("could not create service API request")
-	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	res, err := c.http.Do(req)
-	if err != nil {
-		if c.debug {
-			return nil, fmt.Errorf("service API request failed: %s", redactTokenFromText(err.Error(), c.token))
-		}
-		return nil, errors.New("service API request failed")
+		return nil, c.requestFailure(err, retries)
 	}
 	defer res.Body.Close()
 	if method == http.MethodPut && res.StatusCode == http.StatusNoContent {
@@ -347,11 +340,99 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte) 
 		}
 		return data, nil
 	}
-	return nil, c.responseError(res)
+	return nil, c.responseError(res, retries)
 }
 
-func (c *Client) responseError(response *http.Response) error {
+func (c *Client) doWithRetry(ctx context.Context, method, path string, body []byte) (*http.Response, int, error) {
+	for retry := 0; ; retry++ {
+		req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bytes.NewReader(body))
+		if err != nil {
+			return nil, retry, errors.New("could not create service API request")
+		}
+		req.Header.Set("Authorization", "Bearer "+c.token)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+
+		response, err := c.http.Do(req)
+		if err != nil {
+			if retry >= maxServiceAPIRetries || !retryableTransportError(ctx, err) {
+				return nil, retry, err
+			}
+			if err := waitForServiceAPIRetry(ctx, retry); err != nil {
+				return nil, retry + 1, err
+			}
+			continue
+		}
+		if retry >= maxServiceAPIRetries || !retryableStatus(response.StatusCode) {
+			return response, retry, nil
+		}
+		_ = response.Body.Close()
+		if err := waitForServiceAPIRetry(ctx, retry); err != nil {
+			return nil, retry + 1, err
+		}
+	}
+}
+
+func retryableTransportError(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	var operationError *net.OpError
+	if errors.As(err, &operationError) {
+		return true
+	}
+	var networkError net.Error
+	return errors.As(err, &networkError) && (networkError.Timeout() || networkError.Temporary())
+}
+
+func retryableStatus(status int) bool {
+	return status == http.StatusRequestTimeout || status == http.StatusTooManyRequests ||
+		status == http.StatusInternalServerError || status == http.StatusBadGateway ||
+		status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout
+}
+
+func waitForServiceAPIRetry(ctx context.Context, retry int) error {
+	delay := serviceAPIRetryBaseDelay * time.Duration(1<<retry)
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (c *Client) requestFailure(err error, retries int) error {
+	message := "service API request failed"
+	if retries > 0 {
+		message = fmt.Sprintf("%s after %d retries", message, retries)
+	}
+	if c.debug {
+		return fmt.Errorf("%s: %s", message, redactTokenFromText(err.Error(), c.token))
+	}
+	return errors.New(message)
+}
+
+func (c *Client) responseError(response *http.Response, retries int) error {
 	message := fmt.Sprintf("service API returned HTTP %d", response.StatusCode)
+	if retries > 0 {
+		message += fmt.Sprintf(" after %d retries", retries)
+	}
+	if response.StatusCode == http.StatusConflict {
+		data, err := io.ReadAll(io.LimitReader(response.Body, maxConfigSize+1))
+		var problem struct {
+			Code string `json:"code"`
+		}
+		if err == nil && len(data) <= maxConfigSize && json.Unmarshal(data, &problem) == nil && problem.Code == "public_endpoint_conflict" {
+			if c.debug {
+				return fmt.Errorf("%w: %s", ErrPublicEndpointConflict, c.responseBodyError(message, data))
+			}
+			return ErrPublicEndpointConflict
+		}
+		response.Body = io.NopCloser(bytes.NewReader(data))
+	}
 	if !c.debug {
 		return errors.New(message)
 	}

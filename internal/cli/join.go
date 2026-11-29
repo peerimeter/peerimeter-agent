@@ -195,10 +195,30 @@ func runJoin(ctx context.Context, app *application, opts joinOptions) error {
 		// LAN candidates still work when STUN is unavailable.
 		fmt.Fprintln(os.Stderr, "STUN endpoint discovery unavailable; joining with LAN candidates only")
 	}
-	registered, err := client.RegisterNode(ctx, networkID, nodeID, serviceapi.NodeRegistration{
+	registration := serviceapi.NodeRegistration{
 		Version: 1, AgentCLIVersion: Version, PublicKey: publicText, ListenPort: opts.listenPort, PrimaryInterface: underlay.Name,
 		LocalAddresses: underlay.Addresses, PublicEndpoint: publicEndpoint,
-	})
+	}
+	registered, err := client.RegisterNode(ctx, networkID, nodeID, registration)
+	if errors.Is(err, serviceapi.ErrPublicEndpointConflict) {
+		fmt.Fprintf(os.Stderr, "Public endpoint %s is already registered in this network; trying another WireGuard listen port\n", publicEndpoint)
+		registered, registration, err = retryPublicEndpointConflict(
+			ctx,
+			registration,
+			func(ctx context.Context, candidate serviceapi.NodeRegistration) (serviceapi.RegisteredNode, error) {
+				return client.RegisterNode(ctx, networkID, nodeID, candidate)
+			},
+			stunprobe.Probe,
+			func(port int) error {
+				return ensureListenPortAvailable(layout.ConfigDir, layout.StateDir, networkID, port)
+			},
+		)
+		if err == nil {
+			opts.listenPort = registration.ListenPort
+			publicEndpoint = registration.PublicEndpoint
+			fmt.Fprintf(os.Stderr, "Using WireGuard listen port %d with public endpoint %s\n", opts.listenPort, publicEndpoint)
+		}
+	}
 	if err != nil {
 		return err
 	}

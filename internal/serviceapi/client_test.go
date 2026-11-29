@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -272,6 +273,73 @@ func TestHTTPErrorResponseDetailsRequireDebug(t *testing.T) {
 				t.Fatalf("normal error exposed response details: %v", err)
 			}
 		})
+	}
+}
+
+func TestPublicEndpointConflictHasTypedError(t *testing.T) {
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = io.WriteString(w, `{"error":"public endpoint is already registered in this network","code":"public_endpoint_conflict"}`)
+	}))
+	defer server.Close()
+
+	client := newClient(JoinBundle{APIURL: server.URL, EnrollmentToken: "token"}, server.Client())
+	_, err := client.PullPeers(context.Background(), "net-a", "node-a")
+	if !errors.Is(err, ErrPublicEndpointConflict) {
+		t.Fatalf("conflict error = %v, want %v", err, ErrPublicEndpointConflict)
+	}
+	if !strings.Contains(err.Error(), "public endpoint is already registered by another node in this network") {
+		t.Fatalf("conflict error is not actionable: %v", err)
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("endpoint conflict attempts = %d, want 1 (handled by port retry)", got)
+	}
+}
+
+func TestRequestRetriesTransientServiceFailures(t *testing.T) {
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if attempts.Add(1) < 3 {
+			http.Error(w, `{"error":"temporarily unavailable"}`, http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"version":1,"peers":{}}`)
+	}))
+	defer server.Close()
+
+	client := newClient(JoinBundle{APIURL: server.URL, EnrollmentToken: "token"}, server.Client())
+	if _, err := client.PullPeers(context.Background(), "net-a", "node-a"); err != nil {
+		t.Fatalf("PullPeers() after transient failures: %v", err)
+	}
+	if got := attempts.Load(); got != 3 {
+		t.Fatalf("request attempts = %d, want 3", got)
+	}
+}
+
+func TestRequestRetriesConnectionFailures(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"version":1,"peers":{}}`)
+	}))
+	defer server.Close()
+
+	var attempts atomic.Int32
+	transport := &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+		if attempts.Add(1) < 3 {
+			return nil, &net.OpError{Op: "dial", Net: network, Addr: &net.TCPAddr{}, Err: errors.New("connection refused")}
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, address)
+	}}
+	client := newClient(JoinBundle{APIURL: server.URL, EnrollmentToken: "token"}, &http.Client{Transport: transport})
+	if _, err := client.PullPeers(context.Background(), "net-a", "node-a"); err != nil {
+		t.Fatalf("PullPeers() after connection failures: %v", err)
+	}
+	if got := attempts.Load(); got != 3 {
+		t.Fatalf("connection attempts = %d, want 3", got)
 	}
 }
 

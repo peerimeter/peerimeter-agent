@@ -325,7 +325,12 @@ network.
 
 The dashboard uses the service-wide API key for management. An agent's join
 token is scoped to its selected network. STUN is probed on the configured WireGuard
-listen port during registration. If STUN is unavailable, same-LAN peers
+listen port during registration. The service rejects a public IP:port already
+registered by another node in the same network. On that specific conflict,
+`join` retries STUN and registration with higher WireGuard listen ports, starting
+at the previous port plus one, and saves the first accepted port. It checks the
+other locally configured networks before choosing a port and stops after 32
+additional candidates. If STUN is unavailable, same-LAN peers
 can still connect. UDP hole punching is best-effort and direct-only: symmetric
 NATs and UDP-blocking firewalls can prevent a connection. TURN/relay fallback
 is not included. A CIDR match only chooses a LAN candidate; a WireGuard
@@ -339,6 +344,11 @@ not re-probe it while the tunnel owns the UDP port, so a later public NAT
 mapping change needs a new join/restart. If the system's default route uses a
 virtual/VPN interface and no physical default route can be selected, `join`
 fails closed instead of reporting another interface's addresses.
+
+Agent requests to the service retry transient connection failures and HTTP
+408, 429, 500, 502, 503, and 504 responses up to five times after the initial
+request, with exponential backoff starting at 250 ms. Other client errors,
+including endpoint conflicts, are not retried by the HTTP layer.
 
 ## Foreground and local control
 

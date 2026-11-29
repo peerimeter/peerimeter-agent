@@ -146,7 +146,7 @@ func Validate(cfg Config, targetOS string) error {
 	if len(cfg.Peers) > maxPeers {
 		return invalid(fmt.Sprintf("peers supports at most %d entries", maxPeers))
 	}
-	state := peerValidationState{keys: map[string]bool{}, endpoints: map[netip.AddrPort]bool{}}
+	state := peerValidationState{keys: map[string]bool{}, endpoints: map[netip.AddrPort]int{}}
 	for i, peer := range cfg.Peers {
 		if err := validatePeer(i, peer, local, &state); err != nil {
 			return err
@@ -164,7 +164,7 @@ func Validate(cfg Config, targetOS string) error {
 
 type peerValidationState struct {
 	keys      map[string]bool
-	endpoints map[netip.AddrPort]bool
+	endpoints map[netip.AddrPort]int
 	routes    []netip.Prefix
 }
 
@@ -219,10 +219,10 @@ func validatePeer(index int, peer Peer, local []netip.Prefix, state *peerValidat
 	if err != nil || endpoint.Port() == 0 || (!endpoint.Addr().IsGlobalUnicast() && !endpoint.Addr().IsLoopback()) || endpoint.Addr().Zone() != "" || endpoint.Addr().Is4In6() {
 		return invalid(field + ".endpoint must be a numeric unicast IP:port")
 	}
-	if state.endpoints[endpoint] {
-		return invalid(field + ".endpoint is duplicated")
+	if previous, exists := state.endpoints[endpoint]; exists {
+		return invalid(fmt.Sprintf("%s.endpoint %s duplicates peers[%d].endpoint", field, endpoint, previous))
 	}
-	state.endpoints[endpoint] = true
+	state.endpoints[endpoint] = index
 	for _, own := range local {
 		if own.Contains(endpoint.Addr()) {
 			return invalid(field + ".endpoint falls inside a local tunnel prefix")

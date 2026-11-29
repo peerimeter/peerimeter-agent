@@ -131,6 +131,21 @@ func TestValidate(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateReportsDuplicatePeerEndpoint(t *testing.T) {
+	cfg := fixture()
+	second := cfg.Peers[0]
+	key := make([]byte, 32)
+	key[0] = 2
+	second.PublicKey = base64.StdEncoding.EncodeToString(key)
+	second.AllowedIPs = []string{"10.80.0.3/32"}
+	cfg.Peers = append(cfg.Peers, second)
+
+	err := Validate(cfg, "linux")
+	if err == nil || !strings.Contains(err.Error(), "peers[1].endpoint 127.0.0.1:51821 duplicates peers[0].endpoint") {
+		t.Fatalf("duplicate endpoint error = %v, want both peer indexes and endpoint", err)
+	}
+}
 func TestLoadStrictAndRelativePath(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "static.yaml")

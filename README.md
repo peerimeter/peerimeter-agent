@@ -37,6 +37,12 @@ default. Symbolic-link checks and private key file checks remain enabled.
 | `check-update` | Check whether a newer version is available |
 | `self-update` | Update an installed agent to the latest stable release |
 
+Managed `join` rejects a public `IP:port` already registered by another node
+in the network and retries STUN with higher WireGuard listen ports, starting
+at the previous port plus one. Requests to the service also retry transient
+connection failures and selected server errors up to five times with exponential
+backoff after the initial request; endpoint conflicts use the port retry instead.
+
 Common examples:
 
 ```sh
