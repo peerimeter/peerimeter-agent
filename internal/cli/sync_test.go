@@ -58,3 +58,48 @@ func TestSyncRejectsNetworkSelectionWithoutSavedCredentials(t *testing.T) {
 		t.Fatalf("runSync() error = %v; want missing joined credential error", err)
 	}
 }
+
+func TestSudoUserStateDir(t *testing.T) {
+	home := t.TempDir()
+	xdgStateHome := t.TempDir()
+	tests := []struct {
+		name         string
+		home         string
+		xdgStateHome string
+		want         string
+		ok           bool
+	}{
+		{name: "default state directory", home: home, want: filepath.Join(home, ".local", "state", "peerimeter-agent"), ok: true},
+		{name: "custom XDG state directory", home: home, xdgStateHome: xdgStateHome, want: filepath.Join(xdgStateHome, "peerimeter-agent"), ok: true},
+		{name: "relative home is rejected", home: "pi", ok: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, ok := sudoUserStateDir(test.home, test.xdgStateHome)
+			if got != test.want || ok != test.ok {
+				t.Fatalf("sudoUserStateDir(%q, %q) = %q, %t; want %q, %t", test.home, test.xdgStateHome, got, ok, test.want, test.ok)
+			}
+		})
+	}
+}
+
+func TestSyncStateLayoutFindsSudoUserNetworks(t *testing.T) {
+	rootStateDir := t.TempDir()
+	sudoStateDir := t.TempDir()
+	managedDir := filepath.Join(sudoStateDir, "managed")
+	if err := os.MkdirAll(managedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(managedDir, "home-test.token"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	layout := paths.Layout{ConfigDir: t.TempDir(), StateDir: rootStateDir, RuntimeDir: t.TempDir()}
+
+	gotLayout, networks, err := syncStateLayout(layout, false, sudoStateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotLayout.StateDir != sudoStateDir || !reflect.DeepEqual(networks, []string{"home-test"}) {
+		t.Fatalf("syncStateLayout() = state %q, networks %#v; want caller state %q with home-test", gotLayout.StateDir, networks, sudoStateDir)
+	}
+}
