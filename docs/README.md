@@ -425,8 +425,8 @@ does not guarantee reachability.
 
 | Command | Output or action |
 | --- | --- |
-| `status` | Readable state for configured networks and native service state; `--network` selects one and `--watch` requires a selection when ambiguous. Android returns a single snapshot and supports neither option |
-| `wg` / `wg show` | WireGuard interface and peer listing for all configured networks; `--network` selects one |
+| `status` | Readable state for configured networks, peer path health, and native service state. `--network` selects one and `--watch` requires a selection when ambiguous. Android returns a single snapshot and supports neither option |
+| `wg` / `wg show` | WireGuard interfaces, peers, and available path health. `--network` selects one |
 | `stop` | Stop all configured tunnels; `--network` selects one |
 | `sync` | Refresh all joined network registrations and peer lists; `--network-id` selects one |
 | `run` | Run configured tunnels; `--manage-hosts=false` disables hosts-file updates |
@@ -442,6 +442,31 @@ agent returns an error.
 `status --watch` refreshes the live status view every two seconds until you press
 `q` or Ctrl-C. Set `--interval` to change the refresh period. With `--json`, watch
 mode emits newline-delimited status snapshots until interrupted.
+
+### Peer path health
+
+The local runtime samples WireGuard every five seconds, including when nobody
+is watching. Both commands show the effective peer endpoint and its raw
+handshake and byte counters alongside the path health. JSON exposes
+`path_health.state`, `path_health.evidence`, and, when available,
+`path_health.endpoint_observed_at` and `path_health.last_verified_handshake`.
+The observation time comes from the local runtime's first sample of the
+effective WireGuard endpoint.
+
+- `healthy` means the agent observed a new WireGuard handshake while tracking
+  that endpoint, within the last three minutes.
+- `degraded` means outbound counter increases repeatedly exceeded the
+  allowance for keepalives and handshake retries across a grace
+  period with no inbound byte increase or verified handshake. The grace
+  period is at least 30 seconds and at least twice the configured keepalive
+  interval. Low-volume traffic and failed sends that are absent from the
+  counters can leave a failing path `unknown`.
+- `unknown` means there is insufficient recent evidence. This includes idle
+  peers and endpoints that have just changed. When a handshake and endpoint
+  change appear in the same sample, a later handshake can verify that path.
+
+Health sampling is passive and works offline. Android's app-owned snapshot
+does not currently include the local runtime's observation history.
 
 ### Delegate local control
 

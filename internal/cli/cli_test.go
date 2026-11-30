@@ -410,7 +410,10 @@ func TestStatusAndWGUseSamePublicSnapshot(t *testing.T) {
 	stateDir := filepath.Join(dir, "state")
 	runtimeDir := filepath.Join(dir, "control")
 	closeServer, err := local.Serve(context.Background(), runtimeDir, local.Operations{Snapshot: func(context.Context) (platform.Snapshot, error) {
-		return platform.Snapshot{NetworkID: "mesh-test", InterfaceName: "pm-test", ListenPort: 51820, Peers: []platform.PeerState{{PublicKey: "public-test", AllowedIPs: []string{"10.80.0.2/32"}, PersistentKeepaliveSeconds: 25}}}, nil
+		return platform.Snapshot{NetworkID: "mesh-test", InterfaceName: "pm-test", ListenPort: 51820, Peers: []platform.PeerState{{
+			PublicKey: "public-test", AllowedIPs: []string{"10.80.0.2/32"}, PersistentKeepaliveSeconds: 25,
+			PathHealth: &platform.PeerPathHealth{State: "unknown", Evidence: "insufficient_evidence"},
+		}}}, nil
 	}, Reload: func(context.Context) error { return nil }, Stop: func() {}})
 	if err != nil {
 		t.Fatal(err)
@@ -468,6 +471,15 @@ func TestStatusAndWGUseSamePublicSnapshot(t *testing.T) {
 	var peers []platform.PeerState
 	if code != 0 || stderr != "" || json.Unmarshal([]byte(out), &peers) != nil || len(peers) != 1 || peers[0].PublicKey != "public-test" {
 		t.Fatalf("JSON output: %d %s %s", code, out, stderr)
+	}
+	code, out, stderr = invoke(t, "status", "--runtime-dir", runtimeDir, "--json")
+	var snapshot platform.Snapshot
+	if code != 0 || stderr != "" || json.Unmarshal([]byte(out), &snapshot) != nil || len(snapshot.Peers) != 1 {
+		t.Fatalf("status JSON output: %d %s %s", code, out, stderr)
+	}
+	if peers[0].PathHealth == nil || snapshot.Peers[0].PathHealth == nil ||
+		*snapshot.Peers[0].PathHealth != *peers[0].PathHealth || peers[0].PathHealth.State != "unknown" {
+		t.Fatalf("status and wg must expose the same path health: status=%+v, wg=%+v", snapshot.Peers[0].PathHealth, peers[0].PathHealth)
 	}
 	if code, _, _ := invoke(t, "peers"); code == 0 {
 		t.Fatal("removed peers command is still available")
