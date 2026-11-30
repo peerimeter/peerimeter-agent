@@ -36,9 +36,9 @@ The Nix-on-Droid backend requires the companion app with WireGuard support and
 manages one tunnel at a time. Peer records default to `/etc/custom_hosts`, which
 the Nix-on-Droid app shares with Termux. Use `--hosts-file PATH` to select a
 different file. The app's DNS forwarder does not yet read these records, so
-hostname resolution is not available yet. Android cannot reconcile peer or
-interface configuration changes in place; stop the tunnel and run it again to
-apply a changed configuration. Android `status` returns a single snapshot and
+hostname resolution is not available yet. Android applies peer configuration
+changes by stopping and restarting the VPN tunnel; daemon sync does this
+automatically. Android `status` returns a single snapshot and
 does not support `--network` or `--watch`. Android is not part of the native CI
 matrix.
 

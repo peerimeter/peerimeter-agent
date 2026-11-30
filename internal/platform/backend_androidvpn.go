@@ -48,10 +48,14 @@ func SelectBackend(backend, packageName string) (Backend, error) {
 
 type androidVPNBackend struct{ socketName string }
 type androidVPNSession struct {
-	backend    androidVPNBackend
-	desired    Desired
-	generation uint64
-	sessionID  string
+	backend          androidVPNBackend
+	desired          Desired
+	generation       uint64
+	sessionID        string
+	pendingSessionID string
+	pendingStopID    string
+	running          bool
+	closed           bool
 }
 
 var androidVPNSessionState struct {
@@ -121,7 +125,7 @@ func (backend androidVPNBackend) Start(ctx context.Context, desired Desired) (Se
 	androidVPNSessionState.generation++
 	androidVPNSessionState.active = androidVPNSessionState.generation
 	androidVPNSessionState.networkID = desired.Config.Network.ID
-	return &androidVPNSession{backend: backend, desired: desired, generation: androidVPNSessionState.active, sessionID: sessionID}, nil
+	return &androidVPNSession{backend: backend, desired: desired, generation: androidVPNSessionState.active, sessionID: sessionID, running: true}, nil
 }
 
 func newAndroidVPNSessionID() (string, error) {
@@ -171,13 +175,102 @@ func (backend androidVPNBackend) stop(ctx context.Context, networkID, sessionID 
 	return err
 }
 
+func (backend androidVPNBackend) stopSession(ctx context.Context, networkID, sessionID string) error {
+	if err := backend.stop(ctx, networkID, sessionID); err == nil {
+		return nil
+	} else {
+		active, inspectErr := backend.Inspect(ctx)
+		if inspectErr != nil {
+			return errors.Join(err, fmt.Errorf("verify Android VPN state after stop: %w", inspectErr))
+		}
+		if active.State != "disconnected" && active.State != "stopped" && active.State != "down" {
+			return err
+		}
+	}
+	return nil
+}
+
 func (session *androidVPNSession) Reconcile(ctx context.Context, desired Desired) error {
+	androidVPNSessionState.Lock()
+	defer androidVPNSessionState.Unlock()
+	if session.closed {
+		return errors.New("Android VPN session is closed")
+	}
 	if desired.Config.Network.ID != session.desired.Config.Network.ID {
 		return errors.New("Android VPN cannot change the active network identity")
 	}
-	if desired.InterfaceName != session.desired.InterfaceName || desired.PrivateKey != session.desired.PrivateKey || !reflect.DeepEqual(desired.Config, session.desired.Config) {
-		return errors.New("Android VPN configuration changes require stopping and restarting the tunnel")
+	if session.running && androidVPNSessionState.active != session.generation {
+		return errors.New("Android VPN session no longer owns the active tunnel")
 	}
+	if !session.running && (session.pendingSessionID != "" || session.pendingStopID != "") && androidVPNSessionState.active != 0 && androidVPNSessionState.active != session.generation {
+		return errors.New("Android VPN session no longer owns the active tunnel")
+	}
+	if session.running && desired.InterfaceName == session.desired.InterfaceName && desired.PrivateKey == session.desired.PrivateKey && reflect.DeepEqual(desired.Config, session.desired.Config) {
+		return nil
+	}
+	if err := validateAndroidVPNStatusSize(desired); err != nil {
+		return err
+	}
+	if session.pendingSessionID != "" {
+		if err := session.backend.stopSession(ctx, session.desired.Config.Network.ID, session.pendingSessionID); err != nil {
+			return fmt.Errorf("clean up uncertain Android VPN restart: %w", err)
+		}
+		session.pendingSessionID = ""
+	}
+	if session.pendingStopID != "" {
+		if err := session.backend.stopSession(ctx, session.desired.Config.Network.ID, session.pendingStopID); err != nil {
+			return fmt.Errorf("finish stopping Android VPN before applying configuration: %w", err)
+		}
+		session.pendingStopID = ""
+		session.running = false
+		if androidVPNSessionState.active == session.generation {
+			androidVPNSessionState.active = 0
+			androidVPNSessionState.networkID = ""
+		}
+	}
+	if session.running {
+		if err := session.backend.stop(ctx, session.desired.Config.Network.ID, session.sessionID); err != nil {
+			session.pendingStopID = session.sessionID
+			session.running = false
+			return fmt.Errorf("stop Android VPN before applying configuration: %w", err)
+		}
+		session.running = false
+		androidVPNSessionState.active = 0
+		androidVPNSessionState.networkID = ""
+	} else {
+		active, err := session.backend.Inspect(ctx)
+		if err != nil {
+			return err
+		}
+		if active.State == "connected" || active.State == "up" {
+			return fmt.Errorf("Android VPN network %q is already active", active.NetworkID)
+		}
+	}
+	sessionID, err := newAndroidVPNSessionID()
+	if err != nil {
+		return err
+	}
+	if err := session.backend.send(ctx, "START", desired, sessionID); err != nil {
+		var requestError *androidVPNRequestError
+		var rejected *androidVPNServiceRejection
+		if errors.As(err, &rejected) || errors.As(err, &requestError) && !requestError.requestSent {
+			return fmt.Errorf("restart Android VPN with refreshed configuration: %w", err)
+		}
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if rollbackErr := session.backend.stop(rollbackCtx, desired.Config.Network.ID, sessionID); rollbackErr != nil {
+			session.pendingSessionID = sessionID
+			return errors.Join(fmt.Errorf("restart Android VPN with refreshed configuration: %w", err), fmt.Errorf("rollback uncertain Android VPN restart: %w", rollbackErr))
+		}
+		return fmt.Errorf("restart Android VPN with refreshed configuration: %w", err)
+	}
+	androidVPNSessionState.generation++
+	session.generation = androidVPNSessionState.generation
+	session.sessionID = sessionID
+	session.desired = desired
+	session.running = true
+	androidVPNSessionState.active = session.generation
+	androidVPNSessionState.networkID = desired.Config.Network.ID
 	return nil
 }
 
@@ -188,14 +281,48 @@ func (session *androidVPNSession) Snapshot(ctx context.Context) (Snapshot, error
 func (session *androidVPNSession) Close(ctx context.Context) error {
 	androidVPNSessionState.Lock()
 	defer androidVPNSessionState.Unlock()
-	if androidVPNSessionState.active != session.generation {
+	if session.closed {
 		return nil
 	}
-	if err := session.backend.stop(ctx, session.desired.Config.Network.ID, session.sessionID); err != nil {
+	if !session.running {
+		if (session.pendingSessionID != "" || session.pendingStopID != "") && androidVPNSessionState.active != 0 && androidVPNSessionState.active != session.generation {
+			session.pendingSessionID = ""
+			session.pendingStopID = ""
+			session.closed = true
+			return nil
+		}
+		if session.pendingSessionID != "" {
+			if err := session.backend.stopSession(ctx, session.desired.Config.Network.ID, session.pendingSessionID); err != nil {
+				return err
+			}
+			session.pendingSessionID = ""
+		}
+		if session.pendingStopID != "" {
+			if err := session.backend.stopSession(ctx, session.desired.Config.Network.ID, session.pendingStopID); err != nil {
+				return err
+			}
+			session.pendingStopID = ""
+			if androidVPNSessionState.active == session.generation {
+				androidVPNSessionState.active = 0
+				androidVPNSessionState.networkID = ""
+			}
+		}
+		session.closed = true
+		return nil
+	}
+	if androidVPNSessionState.active != session.generation {
+		session.closed = true
+		return nil
+	}
+	if err := session.backend.stopSession(ctx, session.desired.Config.Network.ID, session.sessionID); err != nil {
+		session.pendingStopID = session.sessionID
+		session.running = false
 		return err
 	}
 	androidVPNSessionState.active = 0
 	androidVPNSessionState.networkID = ""
+	session.running = false
+	session.closed = true
 	return nil
 }
 
