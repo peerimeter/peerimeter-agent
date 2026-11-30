@@ -195,8 +195,11 @@ func (loop *daemonRecovery) reportHealth(ctx context.Context, snapshot platform.
 	if len(loop.pendingHealth) > maxPendingHealthEvents {
 		loop.pendingHealth = slices.Clone(loop.pendingHealth[len(loop.pendingHealth)-maxPendingHealthEvents:])
 	}
-	if loop.audit(ctx, loop.pendingHealth) {
-		loop.pendingHealth = nil
+	if sent := loop.auditBatch(ctx, loop.pendingHealth); sent > 0 {
+		loop.pendingHealth = loop.pendingHealth[sent:]
+		if len(loop.pendingHealth) == 0 {
+			loop.pendingHealth = nil
+		}
 	}
 }
 
@@ -316,7 +319,13 @@ func (loop *daemonRecovery) refreshCandidate(ctx context.Context, snapshot platf
 	if !loop.pendingUnderlay && !degraded {
 		loop.retries = 0
 	}
+	if degraded && !loop.degraded {
+		loop.retries = 0
+	}
 	loop.degraded = degraded
+	if loop.retries >= recoveryRetryLimit && loop.pendingUnderlay && !loop.degraded {
+		loop.pendingUnderlay = false
+	}
 	if (!loop.pendingUnderlay && !loop.degraded) || loop.retries >= recoveryRetryLimit || now.Before(loop.nextRefresh) {
 		return
 	}
@@ -350,13 +359,18 @@ func (loop *daemonRecovery) refreshCandidate(ctx context.Context, snapshot platf
 }
 
 func (loop *daemonRecovery) audit(ctx context.Context, events []serviceapi.AuditEvent) bool {
+	return loop.auditBatch(ctx, events) == len(events)
+}
+
+func (loop *daemonRecovery) auditBatch(ctx context.Context, events []serviceapi.AuditEvent) int {
 	record, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if err := loop.client.ReportAudit(record, loop.networkID, loop.nodeID, events); err != nil {
+	sent, err := loop.client.ReportAuditBatch(record, loop.networkID, loop.nodeID, events)
+	if err != nil {
 		if ctx.Err() == nil {
 			slog.Warn("endpoint audit report failed", "network_id", loop.networkID, "error", err)
 		}
-		return false
+		return sent
 	}
-	return true
+	return len(events)
 }

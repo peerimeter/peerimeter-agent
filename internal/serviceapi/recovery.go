@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 )
 
 type EndpointCandidate struct {
@@ -54,8 +55,19 @@ func (c *Client) readRecoveryPlan(ctx context.Context, networkID, nodeID, query 
 		return RecoveryPlan{}, err
 	}
 	var plan RecoveryPlan
-	if err := json.Unmarshal(data, &plan); err != nil || plan.Version != 1 || plan.ServerTime.IsZero() || len(plan.Offers) > 1023 || len(plan.History) > 1023 {
-		return RecoveryPlan{}, errors.New("service returned an invalid endpoint recovery plan")
+	invalid := errors.New("service returned an invalid endpoint recovery plan")
+	if err := json.Unmarshal(data, &plan); err != nil {
+		return RecoveryPlan{}, diagnostic.WithResource(invalid, path+query, err.Error())
+	}
+	switch {
+	case plan.Version != 1:
+		return RecoveryPlan{}, diagnostic.WithResource(invalid, path+query, "unsupported recovery plan version")
+	case plan.ServerTime.IsZero():
+		return RecoveryPlan{}, diagnostic.WithResource(invalid, path+query, "missing server_time")
+	case len(plan.Offers) > 1023:
+		return RecoveryPlan{}, diagnostic.WithResource(invalid, path+query, "excessive offers count")
+	case len(plan.History) > 1023:
+		return RecoveryPlan{}, diagnostic.WithResource(invalid, path+query, "excessive revalidation_offers count")
 	}
 	return plan, nil
 }

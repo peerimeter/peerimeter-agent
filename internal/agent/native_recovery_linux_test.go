@@ -77,7 +77,9 @@ func TestNativeLinuxEndpointRecovery(t *testing.T) {
 	}
 	defer func() {
 		_ = input.Close()
-		_ = remote.Wait()
+		if err := remote.Wait(); err != nil {
+			t.Errorf("receiver exited with error: %v", err)
+		}
 	}()
 	scanner := bufio.NewScanner(output)
 	ready := false
