@@ -540,18 +540,8 @@ func linuxWGUndo(before *wgtypes.Device, change wgtypes.Config) wgtypes.Config {
 func (s *linuxSession) Snapshot(ctx context.Context) (Snapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := ctx.Err(); err != nil {
+	if err := s.checkRunning(ctx); err != nil {
 		return Snapshot{}, err
-	}
-	if s.closed {
-		return Snapshot{}, errors.New("Linux WireGuard session is closed")
-	}
-	link, err := s.ownedLink()
-	if err != nil {
-		return Snapshot{}, err
-	}
-	if link.Attrs().Flags&net.FlagUp == 0 {
-		return Snapshot{}, errors.New("Linux WireGuard interface is down")
 	}
 	if _, _, err := planLinuxNetwork(s.links, s.link, s.desired); err != nil {
 		return Snapshot{}, err
@@ -578,6 +568,37 @@ func (s *linuxSession) Snapshot(ctx context.Context) (Snapshot, error) {
 			return Snapshot{}, errors.New("a configured Linux tunnel address is missing")
 		}
 	}
+	return s.readPeerSnapshot()
+}
+
+// PeerSnapshot reads the running interface and peers without walking its routes.
+func (s *linuxSession) PeerSnapshot(ctx context.Context) (Snapshot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.checkRunning(ctx); err != nil {
+		return Snapshot{}, err
+	}
+	return s.readPeerSnapshot()
+}
+
+func (s *linuxSession) checkRunning(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.closed {
+		return errors.New("Linux WireGuard session is closed")
+	}
+	link, err := s.ownedLink()
+	if err != nil {
+		return err
+	}
+	if link.Attrs().Flags&net.FlagUp == 0 {
+		return errors.New("Linux WireGuard interface is down")
+	}
+	return nil
+}
+
+func (s *linuxSession) readPeerSnapshot() (Snapshot, error) {
 	device, err := s.wg.Device(s.link.Attrs().Name)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("read native Linux WireGuard peer state: %w", err)

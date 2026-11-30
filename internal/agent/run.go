@@ -105,9 +105,7 @@ func RunManagedWithBackground(ctx context.Context, options ManagedOptions) (resu
 		},
 		ApplyConfig: runner.applyConfig,
 		Snapshot: func(ctx context.Context) (platform.Snapshot, error) {
-			runner.mu.Lock()
-			defer runner.mu.Unlock()
-			snapshot, err := runner.session.Snapshot(ctx)
+			snapshot, err := runner.snapshot(ctx)
 			snapshot.InstanceID = instanceID
 			return snapshot, err
 		},
@@ -120,6 +118,11 @@ func RunManagedWithBackground(ctx context.Context, options ManagedOptions) (resu
 	defer func() { result = errors.Join(result, closeControl()) }()
 	var workers sync.WaitGroup
 	defer workers.Wait()
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		runner.samplePeerHealth(ctx)
+	}()
 	if background != nil {
 		workers.Add(1)
 		go func() {
@@ -156,6 +159,7 @@ type managedRunner struct {
 	hostsManaged   bool
 	hostsEnabled   bool
 	hostsFilePath  string
+	peerHealth     peerHealthTracker
 }
 
 func (runner *managedRunner) reconcile(ctx context.Context) error {
@@ -174,6 +178,11 @@ func (runner *managedRunner) reconcileLocked(ctx context.Context) error {
 	}
 	if next.PrivateKey != runner.desired.PrivateKey {
 		return errors.New("reload cannot change the local WireGuard key")
+	}
+	if runner.currentDesired.Config.Interface.ListenPort != next.Config.Interface.ListenPort {
+		runner.peerHealth = peerHealthTracker{}
+	} else {
+		runner.peerHealth.invalidateChangedEndpoints(runner.currentDesired.Config.Peers, next.Config.Peers)
 	}
 	if err := runner.session.Reconcile(ctx, next); err != nil {
 		return err

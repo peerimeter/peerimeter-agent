@@ -5,12 +5,13 @@ package presentation
 
 import (
 	"fmt"
-	"github.com/peerimeter/peerimeter-agent/internal/platform"
 	"io"
 	"sort"
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/peerimeter/peerimeter-agent/internal/platform"
 )
 
 func safe(s string) string {
@@ -62,6 +63,9 @@ func PeerList(out io.Writer, snapshot platform.Snapshot, now time.Time, color bo
 		}
 		fmt.Fprintf(&b, "\n%s: %s\n", style("peer", "1;33"), style(p.PublicKey, "33"))
 		fmt.Fprintf(&b, "  endpoint: %s\n  allowed ips: %s\n  latest handshake: %s\n", safe(endpoint), safe(routes), HandshakeAge(p.LastHandshake, now))
+		for _, row := range peerHealthRows(p.PathHealth, now) {
+			fmt.Fprintf(&b, "  %s: %s\n", strings.ToLower(row[0]), safe(row[1]))
+		}
 		fmt.Fprintf(&b, "  transfer: %s received, %s sent\n", FormatBytes(p.ReceivedBytes), FormatBytes(p.SentBytes))
 		keepalive := "off"
 		if p.PersistentKeepaliveSeconds > 0 {
@@ -72,6 +76,21 @@ func PeerList(out io.Writer, snapshot platform.Snapshot, now time.Time, color bo
 	_, err := io.WriteString(out, b.String())
 	return err
 }
+
+func peerHealthRows(health *platform.PeerPathHealth, now time.Time) [][]string {
+	if health == nil {
+		return nil
+	}
+	rows := [][]string{{"Path health", health.State}}
+	if !health.EndpointObservedAt.IsZero() {
+		rows = append(rows, []string{"Endpoint observed", health.EndpointObservedAt.Format(time.RFC3339)})
+	}
+	if !health.LastVerifiedHandshake.IsZero() {
+		rows = append(rows, []string{"Path verified", HandshakeAge(health.LastVerifiedHandshake, now)})
+	}
+	return rows
+}
+
 func HandshakeAge(stamp, now time.Time) string {
 	if stamp.IsZero() {
 		return "never"

@@ -30,11 +30,12 @@ func TestPeerListMissingAndClockStates(t *testing.T) {
 	snapshot.Peers[0].LastHandshake = now.Add(2 * time.Hour)
 	snapshot.Peers[0].AllowedIPs = []string{"10.80.0.2/32"}
 	snapshot.Peers[0].PersistentKeepaliveSeconds = 25
+	snapshot.Peers[0].PathHealth = &platform.PeerPathHealth{State: "unknown", EndpointObservedAt: now.UTC()}
 	out.Reset()
 	if err := PeerList(&out, snapshot, now, true); err != nil {
 		t.Fatal(err)
 	}
-	for _, expected := range []string{"\x1b[1;33m", "clock skew", "10.80.0.2/32", "every 25 seconds"} {
+	for _, expected := range []string{"\x1b[1;33m", "clock skew", "10.80.0.2/32", "every 25 seconds", "path health: unknown", "endpoint observed: " + now.UTC().Format(time.RFC3339)} {
 		if !strings.Contains(out.String(), expected) {
 			t.Fatal("missing colored/state field", expected)
 		}
@@ -92,7 +93,8 @@ func TestOverviewLayoutAndPublicValues(t *testing.T) {
 	now := time.Unix(1730000000, 0)
 	snapshot := platform.Snapshot{NetworkID: "mesh", InterfaceName: "pm-test", Peers: []platform.PeerState{
 		{PublicKey: "zz-public", Endpoint: "[2001:db8::1]:51820", AllowedIPs: []string{"10.1.0.2/32"}, LastHandshake: now.Add(time.Hour)},
-		{PublicKey: "aa-public", PersistentKeepaliveSeconds: 25, ReceivedBytes: 1024},
+		{PublicKey: "aa-public", PersistentKeepaliveSeconds: 25, ReceivedBytes: 1024,
+			PathHealth: &platform.PeerPathHealth{State: "healthy", EndpointObservedAt: now.UTC(), LastVerifiedHandshake: now}},
 	}}
 	for _, width := range []int{20, 40, 80, 160} {
 		var out bytes.Buffer
@@ -126,7 +128,7 @@ func TestOverviewLayoutAndPublicValues(t *testing.T) {
 			compact += columns[i].String() + "\n"
 		}
 
-		for _, value := range []string{"aa-public", "zz-public", "[2001:db8::1]:51820", "10.1.0.2/32", "clockskew", "1.0KiB", "every25seconds"} {
+		for _, value := range []string{"aa-public", "zz-public", "[2001:db8::1]:51820", "10.1.0.2/32", "clockskew", "1.0KiB", "every25seconds", "healthy", now.UTC().Format(time.RFC3339), "justnow"} {
 			if !strings.Contains(compact, value) {
 				t.Fatalf("missing %s at width %d: %s", value, width, out.String())
 			}

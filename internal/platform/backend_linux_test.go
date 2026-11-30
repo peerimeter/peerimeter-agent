@@ -211,6 +211,22 @@ func TestLinuxStartSnapshotCleanup(t *testing.T) {
 		t.Fatal("session resources leaked")
 	}
 }
+
+func TestLinuxPeerSnapshotChecksLinkWithoutValidatingRoutes(t *testing.T) {
+	session, links, _, _ := linuxTestSession(t)
+	links.routes = nil
+	if _, err := session.Snapshot(context.Background()); err == nil {
+		t.Fatal("full snapshot accepted missing peer routes")
+	}
+	snapshot, err := session.PeerSnapshot(context.Background())
+	if err != nil || snapshot.State != "running" || len(snapshot.Peers) != 2 {
+		t.Fatalf("peer snapshot = %+v, %v", snapshot, err)
+	}
+	links.link.Attrs().Flags &^= net.FlagUp
+	if _, err := session.PeerSnapshot(context.Background()); err == nil {
+		t.Fatal("peer snapshot accepted a down link")
+	}
+}
 func TestLinuxReconcilePreservesUntouchedPeersAndRoaming(t *testing.T) {
 	s, _, wg, d := linuxTestSession(t)
 	wg.device.Peers[0].Endpoint = &net.UDPAddr{IP: net.ParseIP("198.51.100.7"), Port: 12345}

@@ -51,22 +51,27 @@ func PeerOverview(out io.Writer, snapshot platform.Snapshot, now time.Time, colo
 			keepalive = fmt.Sprintf("every %d seconds", p.PersistentKeepaliveSeconds)
 		}
 		if width < 70 {
-			if err := Table(out, []string{"Peer field", "Value"}, [][]string{
+			details := [][]string{
 				{"Public key", p.PublicKey}, {"Endpoint", endpoint}, {"Allowed IPs", routes}, {"Handshake", HandshakeAge(p.LastHandshake, now)},
 				{"Received", FormatBytes(p.ReceivedBytes)}, {"Sent", FormatBytes(p.SentBytes)}, {"Keepalive", keepalive},
-			}, color, width); err != nil {
+			}
+			if err := Table(out, []string{"Peer field", "Value"}, append(details, peerHealthRows(p.PathHealth, now)...), color, width); err != nil {
 				return err
 			}
 			continue
 		}
+		handshake := HandshakeAge(p.LastHandshake, now)
+		for _, row := range peerHealthRows(p.PathHealth, now) {
+			handshake += "\n" + row[0] + ": " + row[1]
+		}
 		if width >= 120 {
-			rows = append(rows, []string{safe(p.PublicKey), endpoint, routes, HandshakeAge(p.LastHandshake, now), FormatBytes(p.ReceivedBytes), FormatBytes(p.SentBytes), keepalive})
+			rows = append(rows, []string{safe(p.PublicKey), endpoint, routes, handshake, FormatBytes(p.ReceivedBytes), FormatBytes(p.SentBytes), keepalive})
 			continue
 		}
 		rows = append(rows, []string{
 			safe(p.PublicKey),
 			"Endpoint: " + endpoint + "\nAllowed IPs: " + routes + "\nKeepalive: " + keepalive,
-			"Handshake: " + HandshakeAge(p.LastHandshake, now) + "\nReceived: " + FormatBytes(p.ReceivedBytes) + "\nSent: " + FormatBytes(p.SentBytes),
+			"Handshake: " + handshake + "\nReceived: " + FormatBytes(p.ReceivedBytes) + "\nSent: " + FormatBytes(p.SentBytes),
 		})
 	}
 	if width < 70 {

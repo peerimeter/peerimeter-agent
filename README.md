@@ -24,8 +24,8 @@ default. Symbolic-link checks and private key file checks remain enabled.
 | `daemon` | Run configured networks, sync joined networks at startup, then periodically; `--manage-hosts=false` disables hosts-file updates |
 | `join` | Enroll this agent in a service-managed network (`--token` or `--token-file`) |
 | `sync` | Refresh all joined networks or select one with `--network-id`; under `sudo`, detects managed credentials in the invoking user's state directory |
-| `status` | Show local tunnel status; native backends support `--network` and `--watch`, while Android returns one snapshot and supports neither |
-| `wg [show]` | Show all local WireGuard interfaces and peers |
+| `status` | Show local tunnel status and peer path health. Native backends support `--network` and `--watch`, while Android returns one snapshot and supports neither |
+| `wg [show]` | Show all local WireGuard interfaces, peers, and available path health |
 | `stop` | Stop all configured tunnels or select one with `--network` |
 | `service install` | Install and register the native OS service |
 | `service start` / `service stop` | Start or stop the installed service |
@@ -43,6 +43,10 @@ in the network and retries STUN with higher WireGuard listen ports, starting
 at the previous port plus one. Requests to the service also retry transient
 connection failures and selected server errors up to five times with exponential
 backoff after the initial request; endpoint conflicts use the port retry instead.
+
+Peer path health comes from the local WireGuard runtime. An idle peer with
+insufficient recent evidence stays `unknown`. See the
+[health-state definitions](docs/README.md#peer-path-health).
 
 Common examples:
 
