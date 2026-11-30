@@ -21,7 +21,7 @@ default. Symbolic-link checks and private key file checks remain enabled.
 | `generate-example` | Create example mesh configs and fresh keys |
 | `validate-config` | Validate a static YAML config and its key |
 | `run` | Run every network YAML in `--config-dir` (or one with `--network`/`--config`); `--manage-hosts=false` disables hosts-file updates |
-| `daemon` | Run configured networks, sync joined networks at startup, then periodically; `--manage-hosts=false` disables hosts-file updates |
+| `daemon` | Run configured networks and sync joined networks periodically. A PostgreSQL-backed service enables health reporting and coordinated endpoint recovery |
 | `join` | Enroll this agent in a service-managed network (`--token` or `--token-file`) |
 | `sync` | Refresh all joined networks or select one with `--network-id`; under `sudo`, detects managed credentials in the invoking user's state directory |
 | `status` | Show local tunnel status and peer path health. Native backends support `--network` and `--watch`, while Android returns one snapshot and supports neither |
@@ -47,6 +47,9 @@ backoff after the initial request; endpoint conflicts use the port retry instead
 Peer path health comes from the local WireGuard runtime. An idle peer with
 insufficient recent evidence stays `unknown`. See the
 [health-state definitions](docs/README.md#peer-path-health).
+Joined networks can report these observations and try direct endpoint recovery
+with a PostgreSQL-backed service. See the
+[recovery behavior and platform limits](docs/README.md#managed-endpoint-recovery).
 
 Common examples:
 

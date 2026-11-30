@@ -49,18 +49,20 @@ type NetworkResource struct {
 }
 
 type NodeRegistration struct {
-	Version          int      `json:"version"`
-	AgentCLIVersion  string   `json:"agent_cli_version,omitempty"`
-	PublicKey        string   `json:"public_key"`
-	ListenPort       int      `json:"listen_port"`
-	PrimaryInterface string   `json:"primary_interface"`
-	LocalAddresses   []string `json:"local_addresses"`
-	PublicEndpoint   string   `json:"public_endpoint,omitempty"`
+	Version           int                `json:"version"`
+	AgentCLIVersion   string             `json:"agent_cli_version,omitempty"`
+	PublicKey         string             `json:"public_key"`
+	ListenPort        int                `json:"listen_port"`
+	PrimaryInterface  string             `json:"primary_interface"`
+	LocalAddresses    []string           `json:"local_addresses"`
+	PublicEndpoint    string             `json:"public_endpoint,omitempty"`
+	EndpointCandidate *EndpointCandidate `json:"endpoint_candidate,omitempty"`
 }
 
 type RegisteredNode struct {
-	NodeID        string `json:"node_id"`
-	TunnelAddress string `json:"tunnel_address"`
+	NodeID            string             `json:"node_id"`
+	TunnelAddress     string             `json:"tunnel_address"`
+	EndpointCandidate *EndpointCandidate `json:"endpoint_candidate,omitempty"`
 }
 
 // DecodeJoinToken validates and decodes an unpadded Base64URL join token.
@@ -350,6 +352,9 @@ func (c *Client) doWithRetry(ctx context.Context, method, path string, body []by
 			return nil, retry, errors.New("could not create service API request")
 		}
 		req.Header.Set("Authorization", "Bearer "+c.token)
+		if syncID := syncIDFromContext(ctx); syncID != "" {
+			req.Header.Set("X-Peerimeter-Sync-ID", syncID)
+		}
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}

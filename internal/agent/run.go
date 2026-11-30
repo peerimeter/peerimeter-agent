@@ -53,7 +53,7 @@ type ManagedOptions struct {
 	RefreshInterval time.Duration
 	ConfigPath      string
 	ReplaceConfig   func([]byte) (func() error, error)
-	Background      func(context.Context)
+	Background      func(context.Context, RecoveryRuntime)
 	DisableHosts    bool
 	HostsFilePath   string
 }
@@ -105,7 +105,7 @@ func RunManagedWithBackground(ctx context.Context, options ManagedOptions) (resu
 		},
 		ApplyConfig: runner.applyConfig,
 		Snapshot: func(ctx context.Context) (platform.Snapshot, error) {
-			snapshot, err := runner.snapshot(ctx)
+			snapshot, err := runner.Snapshot(ctx)
 			snapshot.InstanceID = instanceID
 			return snapshot, err
 		},
@@ -127,7 +127,7 @@ func RunManagedWithBackground(ctx context.Context, options ManagedOptions) (resu
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			background(ctx)
+			background(ctx, &runner)
 		}()
 	}
 	if hostsEnabled {
@@ -160,6 +160,9 @@ type managedRunner struct {
 	hostsEnabled   bool
 	hostsFilePath  string
 	peerHealth     peerHealthTracker
+	recovering     bool
+	recovered      map[string]recoveredEndpoint
+	lastRecovery   map[string]platform.PeerRecovery
 }
 
 func (runner *managedRunner) reconcile(ctx context.Context) error {
@@ -169,6 +172,9 @@ func (runner *managedRunner) reconcile(ctx context.Context) error {
 }
 
 func (runner *managedRunner) reconcileLocked(ctx context.Context) error {
+	if runner.recovering {
+		return errRecoveryInProgress
+	}
 	next, err := runner.reload(ctx)
 	if err != nil {
 		return err
@@ -180,18 +186,21 @@ func (runner *managedRunner) reconcileLocked(ctx context.Context) error {
 		return errors.New("reload cannot change the local WireGuard key")
 	}
 	if runner.currentDesired.Config.Interface.ListenPort != next.Config.Interface.ListenPort {
-		runner.peerHealth = peerHealthTracker{}
+		runner.peerHealth.peers = nil
 	} else {
 		runner.peerHealth.invalidateChangedEndpoints(runner.currentDesired.Config.Peers, next.Config.Peers)
 	}
-	if err := runner.session.Reconcile(ctx, next); err != nil {
+	if err := runner.session.Reconcile(ctx, runner.withRecoveredEndpoints(next)); err != nil {
 		return err
 	}
 	runner.currentDesired = next
-	if !runner.hostsEnabled {
-		return nil
+	if runner.hostsEnabled {
+		if err := runner.syncHostsLocked(ctx); err != nil {
+			return err
+		}
 	}
-	return runner.syncHostsLocked(ctx)
+	runner.pruneRecovery(next.Config.Peers)
+	return nil
 }
 
 func (runner *managedRunner) applyConfig(ctx context.Context, data []byte) error {
@@ -203,6 +212,9 @@ func (runner *managedRunner) applyConfig(ctx context.Context, data []byte) error
 	}
 	runner.mu.Lock()
 	defer runner.mu.Unlock()
+	if runner.recovering {
+		return errRecoveryInProgress
+	}
 	next, err := decodeRefreshedConfig(data)
 	if err != nil {
 		return err

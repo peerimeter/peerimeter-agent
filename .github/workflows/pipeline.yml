@@ -96,7 +96,10 @@ jobs:
       - name: Two Linux agents and systemd lifecycle
         if: runner.os == 'Linux'
         id: linux
-        run: sudo bash scripts/ci/linux-agent.sh "$RUNNER_TEMP/$AGENT_EXE"
+        run: |
+          sudo bash scripts/ci/linux-agent.sh "$RUNNER_TEMP/$AGENT_EXE"
+          go test -c -mod=readonly -o "$RUNNER_TEMP/endpoint-recovery.test" ./internal/agent
+          sudo env PEERIMETER_NATIVE_ENDPOINT_TEST=1 "$RUNNER_TEMP/endpoint-recovery.test" -test.run '^TestNativeLinuxEndpointRecovery$' -test.timeout=75s -test.v
       - name: macOS agent traffic and launchd lifecycle
         if: runner.os == 'macOS'
         id: macos

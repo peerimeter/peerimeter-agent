@@ -63,7 +63,7 @@ func PeerList(out io.Writer, snapshot platform.Snapshot, now time.Time, color bo
 		}
 		fmt.Fprintf(&b, "\n%s: %s\n", style("peer", "1;33"), style(p.PublicKey, "33"))
 		fmt.Fprintf(&b, "  endpoint: %s\n  allowed ips: %s\n  latest handshake: %s\n", safe(endpoint), safe(routes), HandshakeAge(p.LastHandshake, now))
-		for _, row := range peerHealthRows(p.PathHealth, now) {
+		for _, row := range peerHealthRows(p, now) {
 			fmt.Fprintf(&b, "  %s: %s\n", strings.ToLower(row[0]), safe(row[1]))
 		}
 		fmt.Fprintf(&b, "  transfer: %s received, %s sent\n", FormatBytes(p.ReceivedBytes), FormatBytes(p.SentBytes))
@@ -77,16 +77,19 @@ func PeerList(out io.Writer, snapshot platform.Snapshot, now time.Time, color bo
 	return err
 }
 
-func peerHealthRows(health *platform.PeerPathHealth, now time.Time) [][]string {
-	if health == nil {
-		return nil
+func peerHealthRows(peer platform.PeerState, now time.Time) [][]string {
+	var rows [][]string
+	if health := peer.PathHealth; health != nil {
+		rows = append(rows, []string{"Path health", health.State})
+		if !health.EndpointObservedAt.IsZero() {
+			rows = append(rows, []string{"Endpoint observed", health.EndpointObservedAt.Format(time.RFC3339)})
+		}
+		if !health.LastVerifiedHandshake.IsZero() {
+			rows = append(rows, []string{"Path verified", HandshakeAge(health.LastVerifiedHandshake, now)})
+		}
 	}
-	rows := [][]string{{"Path health", health.State}}
-	if !health.EndpointObservedAt.IsZero() {
-		rows = append(rows, []string{"Endpoint observed", health.EndpointObservedAt.Format(time.RFC3339)})
-	}
-	if !health.LastVerifiedHandshake.IsZero() {
-		rows = append(rows, []string{"Path verified", HandshakeAge(health.LastVerifiedHandshake, now)})
+	if recovery := peer.LastRecovery; recovery != nil {
+		rows = append(rows, []string{"Last recovery", recovery.Result + " (" + recovery.At.Format(time.RFC3339) + ")"})
 	}
 	return rows
 }

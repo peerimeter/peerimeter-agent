@@ -2,6 +2,7 @@
 package stunprobe
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
@@ -34,6 +35,10 @@ var DefaultServers = []string{
 }
 
 func Probe(port int, server string) (Result, error) {
+	return ProbeContext(context.Background(), port, server)
+}
+
+func ProbeContext(ctx context.Context, port int, server string) (Result, error) {
 	if port < 0 || port > 65535 {
 		return Result{}, errors.New("UDP port must be between 0 and 65535")
 	}
@@ -43,30 +48,29 @@ func Probe(port int, server string) (Result, error) {
 	}
 	var failures []error
 	for _, candidate := range servers {
-		result, err := probeServer(port, candidate)
+		result, err := probeServer(ctx, port, candidate)
 		if err == nil {
 			return result, nil
+		}
+		if ctx.Err() != nil {
+			return Result{}, ctx.Err()
 		}
 		failures = append(failures, fmt.Errorf("%s: %w", candidate, err))
 	}
 	return Result{}, fmt.Errorf("all STUN servers failed: %w", errors.Join(failures...))
 }
 
-func probeServer(port int, server string) (Result, error) {
-	remote, err := net.ResolveUDPAddr("udp", server)
+func probeServer(ctx context.Context, port int, server string) (Result, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	dialer := net.Dialer{LocalAddr: &net.UDPAddr{Port: port}}
+	conn, err := dialer.DialContext(ctx, "udp", server)
 	if err != nil {
-		return Result{}, fmt.Errorf("resolve STUN server: %w", err)
-	}
-	network := "udp4"
-	localIP := net.IPv4zero
-	if remote.IP.To4() == nil {
-		network, localIP = "udp6", net.IPv6unspecified
-	}
-	conn, err := net.ListenUDP(network, &net.UDPAddr{IP: localIP, Port: port})
-	if err != nil {
-		return Result{}, fmt.Errorf("bind local UDP port: %w", err)
+		return Result{}, fmt.Errorf("open STUN socket: %w", err)
 	}
 	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 	local := conn.LocalAddr().String()
 	var tx [12]byte
 	if _, err := rand.Read(tx[:]); err != nil {
@@ -76,17 +80,16 @@ func probeServer(port int, server string) (Result, error) {
 	binary.BigEndian.PutUint16(request[0:2], bindingRequest)
 	binary.BigEndian.PutUint32(request[4:8], magicCookie)
 	copy(request[8:20], tx[:])
-	if _, err := conn.WriteToUDP(request, remote); err != nil {
+	if _, err := conn.Write(request); err != nil {
 		return Result{}, fmt.Errorf("send STUN request: %w", err)
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 	buf := make([]byte, 1500)
 	for {
-		n, source, err := conn.ReadFromUDP(buf)
+		n, err := conn.Read(buf)
 		if err != nil {
 			return Result{}, fmt.Errorf("read STUN response: %w", err)
 		}
-		if !sameUDP(source, remote) || n < 20 {
+		if n < 20 {
 			continue
 		}
 		msg := buf[:n]
@@ -101,11 +104,10 @@ func probeServer(port int, server string) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
-		return Result{Server: remote.String(), LocalAddress: local, MappedAddress: net.JoinHostPort(ip.String(), fmt.Sprint(mappedPort)), MappedIP: ip.String(), MappedPort: mappedPort}, nil
+		return Result{Server: conn.RemoteAddr().String(), LocalAddress: local, MappedAddress: net.JoinHostPort(ip.String(), fmt.Sprint(mappedPort)), MappedIP: ip.String(), MappedPort: mappedPort}, nil
 	}
 }
 
-func sameUDP(a, b *net.UDPAddr) bool { return a.Port == b.Port && a.IP.Equal(b.IP) }
 func decodeXORAddress(attrs []byte, tx [12]byte) (net.IP, int, error) {
 	for len(attrs) >= 4 {
 		typ, size := binary.BigEndian.Uint16(attrs[:2]), int(binary.BigEndian.Uint16(attrs[2:4]))
