@@ -32,6 +32,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	slog.SetDefault(slog.New(handler))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go func() {
+		<-ctx.Done()
+		stop()
+	}()
 	handled, err := service.Dispatch(ctx, func(ctx context.Context) error {
 		if cli.ExecuteWithEnvironment(ctx, args, stdout, stderr, settings) != 0 {
 			return syscall.EINVAL

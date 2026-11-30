@@ -68,7 +68,7 @@ or full uninstall. Set `--hosts-file PATH` to choose another file. Linux and
 Windows default to their system hosts files; Nix-on-Droid defaults to
 `/etc/custom_hosts`. Hostname resolution through the Nix-on-Droid DNS forwarder
 is handled by the companion app when that DNS integration is available. On
-Android, stop and run the tunnel again after changing its configuration.
+Android, daemon sync applies peer changes by restarting the VPN tunnel.
 
 ## Install
 
