@@ -12,12 +12,14 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/discovery"
 	"github.com/peerimeter/peerimeter-agent/internal/local"
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
 	"github.com/peerimeter/peerimeter-agent/internal/secret"
+	"github.com/peerimeter/peerimeter-agent/internal/serviceapi"
 	"github.com/spf13/cobra"
 )
 
@@ -28,7 +30,7 @@ func newSyncCommand(app *application) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "sync",
 		Short: "Refresh all joined networks or select one with --network-id",
-		Long:  "For each selected joined network, sync updates this node's primary interface addresses in the Service API, then pulls the current peer list and applies it to that network's running configuration. It verifies each selected network matches its running agent. --config, if supplied, must identify the selected active file. Windows UNC config paths are not supported. Joined networks without saved YAML metadata must be rejoined or synced with --api-url and --node-id on every invocation. Manual overrides do not restore scheduled daemon sync; rejoin to save metadata for scheduled sync. By default all joined networks are selected; --network-id selects one. Pass --network-id to sync a network without metadata, and repeat the command for each affected network. It preserves the last public endpoint when STUN cannot bind the configured WireGuard port.",
+		Long:  "For each selected joined network, sync updates this node's primary interface addresses in the Service API, then pulls the current peer list and applies it to that network's running configuration. It verifies each selected network matches its running agent. --config, if supplied, must identify the selected active file. Windows UNC config paths are not supported. Joined networks without saved YAML metadata must be rejoined or synced with --api-url and --node-id on every invocation. Manual overrides do not restore scheduled daemon sync; rejoin to save metadata for scheduled sync. By default all joined networks are selected; --network-id selects one. Pass --network-id to sync a network without metadata, and repeat the command for each affected network. Ordinary sync preserves the last registered public endpoint.",
 		Args:  noArguments,
 		RunE: app.handle(func(cmd *cobra.Command) error {
 			return runSync(cmd.Context(), app, syncOptions{networkID: networkID, nodeID: nodeID, apiURL: apiURL, configPath: configPath, allowInsecureHTTP: allowInsecureHTTP, dirs: dirs})
@@ -220,17 +222,27 @@ func syncManagedNetwork(ctx context.Context, app *application, opts syncOptions,
 	if current.Network.ID != networkID {
 		return 0, errors.New("joined configuration network ID does not match --network-id")
 	}
+	syncID := serviceapi.NewEventID()
+	ctx = serviceapi.WithSyncID(ctx, syncID)
+	reportSyncAudit(ctx, client, networkID, nodeID, syncID, "sync_started", "")
+	result := "underlay_unavailable"
+	defer func() {
+		reportSyncAudit(context.WithoutCancel(ctx), client, networkID, nodeID, syncID, "sync_finished", result)
+	}()
 	underlay, err := discovery.PrimaryUnderlay(ctx)
 	if err != nil {
 		return 0, err
 	}
+	result = "registration_failed"
 	if err := refreshManagedRegistration(ctx, client, networkID, nodeID, identity.PublicKey, underlay, current); err != nil {
 		return 0, err
 	}
+	result = "peer_fetch_failed"
 	updated, err := refreshManagedPeers(ctx, client, networkID, nodeID, underlay.Addresses, current)
 	if err != nil {
 		return 0, err
 	}
+	result = "reconcile_failed"
 	if err := config.Validate(updated, runtime.GOOS); err != nil {
 		return 0, err
 	}
@@ -241,7 +253,17 @@ func syncManagedNetwork(ctx context.Context, app *application, opts syncOptions,
 	if err := local.ApplyConfig(ctx, runtimeDir, identity, data, app.out); err != nil {
 		return 0, fmt.Errorf("cannot apply refreshed peer configuration: %w", err)
 	}
+	result = "applied"
 	return len(updated.Peers), nil
+}
+
+func reportSyncAudit(ctx context.Context, client *serviceapi.Client, networkID, nodeID, syncID, kind, result string) {
+	audit, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	// Existing services and file-backed services can still accept ordinary sync.
+	_ = client.ReportAudit(audit, networkID, nodeID, []serviceapi.AuditEvent{{
+		EventID: serviceapi.NewEventID(), Kind: kind, SyncID: syncID, OccurredAt: time.Now().UTC(), Result: result,
+	}})
 }
 
 func selectManagedNetworkIDs(networks []string, requestedID string) ([]string, error) {

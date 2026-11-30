@@ -55,13 +55,13 @@ func PeerOverview(out io.Writer, snapshot platform.Snapshot, now time.Time, colo
 				{"Public key", p.PublicKey}, {"Endpoint", endpoint}, {"Allowed IPs", routes}, {"Handshake", HandshakeAge(p.LastHandshake, now)},
 				{"Received", FormatBytes(p.ReceivedBytes)}, {"Sent", FormatBytes(p.SentBytes)}, {"Keepalive", keepalive},
 			}
-			if err := Table(out, []string{"Peer field", "Value"}, append(details, peerHealthRows(p.PathHealth, now)...), color, width); err != nil {
+			if err := Table(out, []string{"Peer field", "Value"}, append(details, peerHealthRows(p, now)...), color, width); err != nil {
 				return err
 			}
 			continue
 		}
 		handshake := HandshakeAge(p.LastHandshake, now)
-		for _, row := range peerHealthRows(p.PathHealth, now) {
+		for _, row := range peerHealthRows(p, now) {
 			handshake += "\n" + row[0] + ": " + row[1]
 		}
 		if width >= 120 {

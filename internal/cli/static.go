@@ -40,7 +40,7 @@ func staticCommandWithRefresh(ctx context.Context, commandName, path, override s
 	return staticCommandWithBackground(ctx, commandName, path, override, layout, operator, out, backend, remoteReload, refresh, false, "", nil)
 }
 
-func staticCommandWithBackground(ctx context.Context, commandName, path, override string, layout paths.Layout, operator string, out io.Writer, backend platform.Backend, remoteReload func(context.Context) (config.Config, error), refresh time.Duration, disableHosts bool, hostsFilePath string, background func(context.Context)) error {
+func staticCommandWithBackground(ctx context.Context, commandName, path, override string, layout paths.Layout, operator string, out io.Writer, backend platform.Backend, remoteReload func(context.Context) (config.Config, error), refresh time.Duration, disableHosts bool, hostsFilePath string, background func(context.Context, agent.RecoveryRuntime)) error {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
 	}

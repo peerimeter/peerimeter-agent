@@ -20,6 +20,7 @@ type Desired struct {
 	OwnershipToken string
 }
 type PeerState struct {
+	Name                       string          `json:"name,omitempty"`
 	AllowedIPs                 []string        `json:"allowed_ips"`
 	PersistentKeepaliveSeconds int             `json:"persistent_keepalive_seconds"`
 	PublicKey                  string          `json:"public_key"`
@@ -28,6 +29,16 @@ type PeerState struct {
 	ReceivedBytes              uint64          `json:"received_bytes"`
 	SentBytes                  uint64          `json:"sent_bytes"`
 	PathHealth                 *PeerPathHealth `json:"path_health,omitempty"`
+	LastRecovery               *PeerRecovery   `json:"last_recovery,omitempty"`
+}
+
+type PeerRecovery struct {
+	AttemptID string    `json:"attempt_id"`
+	Result    string    `json:"result"`
+	At        time.Time `json:"at"`
+	Endpoint  string    `json:"endpoint,omitempty"`
+	Handshake time.Time `json:"handshake_at,omitzero"`
+	PublicKey string    `json:"-"`
 }
 
 // PeerPathHealth describes evidence for the current runtime endpoint.

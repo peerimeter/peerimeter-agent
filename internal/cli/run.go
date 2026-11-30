@@ -79,7 +79,7 @@ func runForeground(cmd *cobra.Command, app *application, opts daemonOptions) err
 	if err != nil {
 		return err
 	}
-	return runManagedConfigs(cmd.Context(), cmd.Name(), opts.override, opts.operator, layout, configs, 0, app.out, app.backend, disableHosts, opts.hostsFilePath, nil)
+	return runManagedConfigs(cmd.Context(), cmd.Name(), opts.override, opts.operator, layout, configs, app.out, app.backend, disableHosts, opts.hostsFilePath, nil)
 }
 
 func useSudoUserConfigDir(options paths.Options) paths.Options {

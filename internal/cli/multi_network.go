@@ -12,8 +12,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
+	"github.com/peerimeter/peerimeter-agent/internal/agent"
 	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/ifname"
 	"github.com/peerimeter/peerimeter-agent/internal/installstate"
@@ -129,7 +129,7 @@ func networkLayout(layout paths.Layout, networkID string) paths.Layout {
 	return layout
 }
 
-func runManagedConfigs(ctx context.Context, commandName, override, operator string, layout paths.Layout, configs []managedConfig, interval time.Duration, out io.Writer, backend platform.Backend, disableHosts bool, hostsFilePath string, background func(context.Context, managedConfig, paths.Layout) error) error {
+func runManagedConfigs(ctx context.Context, commandName, override, operator string, layout paths.Layout, configs []managedConfig, out io.Writer, backend platform.Backend, disableHosts bool, hostsFilePath string, background func(context.Context, managedConfig, paths.Layout, agent.RecoveryRuntime)) error {
 	if len(configs) == 0 {
 		return errors.New("no registered network configurations found")
 	}
@@ -167,12 +167,10 @@ func runManagedConfigs(ctx context.Context, commandName, override, operator stri
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			var periodic func(context.Context)
+			var periodic func(context.Context, agent.RecoveryRuntime)
 			if background != nil {
-				periodic = func(ctx context.Context) {
-					runPeriodicSync(ctx, interval, func(ctx context.Context) error {
-						return background(ctx, item, profileLayout)
-					})
+				periodic = func(ctx context.Context, runner agent.RecoveryRuntime) {
+					background(ctx, item, profileLayout, runner)
 				}
 			}
 			err := staticCommandWithBackground(runCtx, commandName, item.path, override, profileLayout, operator, out, backend, nil, 0, disableHosts, hostsFilePath, periodic)

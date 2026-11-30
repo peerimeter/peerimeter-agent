@@ -417,11 +417,9 @@ private-file ownership, permission and ACL checks; the root command trusts only
 the UID supplied by `sudo`. Its local control requests continue to use the
 root runtime directory, matching a root-owned `run` or `daemon`.
 
-While the WireGuard tunnel owns its UDP listen port, `sync` cannot bind that
-port for a STUN probe. In that case it preserves the last registered public
-endpoint while publishing fresh local interface addresses. A changed public
-NAT mapping therefore still requires a later successful endpoint probe; STUN
-does not guarantee reachability.
+`sync` preserves the registered public endpoint while publishing fresh local
+interface addresses. The daemon handles candidate discovery and path
+verification during [managed endpoint recovery](#managed-endpoint-recovery).
 
 | Command | Output or action |
 | --- | --- |
@@ -467,6 +465,43 @@ effective WireGuard endpoint.
 
 Health sampling is passive and works offline. Android's app-owned snapshot
 does not currently include the local runtime's observation history.
+
+### Managed endpoint recovery
+
+The daemon reports directional WireGuard health every 15 seconds to an updated
+service using PostgreSQL. It checks for rendezvous windows every five seconds.
+Ordinary sync continues on the configured `--sync-interval`.
+The minimum traffic grace is configurable with `--health-grace` and defaults
+to 30 seconds. The keepalive setting can extend that minimum.
+
+A changed primary interface or address set, or a `degraded` path, can trigger
+an endpoint observation. The daemon uses a dedicated STUN socket and registers
+the result as a candidate. The mapping may differ from WireGuard's active
+mapping. The rendezvous combines the observed IP with the known WireGuard
+port as a hypothesis. The existing advertised endpoint stays available as
+the fallback.
+The daemon allows up to three observations per incident and waits at least
+two minutes, plus jitter, between observations.
+
+The service gives both peers the same 35-second window. Each agent spends
+up to 20 seconds if it joins the window in time. Offers with time remaining
+are grouped when possible. During an attempt
+the agent sends small UDP packets to the peer's tunnel address over the
+existing WireGuard interface. A new authenticated WireGuard handshake
+verifies the path. The agent restores the earlier endpoint after an unverified
+attempt. A verified endpoint stays active in memory while the corresponding
+configured fallback remains the same. After a daemon restart, the agent can
+revalidate its own recent verified endpoints from PostgreSQL during one
+20-second window. Each path still needs a fresh authenticated handshake.
+`status` and `wg` display the most recent attempt result. Static networks
+remain offline.
+
+Linux, macOS, and Windows use their existing native reconcile paths. The
+app-owned Android VPN has no in-place endpoint update in its current
+protocol, so coordinated recovery is disabled there. Symmetric NATs,
+endpoint-dependent UDP mappings, and firewalls can prevent a direct
+connection. A NAT-only remap with an idle peer may remain undetected until
+traffic provides evidence. Mixed-OS NAT recovery requires native validation.
 
 ### Delegate local control
 

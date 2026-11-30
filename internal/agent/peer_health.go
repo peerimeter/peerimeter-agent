@@ -20,8 +20,9 @@ const (
 )
 
 type peerHealthTracker struct {
-	peers      map[string]peerObservation
-	listenPort int
+	peers        map[string]peerObservation
+	listenPort   int
+	minimumGrace time.Duration
 }
 
 type snapshotTime struct {
@@ -37,6 +38,7 @@ type peerObservation struct {
 	unansweredFrom time.Time
 	lastUnanswered time.Time
 	unanswered     uint64
+	minimumGrace   time.Duration
 }
 
 func (tracker *peerHealthTracker) observe(snapshot platform.Snapshot, sampleTime snapshotTime) platform.Snapshot {
@@ -51,7 +53,9 @@ func (tracker *peerHealthTracker) observe(snapshot platform.Snapshot, sampleTime
 			snapshot.Peers[i].PathHealth = &platform.PeerPathHealth{State: "unknown", Evidence: "interface_down"}
 			continue
 		}
-		observation := tracker.peers[peer.PublicKey].observe(peer, sampleTime)
+		observation := tracker.peers[peer.PublicKey]
+		observation.minimumGrace = tracker.minimumGrace
+		observation = observation.observe(peer, sampleTime)
 		next[peer.PublicKey] = observation
 		snapshot.Peers[i].PathHealth = observation.health()
 	}
@@ -67,7 +71,7 @@ func (observation peerObservation) observe(peer platform.PeerState, sampleTime s
 	if previousSample.completed.IsZero() || peer.Endpoint != previous.Endpoint ||
 		peer.SentBytes < previous.SentBytes || peer.ReceivedBytes < previous.ReceivedBytes ||
 		peer.LastHandshake.Before(previous.LastHandshake) || elapsed < 0 || elapsed > maxHealthSampleGap {
-		return peerObservation{previous: peer, sampleTime: sampleTime, endpointSince: now}
+		return peerObservation{previous: peer, sampleTime: sampleTime, endpointSince: now, minimumGrace: observation.minimumGrace}
 	}
 	// A handshake and an endpoint change first seen in the same sample have
 	// ambiguous order. A subsequent handshake can verify the observed path.
@@ -110,7 +114,11 @@ func idleTransmitAllowance(elapsed time.Duration, keepaliveSeconds int) uint64 {
 
 func (observation peerObservation) trafficGrace() time.Duration {
 	keepalive := time.Duration(observation.previous.PersistentKeepaliveSeconds) * time.Second
-	return max(minTrafficGrace, 2*keepalive)
+	grace := observation.minimumGrace
+	if grace <= 0 {
+		grace = minTrafficGrace
+	}
+	return max(grace, 2*keepalive)
 }
 
 func (observation peerObservation) health() *platform.PeerPathHealth {
@@ -144,12 +152,6 @@ func (tracker peerHealthTracker) invalidateChangedEndpoints(previous, next []con
 	}
 }
 
-func (runner *managedRunner) snapshot(ctx context.Context) (platform.Snapshot, error) {
-	runner.mu.Lock()
-	defer runner.mu.Unlock()
-	return runner.observeSnapshotLocked(ctx, runner.session.Snapshot)
-}
-
 func (runner *managedRunner) observeSnapshotLocked(ctx context.Context, read func(context.Context) (platform.Snapshot, error)) (platform.Snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return platform.Snapshot{}, err
@@ -158,7 +160,7 @@ func (runner *managedRunner) observeSnapshotLocked(ctx context.Context, read fun
 	snapshot, err := read(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
-			runner.peerHealth = peerHealthTracker{}
+			runner.peerHealth.peers = nil
 		}
 		return snapshot, err
 	}

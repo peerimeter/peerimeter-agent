@@ -1,11 +1,41 @@
 package stunprobe
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"net"
 	"testing"
+	"time"
 )
+
+func TestProbeCancellationUnblocksRead(t *testing.T) {
+	server, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := ProbeContext(ctx, 0, server.LocalAddr().String())
+		result <- err
+	}()
+	_ = server.SetReadDeadline(time.Now().Add(time.Second))
+	if _, _, err := server.ReadFromUDP(make([]byte, 20)); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("ProbeContext = %v, want cancellation", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancellation did not unblock STUN read")
+	}
+}
 
 func TestProbeRejectsInvalidPorts(t *testing.T) {
 	for _, port := range []int{-1, 65536} {
