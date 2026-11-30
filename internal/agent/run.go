@@ -188,7 +188,9 @@ func (runner *managedRunner) reconcileLocked(ctx context.Context) error {
 	if runner.currentDesired.Config.Interface.ListenPort != next.Config.Interface.ListenPort {
 		runner.peerHealth.peers = nil
 	} else {
-		runner.peerHealth.invalidateChangedEndpoints(runner.currentDesired.Config.Peers, next.Config.Peers)
+		previous := runner.withRecoveredEndpoints(runner.currentDesired)
+		effective := runner.withRecoveredEndpoints(next)
+		runner.peerHealth.invalidateChangedEndpoints(previous.Config.Peers, effective.Config.Peers)
 	}
 	if err := runner.session.Reconcile(ctx, runner.withRecoveredEndpoints(next)); err != nil {
 		return err

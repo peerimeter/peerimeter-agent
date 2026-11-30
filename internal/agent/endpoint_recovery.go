@@ -71,6 +71,7 @@ type recoveryProbe struct {
 	publicKey        string
 	destination      netip.Addr
 	initialHandshake time.Time
+	initialRxBytes   uint64
 	initialEndpoint  string
 	startedAt        time.Time
 }
@@ -101,8 +102,14 @@ func (runner *managedRunner) Recover(ctx context.Context, offers []RecoveryPeer)
 			now := time.Now()
 			for _, peer := range snapshot.Peers {
 				probe, ok := probes[peer.PublicKey]
-				if ok && peer.Endpoint != "" && peer.LastHandshake.After(probe.initialHandshake) &&
-					!peer.LastHandshake.Before(probe.startedAt) && !peer.LastHandshake.After(now) {
+				if !ok || peer.Endpoint == "" {
+					continue
+				}
+				freshHandshake := peer.LastHandshake.After(probe.initialHandshake) &&
+					!peer.LastHandshake.Before(probe.startedAt) && !peer.LastHandshake.After(now)
+				activeSessionTraffic := peer.ReceivedBytes > probe.initialRxBytes &&
+					peer.Endpoint == probe.Endpoint && !peer.LastHandshake.IsZero()
+				if freshHandshake || activeSessionTraffic {
 					// A new handshake can learn the authenticated source in
 					// the same read. Keep that roamed endpoint as the result.
 					verified[peer.PublicKey] = verifiedPath{peer.Endpoint, peer.LastHandshake}
@@ -205,10 +212,10 @@ func (runner *managedRunner) beginRecovery(ctx context.Context, offers []Recover
 	if err := config.Validate(next.Config, runtime.GOOS); err != nil {
 		return base, nil, errors.New("recovery endpoint conflicts with the tunnel configuration")
 	}
-	started := time.Now()
 	if err := runner.session.Reconcile(ctx, next); err != nil {
 		return base, nil, err
 	}
+	started := time.Now()
 	runner.peerHealth.invalidateChangedEndpoints(base.Config.Peers, next.Config.Peers)
 	// Begin observing the temporary path before any probe can produce a handshake.
 	armed, err := runner.observeSnapshotLocked(ctx, runner.session.Snapshot)
@@ -220,6 +227,7 @@ func (runner *managedRunner) beginRecovery(ctx context.Context, offers []Recover
 	for _, peer := range armed.Peers {
 		if probe, ok := probes[peer.PublicKey]; ok {
 			probe.startedAt = started
+			probe.initialRxBytes = peer.ReceivedBytes
 			probes[peer.PublicKey] = probe
 		}
 	}

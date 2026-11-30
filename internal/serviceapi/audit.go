@@ -47,21 +47,29 @@ func syncIDFromContext(ctx context.Context) string {
 }
 
 func (c *Client) ReportAudit(ctx context.Context, networkID, nodeID string, events []AuditEvent) error {
+	_, err := c.ReportAuditBatch(ctx, networkID, nodeID, events)
+	return err
+}
+
+func (c *Client) ReportAuditBatch(ctx context.Context, networkID, nodeID string, events []AuditEvent) (int, error) {
 	path, err := nodeResource(networkID, nodeID, "audit-events")
 	if err != nil {
-		return err
+		return 0, err
 	}
+	sent := 0
 	for offset := 0; offset < len(events); offset += 128 {
+		end := min(offset+128, len(events))
 		data, err := json.Marshal(struct {
 			Version int          `json:"version"`
 			Events  []AuditEvent `json:"events"`
-		}{1, events[offset:min(offset+128, len(events))]})
+		}{1, events[offset:end]})
 		if err != nil {
-			return err
+			return sent, err
 		}
 		if _, err := c.request(ctx, http.MethodPut, path, data); err != nil {
-			return err
+			return sent, err
 		}
+		sent = end
 	}
-	return nil
+	return sent, nil
 }
