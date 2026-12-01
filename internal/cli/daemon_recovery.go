@@ -44,9 +44,9 @@ type daemonRecovery struct {
 	nextAttempt                       time.Time
 }
 
-func runDaemonNetwork(ctx context.Context, runner agent.RecoveryRuntime, base paths.Layout, options paths.Options, networkID string, preferSudoState bool, interval time.Duration, canRecover bool) {
+func runDaemonNetwork(ctx context.Context, runner agent.RecoveryRuntime, base paths.Layout, options paths.Options, networkID string, preferSudoState bool, interval time.Duration, canRecover, debug bool) {
 	syncOnce := func(ctx context.Context) error {
-		return syncActiveDaemonNetwork(ctx, base, options, networkID, preferSudoState)
+		return syncActiveDaemonNetwork(ctx, base, options, networkID, preferSudoState, debug)
 	}
 	sudoDir, _ := sudoUserManagedStateDir()
 	serviceOptions, joined, err := daemonSyncOptions(base, options, networkID, sudoDir, preferSudoState)
@@ -64,7 +64,7 @@ func runDaemonNetwork(ctx context.Context, runner agent.RecoveryRuntime, base pa
 		runPeriodicSync(ctx, interval, syncOnce)
 		return
 	}
-	client, err := managedServiceClient(serviceConfigOptions{networkID: networkID}, layout)
+	client, err := managedServiceClient(serviceConfigOptions{networkID: networkID, debug: debug}, layout)
 	if err != nil {
 		runPeriodicSync(ctx, interval, syncOnce)
 		return

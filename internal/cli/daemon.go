@@ -25,6 +25,7 @@ type daemonOptions struct {
 	path, override, operator, networkID string
 	interval                            time.Duration
 	healthGrace                         time.Duration
+	debug                               bool
 	manageHosts                         bool
 	hostsFilePath                       string
 	paths                               paths.Options
@@ -41,7 +42,7 @@ func newDaemonCommand(app *application) *cobra.Command {
 		Long:  "Load every YAML network from config-dir and run each in its own local runtime. Refresh each joined network's service registration and peer list when the network starts, then at a regular interval. Sync failures are logged and retried at the next interval.",
 		Args:  noArguments,
 		RunE: app.handle(func(cmd *cobra.Command) error {
-			return runDaemon(cmd, app, daemonOptions{path: path, override: override, operator: operator, networkID: networkID, interval: interval, healthGrace: healthGrace, manageHosts: manageHosts, hostsFilePath: hostsFilePath, paths: options})
+			return runDaemon(cmd, app, daemonOptions{path: path, override: override, operator: operator, networkID: networkID, interval: interval, healthGrace: healthGrace, debug: app.debug, manageHosts: manageHosts, hostsFilePath: hostsFilePath, paths: options})
 		}),
 	}
 	cmd.Flags().StringVar(&path, "config", "", "Direct static YAML path (overrides installed config-dir/service.yaml)")
@@ -87,7 +88,7 @@ func runDaemon(cmd *cobra.Command, app *application, opts daemonOptions) error {
 		profileOptions.RuntimeDir = layout.RuntimeDir
 		background := func(ctx context.Context, runner agent.RecoveryRuntime) {
 			runner.SetHealthGrace(opts.healthGrace)
-			runDaemonNetwork(ctx, runner, layout, profileOptions, activeConfig.Network.ID, false, opts.interval, canRecover)
+			runDaemonNetwork(ctx, runner, layout, profileOptions, activeConfig.Network.ID, false, opts.interval, canRecover, opts.debug)
 		}
 		return staticCommandWithBackground(cmd.Context(), cmd.Name(), opts.path, opts.override, layout, opts.operator, app.out, app.backend, nil, 0, disableHosts, opts.hostsFilePath, background)
 	}
@@ -100,11 +101,11 @@ func runDaemon(cmd *cobra.Command, app *application, opts daemonOptions) error {
 		runner.SetHealthGrace(opts.healthGrace)
 		profileOptions := opts.paths
 		profileOptions.RuntimeDir = profile.RuntimeDir
-		runDaemonNetwork(ctx, runner, layout, profileOptions, item.networkID, preferSudoState, opts.interval, canRecover)
+		runDaemonNetwork(ctx, runner, layout, profileOptions, item.networkID, preferSudoState, opts.interval, canRecover, opts.debug)
 	})
 }
 
-func syncActiveDaemonNetwork(ctx context.Context, layout paths.Layout, options paths.Options, activeNetworkID string, preferSudoState bool) error {
+func syncActiveDaemonNetwork(ctx context.Context, layout paths.Layout, options paths.Options, activeNetworkID string, preferSudoState, debug bool) error {
 	sudoStateDir, _ := sudoUserManagedStateDir()
 	options, joined, err := daemonSyncOptions(layout, options, activeNetworkID, sudoStateDir, preferSudoState)
 	if err != nil {
@@ -114,7 +115,7 @@ func syncActiveDaemonNetwork(ctx context.Context, layout paths.Layout, options p
 		return local.Request(ctx, options.RuntimeDir, "reload", io.Discard)
 	}
 	var output, diagnostic bytes.Buffer
-	if code := Execute(ctx, daemonSyncArgs(options, activeNetworkID), &output, &diagnostic); code != 0 {
+	if code := Execute(ctx, daemonSyncArgs(options, activeNetworkID, debug), &output, &diagnostic); code != 0 {
 		if message := strings.TrimSpace(diagnostic.String()); message != "" {
 			return fmt.Errorf("sync command failed: %s", message)
 		}
@@ -203,7 +204,7 @@ func runPeriodicSync(ctx context.Context, interval time.Duration, syncOnce func(
 	}
 }
 
-func daemonSyncArgs(options paths.Options, networkID string) []string {
+func daemonSyncArgs(options paths.Options, networkID string, debug bool) []string {
 	args := []string{"sync"}
 	if networkID != "" {
 		args = append(args, "--network-id", networkID)
@@ -216,6 +217,9 @@ func daemonSyncArgs(options paths.Options, networkID string) []string {
 	}
 	if options.RuntimeDir != "" {
 		args = append(args, "--runtime-dir", options.RuntimeDir)
+	}
+	if debug {
+		args = append(args, "--debug")
 	}
 	return args
 }
