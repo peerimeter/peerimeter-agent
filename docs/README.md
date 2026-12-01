@@ -380,11 +380,16 @@ fully independent of the service API.
 Overlapping RFC1918 ranges do not prove that two machines share a reachable LAN;
 if an unreachable LAN candidate is selected, join currently does not fall back
 to the public endpoint automatically.
-The advertised STUN mapping is captured during `join`; the current agent does
-not re-probe it while the tunnel owns the UDP port, so a later public NAT
-mapping change needs a new join/restart. If the system's default route uses a
-virtual/VPN interface and no physical default route can be selected, `join`
-fails closed instead of reporting another interface's addresses.
+The daemon checks the public IP about every five minutes, with jitter, and
+refreshes the endpoint candidate at startup, after a detected public-IP or local
+underlay change, and when a peer path degrades. Userspace WireGuard probes
+through its active UDP socket without stopping the tunnel. Kernel WireGuard
+briefly stops and restarts the managed tunnel to probe the configured listen
+port, causing a short interruption. STUN reports the mapping seen by its
+server, which can differ on destination-dependent NATs. If the system's default
+route uses a virtual/VPN interface and no physical default route can be
+selected, `join` fails closed instead of reporting another interface's
+addresses.
 
 Agent requests to the service retry transient connection failures and HTTP
 408, 429, 500, 502, 503, and 504 responses up to five times after the initial
@@ -503,14 +508,19 @@ Ordinary sync continues on the configured `--sync-interval`.
 The minimum traffic grace is configurable with `--health-grace` and defaults
 to 30 seconds. The keepalive setting can extend that minimum.
 
-A changed primary interface or address set, or a `degraded` path, can trigger
-an endpoint observation. The daemon uses a dedicated STUN socket and registers
-the result as a candidate. The mapping may differ from WireGuard's active
-mapping. The rendezvous combines the observed IP with the known WireGuard
-port as a hypothesis. The existing advertised endpoint stays available as
-the fallback.
-The daemon allows up to three observations per incident and waits at least
-two minutes, plus jitter, between observations.
+A changed primary interface or address set, a public-IP change, startup, or a
+`degraded` path can trigger an endpoint refresh. A low-impact STUN check on an
+ephemeral port runs about every five minutes, with jitter, to detect public-IP
+changes. For a refreshed candidate, userspace mode probes through the active
+WireGuard UDP socket. Kernel mode briefly closes the managed session, binds
+STUN to the configured WireGuard listen port, then restarts the tunnel before
+registration. That restart interrupts traffic. Both modes register the
+measured endpoint as the WireGuard endpoint; the existing advertised endpoint
+remains available as fallback. The daemon refreshes the listen-port mapping at
+startup and at least every ten minutes while recovery remains active. After
+three failed refresh attempts it waits ten minutes before trying again, and
+waits at least two minutes, plus jitter, between attempts. STUN does not
+guarantee that destination-dependent NATs will use the same mapping for a peer.
 
 The service gives both peers the same 35-second window. Each agent spends
 up to 20 seconds if it joins the window in time. Offers with time remaining
@@ -529,8 +539,9 @@ Linux, macOS, and Windows use their existing native reconcile paths. The
 app-owned Android VPN has no in-place endpoint update in its current
 protocol, so coordinated recovery is disabled there. Symmetric NATs,
 endpoint-dependent UDP mappings, and firewalls can prevent a direct
-connection. A NAT-only remap with an idle peer may remain undetected until
-traffic provides evidence. Mixed-OS NAT recovery requires native validation.
+connection. The periodic IP check detects address changes; port-only NAT
+mapping changes are refreshed on startup, after a degraded path, and during
+recovery. Mixed-OS NAT recovery requires native validation.
 
 ### Delegate local control
 

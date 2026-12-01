@@ -22,6 +22,7 @@ type RecoveryRuntime interface {
 	SetHealthGrace(time.Duration)
 	Snapshot(context.Context) (platform.Snapshot, error)
 	ProbeMappedAddress(context.Context, string) (netip.AddrPort, error)
+	ProbeListenPort(context.Context, func(context.Context, int) (netip.AddrPort, error)) (netip.AddrPort, error)
 	Config() config.Config
 	Recover(context.Context, []RecoveryPeer) (map[string]platform.PeerRecovery, error)
 }
@@ -29,11 +30,109 @@ type RecoveryRuntime interface {
 func (runner *managedRunner) ProbeMappedAddress(ctx context.Context, server string) (netip.AddrPort, error) {
 	runner.mu.Lock()
 	defer runner.mu.Unlock()
+	if err := runner.ensureSessionLocked(ctx); err != nil {
+		return netip.AddrPort{}, err
+	}
 	prober, ok := runner.session.(platform.MappedEndpointProber)
 	if !ok {
 		return netip.AddrPort{}, errors.New("active WireGuard backend cannot probe through its listening socket")
 	}
 	return prober.ProbeMappedAddress(ctx, server)
+}
+
+// ProbeListenPort briefly stops the managed tunnel, probes its configured UDP
+// port, and restores the tunnel before returning. Userspace sessions should use
+// ProbeMappedAddress instead to avoid interrupting traffic.
+func (runner *managedRunner) ProbeListenPort(ctx context.Context, probe func(context.Context, int) (netip.AddrPort, error)) (netip.AddrPort, error) {
+	runner.mu.Lock()
+	defer runner.mu.Unlock()
+	if runner.recovering {
+		return netip.AddrPort{}, errRecoveryInProgress
+	}
+	if runner.backend == nil || runner.session == nil {
+		return netip.AddrPort{}, errors.New("managed WireGuard session is unavailable")
+	}
+	if probe == nil {
+		return netip.AddrPort{}, errors.New("listen-port probe is required")
+	}
+	if err := runner.ensureSessionLocked(ctx); err != nil {
+		return netip.AddrPort{}, err
+	}
+	desired, err := runner.preserveLiveEndpointsLocked(ctx)
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	port := desired.Config.Interface.ListenPort
+	if port < 1 || port > 65535 {
+		return netip.AddrPort{}, errors.New("managed WireGuard listen port is invalid")
+	}
+	stopCtx, cancelStop := context.WithTimeout(context.Background(), 10*time.Second)
+	closeErr := runner.session.Close(stopCtx)
+	cancelStop()
+	if closeErr != nil {
+		runner.sessionNeedsRestart = true
+		startCtx, cancelStart := context.WithTimeout(context.Background(), 15*time.Second)
+		restarted, restartErr := runner.backend.Start(startCtx, desired)
+		cancelStart()
+		if restartErr == nil {
+			runner.session = restarted
+			runner.sessionNeedsRestart = false
+		}
+		return netip.AddrPort{}, errors.Join(closeErr, restartErr)
+	}
+	runner.sessionNeedsRestart = true
+	var endpoint netip.AddrPort
+	var probeErr error
+	if ctx.Err() != nil {
+		probeErr = ctx.Err()
+	} else {
+		endpoint, probeErr = probe(ctx, port)
+	}
+	startCtx, cancelStart := context.WithTimeout(context.Background(), 15*time.Second)
+	restarted, restartErr := runner.backend.Start(startCtx, desired)
+	cancelStart()
+	if restartErr == nil {
+		runner.session = restarted
+		runner.sessionNeedsRestart = false
+	}
+	return endpoint, errors.Join(probeErr, restartErr)
+}
+
+func (runner *managedRunner) preserveLiveEndpointsLocked(ctx context.Context) (platform.Desired, error) {
+	desired := runner.withRecoveredEndpoints(runner.currentDesired)
+	snapshot, err := runner.session.Snapshot(ctx)
+	if err != nil {
+		return platform.Desired{}, err
+	}
+	liveEndpoints := make(map[string]string, len(snapshot.Peers))
+	for _, peer := range snapshot.Peers {
+		endpoint, err := netip.ParseAddrPort(peer.Endpoint)
+		if err == nil && endpoint.Port() > 0 {
+			liveEndpoints[peer.PublicKey] = endpoint.String()
+		}
+	}
+	desired.Config.Peers = slices.Clone(desired.Config.Peers)
+	configured := make(map[string]string, len(runner.currentDesired.Config.Peers))
+	for _, peer := range runner.currentDesired.Config.Peers {
+		configured[peer.PublicKey] = peer.Endpoint
+	}
+	for i := range desired.Config.Peers {
+		if endpoint, ok := liveEndpoints[desired.Config.Peers[i].PublicKey]; ok {
+			desired.Config.Peers[i].Endpoint = endpoint
+		}
+	}
+	if err := config.Validate(desired.Config, runtime.GOOS); err != nil {
+		return runner.withRecoveredEndpoints(runner.currentDesired), nil
+	}
+	if runner.recovered == nil {
+		runner.recovered = make(map[string]recoveredEndpoint)
+	}
+	for _, peer := range desired.Config.Peers {
+		if peer.Endpoint != configured[peer.PublicKey] {
+			runner.recovered[peer.PublicKey] = recoveredEndpoint{configured: configured[peer.PublicKey], verified: peer.Endpoint}
+		}
+	}
+	return desired, nil
 }
 
 func (runner *managedRunner) SetHealthGrace(grace time.Duration) {
@@ -59,6 +158,9 @@ func (runner *managedRunner) Config() config.Config {
 func (runner *managedRunner) Snapshot(ctx context.Context) (platform.Snapshot, error) {
 	runner.mu.Lock()
 	defer runner.mu.Unlock()
+	if err := runner.ensureSessionLocked(ctx); err != nil {
+		return platform.Snapshot{}, err
+	}
 	snapshot, err := runner.observeSnapshotLocked(ctx, runner.session.Snapshot)
 	if err != nil {
 		return snapshot, err
@@ -185,6 +287,9 @@ func (runner *managedRunner) beginRecovery(ctx context.Context, offers []Recover
 	defer runner.mu.Unlock()
 	if runner.recovering {
 		return platform.Desired{}, nil, errRecoveryInProgress
+	}
+	if err := runner.ensureSessionLocked(ctx); err != nil {
+		return platform.Desired{}, nil, err
 	}
 	base := runner.withRecoveredEndpoints(runner.currentDesired)
 	snapshot, err := runner.observeSnapshotLocked(ctx, runner.session.Snapshot)

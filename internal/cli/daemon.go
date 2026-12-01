@@ -75,7 +75,7 @@ func runDaemon(cmd *cobra.Command, app *application, opts daemonOptions) error {
 		return err
 	}
 	disableHosts := !opts.manageHosts
-	canRecover := !platform.IsAndroidVPN(app.backend)
+	canRecover := platform.SupportsEndpointRecovery(app.backend)
 	if opts.path != "" {
 		if opts.networkID != "" {
 			return errors.New("--network cannot be used with --config")

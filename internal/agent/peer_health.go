@@ -191,6 +191,9 @@ func (runner *managedRunner) pollPeerHealth(ctx context.Context) {
 	if len(runner.currentDesired.Config.Peers) == 0 {
 		return
 	}
+	if err := runner.ensureSessionLocked(ctx); err != nil {
+		return
+	}
 	read := runner.session.Snapshot
 	if sampler, ok := runner.session.(peerSnapshotter); ok {
 		read = sampler.PeerSnapshot

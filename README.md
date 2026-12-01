@@ -46,6 +46,13 @@ at the previous port plus one. Requests to the service also retry transient
 connection failures and selected server errors up to five times with exponential
 backoff after the initial request; endpoint conflicts use the port retry instead.
 
+For enrolled networks, the daemon checks the public IP about every five minutes
+and schedules an endpoint refresh at startup, after an IP or underlay change, or
+when a peer path degrades. Userspace WireGuard probes STUN through its active
+UDP socket. Kernel WireGuard briefly stops and restarts the managed tunnel to
+probe the configured listen port; this interrupts traffic. STUN is best-effort
+and does not guarantee that a NAT or firewall accepts peer traffic.
+
 Peer path health comes from the local WireGuard runtime. An idle peer with
 insufficient recent evidence stays `unknown`. See the
 [health-state definitions](docs/README.md#peer-path-health).

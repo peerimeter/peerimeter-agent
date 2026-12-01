@@ -32,6 +32,13 @@ const (
 func AndroidVPN() Backend               { return androidVPNBackend{socketName: androidVPNSocket} }
 func IsAndroidVPN(backend Backend) bool { _, ok := backend.(androidVPNBackend); return ok }
 
+func SupportsEndpointRecovery(backend Backend) bool {
+	if androidBackend, ok := backend.(androidVPNBackend); ok {
+		return androidBackend.userspace
+	}
+	return true
+}
+
 func SelectBackend(backend, packageName string) (Backend, error) {
 	switch backend {
 	case "":

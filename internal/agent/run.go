@@ -84,11 +84,11 @@ func RunManagedWithBackground(ctx context.Context, options ManagedOptions) (resu
 		return err
 	}
 	slog.Info("native tunnel started", "network_id", desired.Config.Network.ID)
-	runner := managedRunner{session: session, desired: desired, currentDesired: desired, reload: reload, replaceConfig: replaceConfig, hostsEnabled: hostsEnabled, hostsFilePath: options.HostsFilePath}
+	runner := managedRunner{backend: backend, session: session, desired: desired, currentDesired: desired, reload: reload, replaceConfig: replaceConfig, hostsEnabled: hostsEnabled, hostsFilePath: options.HostsFilePath}
 	defer func() {
 		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
 		defer done()
-		result = errors.Join(result, session.Close(cleanup))
+		result = errors.Join(result, runner.closeSession(cleanup))
 		if hostsEnabled && runner.hostsManaged {
 			result = errors.Join(result, hostfile.RemoveNetworkAt(runner.hostsFilePath, desired.Config.Network.ID))
 		}
@@ -150,19 +150,48 @@ func RunManagedWithBackground(ctx context.Context, options ManagedOptions) (resu
 }
 
 type managedRunner struct {
-	session        platform.Session
-	desired        platform.Desired
-	currentDesired platform.Desired
-	reload         func(context.Context) (platform.Desired, error)
-	replaceConfig  func([]byte) (func() error, error)
-	mu             sync.Mutex
-	hostsManaged   bool
-	hostsEnabled   bool
-	hostsFilePath  string
-	peerHealth     peerHealthTracker
-	recovering     bool
-	recovered      map[string]recoveredEndpoint
-	lastRecovery   map[string]platform.PeerRecovery
+	backend             platform.Backend
+	session             platform.Session
+	desired             platform.Desired
+	currentDesired      platform.Desired
+	reload              func(context.Context) (platform.Desired, error)
+	replaceConfig       func([]byte) (func() error, error)
+	mu                  sync.Mutex
+	hostsManaged        bool
+	hostsEnabled        bool
+	hostsFilePath       string
+	peerHealth          peerHealthTracker
+	recovering          bool
+	sessionNeedsRestart bool
+	recovered           map[string]recoveredEndpoint
+	lastRecovery        map[string]platform.PeerRecovery
+}
+
+func (runner *managedRunner) closeSession(ctx context.Context) error {
+	runner.mu.Lock()
+	defer runner.mu.Unlock()
+	if runner.session == nil {
+		return nil
+	}
+	return runner.session.Close(ctx)
+}
+
+func (runner *managedRunner) ensureSessionLocked(ctx context.Context) error {
+	if !runner.sessionNeedsRestart {
+		return nil
+	}
+	if runner.backend == nil {
+		return errors.New("managed WireGuard backend is unavailable")
+	}
+	startCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	session, err := runner.backend.Start(startCtx, runner.withRecoveredEndpoints(runner.currentDesired))
+	if err != nil {
+		return err
+	}
+	runner.session = session
+	runner.sessionNeedsRestart = false
+	return nil
 }
 
 func (runner *managedRunner) reconcile(ctx context.Context) error {
@@ -174,6 +203,9 @@ func (runner *managedRunner) reconcile(ctx context.Context) error {
 func (runner *managedRunner) reconcileLocked(ctx context.Context) error {
 	if runner.recovering {
 		return errRecoveryInProgress
+	}
+	if err := runner.ensureSessionLocked(ctx); err != nil {
+		return err
 	}
 	next, err := runner.reload(ctx)
 	if err != nil {
@@ -287,6 +319,9 @@ func (runner *managedRunner) syncHosts(ctx context.Context) error {
 }
 
 func (runner *managedRunner) syncHostsLocked(ctx context.Context) error {
+	if err := runner.ensureSessionLocked(ctx); err != nil {
+		return err
+	}
 	snapshot, err := runner.session.Snapshot(ctx)
 	if err != nil {
 		return err
