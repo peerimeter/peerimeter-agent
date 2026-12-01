@@ -167,7 +167,8 @@ func (loop *daemonRecovery) reportHealth(ctx context.Context, snapshot platform.
 	for _, peer := range snapshot.Peers {
 		if health := peer.PathHealth; health != nil && config.ValidIdentifier(peer.Name) && peer.Name != loop.nodeID {
 			report.Paths = append(report.Paths, serviceapi.PeerPathReport{
-				PeerID: peer.Name, PublicKey: peer.PublicKey, State: health.State, Evidence: health.Evidence, LastVerifiedHandshake: health.LastVerifiedHandshake,
+				PeerID: peer.Name, PublicKey: peer.PublicKey, State: health.State, Evidence: health.Evidence,
+				LastVerifiedHandshake: health.LastVerifiedHandshake, ObservedEndpoint: observedEndpoint(peer, health),
 			})
 			states[peer.Name] = health.State
 			if previous := loop.lastHealth[peer.Name]; previous != health.State {
@@ -201,6 +202,23 @@ func (loop *daemonRecovery) reportHealth(ctx context.Context, snapshot platform.
 			loop.pendingHealth = nil
 		}
 	}
+}
+
+func observedEndpoint(peer platform.PeerState, health *platform.PeerPathHealth) string {
+	if health == nil || health.State != "healthy" || health.LastVerifiedHandshake.IsZero() {
+		return ""
+	}
+	endpoint, err := netip.ParseAddrPort(peer.Endpoint)
+	if err != nil || endpoint.Port() == 0 || !validObservedPublicAddress(endpoint.Addr()) {
+		return ""
+	}
+	return endpoint.String()
+}
+
+func validObservedPublicAddress(address netip.Addr) bool {
+	carrierGradeNAT := netip.MustParsePrefix("100.64.0.0/10")
+	return address.IsGlobalUnicast() && !address.IsPrivate() && !carrierGradeNAT.Contains(address) &&
+		!address.IsLinkLocalUnicast() && address.Zone() == "" && !address.Is4In6()
 }
 
 func (loop *daemonRecovery) runOffers(ctx context.Context, plan serviceapi.RecoveryPlan, nodePublicKey string) bool {
