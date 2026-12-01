@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"net"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -42,6 +43,53 @@ func TestProbeRejectsInvalidPorts(t *testing.T) {
 		if _, err := Probe(port, "127.0.0.1:3478"); err == nil {
 			t.Errorf("Probe(%d) succeeded, want invalid-port error", port)
 		}
+	}
+}
+
+func TestProbeNetworksPreferIPv4ForHostnames(t *testing.T) {
+	if got := probeNetworks("stun.example:3478"); len(got) != 2 || got[0] != "udp4" || got[1] != "udp6" {
+		t.Fatalf("probeNetworks(hostname) = %v, want IPv4 before IPv6", got)
+	}
+	if got := probeNetworks("[2001:db8::1]:3478"); len(got) != 1 || got[0] != "udp6" {
+		t.Fatalf("probeNetworks(IPv6 literal) = %v, want IPv6", got)
+	}
+	if got := probeNetworks("[::ffff:127.0.0.1]:3478"); len(got) != 2 || got[0] != "udp4" || got[1] != "udp6" {
+		t.Fatalf("probeNetworks(IPv4-mapped literal) = %v, want IPv4 before IPv6", got)
+	}
+}
+
+func TestProbeServerFallsBackToIPv6AfterSilentIPv4(t *testing.T) {
+	ipv4, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ipv4.Close()
+	port := ipv4.LocalAddr().(*net.UDPAddr).Port
+	ipv6, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback, Port: port})
+	if err != nil {
+		t.Skipf("IPv6 loopback is unavailable: %v", err)
+	}
+	defer ipv6.Close()
+
+	go func() {
+		request := make([]byte, 1500)
+		_, _, _ = ipv4.ReadFromUDP(request)
+	}()
+	go func() {
+		request := make([]byte, 1500)
+		n, peer, readErr := ipv6.ReadFromUDP(request)
+		if readErr == nil && n >= 20 {
+			_, _ = ipv6.WriteToUDP(ipv4BindingResponse(request[8:20], net.IPv4(203, 0, 113, 9), 45679), peer)
+		}
+	}()
+
+	server := net.JoinHostPort("localhost", strconv.Itoa(port))
+	result, err := probeServer(context.Background(), 0, server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.MappedPort != 45679 {
+		t.Fatalf("mapped port = %d, want IPv6 fallback response port 45679", result.MappedPort)
 	}
 }
 

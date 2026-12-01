@@ -102,7 +102,7 @@ func TestPeerHealthRequiresSustainedUnansweredTraffic(t *testing.T) {
 	}
 }
 
-func TestIdleKeepalivesAndHandshakeRetriesDoNotDegradePeer(t *testing.T) {
+func TestHandshakeRetriesDegradeUnverifiedPeerAfterTrafficGrace(t *testing.T) {
 	start := time.Date(2026, time.November, 30, 12, 0, 0, 0, time.UTC)
 	peer := platform.PeerState{PublicKey: "peer", Endpoint: "192.0.2.1:51820", PersistentKeepaliveSeconds: 25}
 	observation := peerObservation{}.observe(peer, instantSnapshot(start))
@@ -110,12 +110,20 @@ func TestIdleKeepalivesAndHandshakeRetriesDoNotDegradePeer(t *testing.T) {
 		if elapsed%(25*time.Second) == 0 {
 			peer.SentBytes += wireGuardKeepaliveBytes
 		}
-		if elapsed > time.Minute {
-			peer.SentBytes += wireGuardInitiationBytes
-		}
 		observation = observation.observe(peer, instantSnapshot(start.Add(elapsed)))
 		if health := observation.health(); health.State != "unknown" {
 			t.Fatalf("idle protocol traffic at %s gave health %+v", elapsed, health)
+		}
+	}
+	for elapsed := 2*time.Minute + healthSampleInterval; elapsed <= 3*time.Minute; elapsed += healthSampleInterval {
+		peer.SentBytes += wireGuardInitiationBytes
+		observation = observation.observe(peer, instantSnapshot(start.Add(elapsed)))
+		want := "unknown"
+		if elapsed >= 175*time.Second {
+			want = "degraded"
+		}
+		if health := observation.health(); health.State != want {
+			t.Fatalf("handshake retry traffic at %s gave health %+v, want %s", elapsed, health, want)
 		}
 	}
 }

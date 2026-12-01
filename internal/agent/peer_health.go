@@ -88,8 +88,13 @@ func (observation peerObservation) observe(peer platform.PeerState, sampleTime s
 		observation.lastUnanswered = time.Time{}
 		observation.unanswered = 0
 	}
-	if !newHandshake && peer.ReceivedBytes == previous.ReceivedBytes &&
-		peer.SentBytes-previous.SentBytes > idleTransmitAllowance(now.Sub(previousSample.started), peer.PersistentKeepaliveSeconds) {
+	transmitAllowance := idleTransmitAllowance(now.Sub(previousSample.started), peer.PersistentKeepaliveSeconds)
+	if observation.verifiedAt.IsZero() {
+		transmitAllowance = idleKeepaliveAllowance(now.Sub(previousSample.started), peer.PersistentKeepaliveSeconds)
+	}
+	unansweredOutbound := !newHandshake && peer.ReceivedBytes == previous.ReceivedBytes &&
+		peer.SentBytes > previous.SentBytes && peer.SentBytes-previous.SentBytes > transmitAllowance
+	if unansweredOutbound {
 		if observation.unansweredFrom.IsZero() {
 			observation.unansweredFrom = now
 		}
@@ -110,6 +115,14 @@ func idleTransmitAllowance(elapsed time.Duration, keepaliveSeconds int) uint64 {
 		keepalives += uint64(elapsed / (time.Duration(keepaliveSeconds) * time.Second))
 	}
 	return handshakes*wireGuardInitiationBytes + keepalives*wireGuardKeepaliveBytes
+}
+
+func idleKeepaliveAllowance(elapsed time.Duration, keepaliveSeconds int) uint64 {
+	if keepaliveSeconds <= 0 {
+		return 0
+	}
+	keepalives := uint64(2) + uint64(elapsed/(time.Duration(keepaliveSeconds)*time.Second))
+	return keepalives * wireGuardKeepaliveBytes
 }
 
 func (observation peerObservation) trafficGrace() time.Duration {

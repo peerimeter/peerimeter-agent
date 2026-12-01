@@ -50,10 +50,7 @@ func registerManagedEndpoint(ctx context.Context, client *serviceapi.Client, net
 		if err != nil {
 			return errors.New("STUN returned an invalid endpoint")
 		}
-		port := uint16(desired.Interface.ListenPort)
-		if prior, err := netip.ParseAddrPort(previous.PublicEndpoint); err == nil && !configuredAddress(underlay.Addresses, endpoint.Addr()) {
-			port = prior.Port()
-		}
+		port := endpointCandidatePort(candidate, previous.PublicEndpoint, desired.Interface.ListenPort, underlay.Addresses)
 		candidate.WireGuardEndpoint = netip.AddrPortFrom(endpoint.Addr(), port).String()
 	}
 	updated, err := client.RegisterNode(ctx, networkID, nodeID, serviceapi.NodeRegistration{
@@ -71,6 +68,20 @@ func registerManagedEndpoint(ctx context.Context, client *serviceapi.Client, net
 		return errors.New("service retained an earlier endpoint candidate")
 	}
 	return nil
+}
+
+func endpointCandidatePort(candidate *serviceapi.EndpointCandidate, previous string, listenPort int, localAddresses []string) uint16 {
+	if wireGuardEndpoint, err := netip.ParseAddrPort(candidate.WireGuardEndpoint); err == nil && wireGuardEndpoint.Port() > 0 {
+		return wireGuardEndpoint.Port()
+	}
+	endpoint, err := netip.ParseAddrPort(candidate.Endpoint)
+	if err != nil {
+		return uint16(listenPort)
+	}
+	if prior, err := netip.ParseAddrPort(previous); err == nil && !configuredAddress(localAddresses, endpoint.Addr()) {
+		return prior.Port()
+	}
+	return uint16(listenPort)
 }
 
 func configuredAddress(prefixes []string, address netip.Addr) bool {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"time"
 )
 
@@ -63,10 +64,39 @@ func ProbeContext(ctx context.Context, port int, server string) (Result, error) 
 func probeServer(ctx context.Context, port int, server string) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
+	var failures []error
+	networks := probeNetworks(server)
+	attemptTimeout := 3 * time.Second / time.Duration(len(networks))
+	for _, network := range networks {
+		attemptCtx, cancelAttempt := context.WithTimeout(ctx, attemptTimeout)
+		result, err := probeServerOnNetwork(attemptCtx, port, server, network)
+		cancelAttempt()
+		if err == nil {
+			return result, nil
+		}
+		failures = append(failures, err)
+		if ctx.Err() != nil {
+			return Result{}, ctx.Err()
+		}
+	}
+	return Result{}, errors.Join(failures...)
+}
+
+func probeNetworks(server string) []string {
+	host, _, err := net.SplitHostPort(server)
+	if err == nil {
+		if address, parseErr := netip.ParseAddr(host); parseErr == nil && address.Unmap().Is6() {
+			return []string{"udp6"}
+		}
+	}
+	return []string{"udp4", "udp6"}
+}
+
+func probeServerOnNetwork(ctx context.Context, port int, server, network string) (Result, error) {
 	dialer := net.Dialer{LocalAddr: &net.UDPAddr{Port: port}}
-	conn, err := dialer.DialContext(ctx, "udp", server)
+	conn, err := dialer.DialContext(ctx, network, server)
 	if err != nil {
-		return Result{}, fmt.Errorf("open STUN socket: %w", err)
+		return Result{}, fmt.Errorf("open %s STUN socket: %w", network, err)
 	}
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })

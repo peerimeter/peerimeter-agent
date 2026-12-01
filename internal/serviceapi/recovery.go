@@ -85,6 +85,7 @@ type PeerPathReport struct {
 	State                 string    `json:"state"`
 	Evidence              string    `json:"evidence"`
 	LastVerifiedHandshake time.Time `json:"last_verified_handshake,omitzero"`
+	ObservedEndpoint      string    `json:"observed_endpoint,omitempty"`
 }
 
 func (c *Client) ReportPeerHealth(ctx context.Context, networkID, nodeID string, report PeerHealthReport) error {
