@@ -12,6 +12,8 @@ Run `peerimeter-agent <command> --help` for command options. Use
 the full command list.
 
 `--debug` adds concrete resource paths and diagnostic details to errors.
+For `daemon`, it also includes service response details in background sync and
+peer health warnings.
 `PEERIMETER_ALLOW_INSECURE_DIRS=1` skips strict installation-directory
 ownership, permission and ACL checks for constrained environments; it is off by
 default. Symbolic-link checks and private key file checks remain enabled.
