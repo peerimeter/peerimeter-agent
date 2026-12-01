@@ -269,6 +269,15 @@ func (session *windowsUserspaceSession) ProbeMappedAddress(ctx context.Context, 
 	return session.bind.ProbeMappedAddress(ctx, server)
 }
 
+func (session *windowsSession) ProbeMappedAddress(context.Context, string) (netip.AddrPort, error) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.closed {
+		return netip.AddrPort{}, errors.New("Windows kernel tunnel session is closed")
+	}
+	return netip.AddrPort{}, ErrMappedEndpointProbeUnavailable
+}
+
 func (session *windowsUserspaceSession) Close(context.Context) error {
 	session.mu.Lock()
 	defer session.mu.Unlock()

@@ -30,14 +30,15 @@ const (
 )
 
 type registeredPeer struct {
-	Version          int      `json:"version"`
-	NodeID           string   `json:"node_id"`
-	PublicKey        string   `json:"public_key"`
-	TunnelAddress    string   `json:"tunnel_address"`
-	ListenPort       int      `json:"listen_port"`
-	LocalAddresses   []string `json:"local_addresses"`
-	PrimaryInterface string   `json:"primary_interface"`
-	PublicEndpoint   string   `json:"public_endpoint"`
+	Version           int                           `json:"version"`
+	NodeID            string                        `json:"node_id"`
+	PublicKey         string                        `json:"public_key"`
+	TunnelAddress     string                        `json:"tunnel_address"`
+	ListenPort        int                           `json:"listen_port"`
+	LocalAddresses    []string                      `json:"local_addresses"`
+	PrimaryInterface  string                        `json:"primary_interface"`
+	PublicEndpoint    string                        `json:"public_endpoint"`
+	EndpointCandidate *serviceapi.EndpointCandidate `json:"endpoint_candidate,omitempty"`
 }
 
 type peerEntry struct {

@@ -19,13 +19,15 @@ import (
 )
 
 const (
-	recoveryPollInterval    = 5 * time.Second
-	healthReportingPeriod   = 15 * time.Second
-	recoveryCooldown        = 2 * time.Minute
-	recoveryRetryLimit      = 3
-	recoveryMinimumWindow   = 8 * time.Second
-	recoveryReceiveCooldown = 10 * time.Second
-	recoveryRoundLimit      = 20 * time.Second
+	recoveryPollInterval         = 5 * time.Second
+	healthReportingPeriod        = 15 * time.Second
+	endpointAddressCheckInterval = 5 * time.Minute
+	listenPortProbeInterval      = 10 * time.Minute
+	recoveryCooldown             = 2 * time.Minute
+	recoveryRetryLimit           = 3
+	recoveryMinimumWindow        = 8 * time.Second
+	recoveryReceiveCooldown      = 10 * time.Second
+	recoveryRoundLimit           = 20 * time.Second
 )
 
 type daemonRecovery struct {
@@ -34,9 +36,15 @@ type daemonRecovery struct {
 	networkID, nodeID                 string
 	underlay                          discovery.Underlay
 	pendingUnderlay                   bool
+	pendingEndpointRefresh            bool
+	forceListenPortProbe              bool
+	lastPublicIP                      netip.Addr
+	lastWireGuardEndpoint             string
 	degraded                          bool
 	retries                           int
 	nextRefresh, nextPoll, nextReport time.Time
+	nextAddressCheck                  time.Time
+	lastListenPortProbe               time.Time
 	attempts                          map[string]time.Time
 	lastHealth                        map[string]string
 	pendingHealth                     []serviceapi.AuditEvent
@@ -132,6 +140,7 @@ func (loop *daemonRecovery) revalidatePrevious(ctx context.Context) {
 }
 
 func (loop *daemonRecovery) bootstrap(ctx context.Context) {
+	loop.scheduleBootstrapRefresh()
 	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	snapshot, err := loop.runner.Snapshot(readCtx)
@@ -141,7 +150,28 @@ func (loop *daemonRecovery) bootstrap(ctx context.Context) {
 	previous, err := loadManagedRegistration(managedRegistrationOptions{ctx: readCtx, client: loop.client, networkID: loop.networkID, nodeID: loop.nodeID, publicKey: snapshot.PublicKey, desired: loop.runner.Config()})
 	if err == nil {
 		loop.underlay = discovery.Underlay{Name: previous.PrimaryInterface, Addresses: previous.LocalAddresses}
+		loop.lastWireGuardEndpoint = registeredWireGuardEndpoint(previous)
+		loop.lastPublicIP = endpointAddress(loop.lastWireGuardEndpoint)
 	}
+}
+
+func (loop *daemonRecovery) scheduleBootstrapRefresh() {
+	loop.pendingEndpointRefresh = true
+	loop.forceListenPortProbe = true
+}
+
+func registeredWireGuardEndpoint(registration registeredPeer) string {
+	if candidate := registration.EndpointCandidate; candidate != nil && candidate.WireGuardEndpoint != "" {
+		return candidate.WireGuardEndpoint
+	}
+	return registration.PublicEndpoint
+}
+
+func endpointAddress(raw string) netip.Addr {
+	if endpoint, err := netip.ParseAddrPort(raw); err == nil {
+		return endpoint.Addr()
+	}
+	return netip.Addr{}
 }
 
 func (loop *daemonRecovery) poll(ctx context.Context) {
@@ -170,7 +200,45 @@ func (loop *daemonRecovery) poll(ctx context.Context) {
 		return
 	}
 	if loop.canRecover {
+		loop.checkPublicIP(ctx, now)
 		loop.refreshCandidate(ctx, snapshot, now)
+	}
+}
+
+func (loop *daemonRecovery) checkPublicIP(ctx context.Context, now time.Time) {
+	loop.checkPublicIPWith(ctx, now, func(ctx context.Context) (netip.Addr, error) {
+		mapped, err := stunprobe.ProbeContext(ctx, 0, "")
+		if err != nil {
+			return netip.Addr{}, err
+		}
+		address, err := netip.ParseAddr(mapped.MappedIP)
+		if err != nil {
+			return netip.Addr{}, err
+		}
+		return address, nil
+	})
+}
+
+func (loop *daemonRecovery) checkPublicIPWith(ctx context.Context, now time.Time, probe func(context.Context) (netip.Addr, error)) {
+	if now.Before(loop.nextAddressCheck) {
+		return
+	}
+	loop.nextAddressCheck = now.Add(endpointAddressCheckInterval + rand.N(time.Minute))
+	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	address, err := probe(probeCtx)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("public IP check failed", "error", err)
+		}
+		return
+	}
+	if loop.lastPublicIP.IsValid() && address != loop.lastPublicIP {
+		slog.Info("public IP changed; scheduling WireGuard endpoint refresh", "old_ip", loop.lastPublicIP, "new_ip", address)
+		loop.pendingEndpointRefresh = true
+		loop.forceListenPortProbe = true
+		loop.retries = 0
+		loop.nextRefresh = time.Time{}
 	}
 }
 
@@ -342,23 +410,29 @@ func (loop *daemonRecovery) refreshCandidate(ctx context.Context, snapshot platf
 	}
 	if loop.underlay.Name != "" && (underlay.Name != loop.underlay.Name || !slices.Equal(underlay.Addresses, loop.underlay.Addresses)) {
 		loop.pendingUnderlay = true
+		loop.pendingEndpointRefresh = true
+		loop.forceListenPortProbe = true
 		loop.retries = 0
 	}
 	loop.underlay = underlay
 	degraded := slices.ContainsFunc(snapshot.Peers, func(peer platform.PeerState) bool {
 		return peer.PathHealth != nil && peer.PathHealth.State == "degraded"
 	})
-	if !loop.pendingUnderlay && !degraded {
+	if !loop.pendingUnderlay && !loop.pendingEndpointRefresh && !degraded {
 		loop.retries = 0
 	}
 	if degraded && !loop.degraded {
 		loop.retries = 0
+		loop.pendingEndpointRefresh = true
+		loop.forceListenPortProbe = true
 	}
 	loop.degraded = degraded
-	if loop.retries >= recoveryRetryLimit && loop.pendingUnderlay && !loop.degraded {
-		loop.pendingUnderlay = false
+	if (!loop.pendingUnderlay && !loop.pendingEndpointRefresh && !loop.degraded) || now.Before(loop.nextRefresh) {
+		return
 	}
-	if (!loop.pendingUnderlay && !loop.degraded) || loop.retries >= recoveryRetryLimit || now.Before(loop.nextRefresh) {
+	if loop.retries >= recoveryRetryLimit {
+		loop.retries = 0
+		loop.nextRefresh = now.Add(10 * time.Minute)
 		return
 	}
 	loop.retries++
@@ -366,40 +440,32 @@ func (loop *daemonRecovery) refreshCandidate(ctx context.Context, snapshot platf
 		loop.nextRefresh = time.Now().Add(recoveryCooldown + rand.N(15*time.Second))
 	}()
 	correlation := serviceapi.NewEventID()
-	refresh, cancel := context.WithTimeout(serviceapi.WithSyncID(ctx, correlation), 14*time.Second)
+	refresh, cancel := context.WithTimeout(serviceapi.WithSyncID(ctx, correlation), 30*time.Second)
 	defer cancel()
 	var mapped string
 	var probeErr error
 	activeSocket := false
-	for _, server := range stunprobe.DefaultServers {
-		address, currentErr := loop.runner.ProbeMappedAddress(refresh, server)
-		if currentErr == nil {
-			mapped = address.String()
-			activeSocket = true
-			probeErr = nil
-			break
+	mapped = loop.lastWireGuardEndpoint
+	needsListenPortProbe := loop.forceListenPortProbe || !endpointAddress(mapped).IsValid() ||
+		now.Sub(loop.lastListenPortProbe) >= listenPortProbeInterval
+	if needsListenPortProbe {
+		var mappedAddress netip.AddrPort
+		mappedAddress, activeSocket, probeErr = probeWireGuardMapping(refresh, loop.runner,
+			func(ctx context.Context, port int) (netip.AddrPort, error) {
+				mapped, err := stunprobe.ProbeContext(ctx, port, "")
+				if err != nil {
+					return netip.AddrPort{}, err
+				}
+				return netip.ParseAddrPort(mapped.MappedAddress)
+			})
+		if probeErr == nil && mappedAddress.IsValid() {
+			mapped = mappedAddress.String()
+			loop.lastWireGuardEndpoint = mapped
+			loop.lastListenPortProbe = time.Now()
+			loop.forceListenPortProbe = false
 		}
-		if errors.Is(currentErr, platform.ErrMappedEndpointProbeUnavailable) {
-			probeErr = currentErr
-			break
-		}
-		if refresh.Err() != nil {
-			probeErr = refresh.Err()
-			break
-		}
-		probeErr = currentErr
-	}
-	if mapped == "" {
-		// Kernel backends cannot share their WireGuard socket with the agent.
-		// Preserve the existing standalone probe until a backend-specific
-		// same-port recovery path is available.
-		standalone, standaloneErr := stunprobe.ProbeContext(refresh, 0, "")
-		if standaloneErr != nil {
-			probeErr = standaloneErr
-		} else {
-			mapped = standalone.MappedAddress
-			probeErr = nil
-		}
+	} else if !loop.pendingEndpointRefresh && !degraded {
+		return
 	}
 	result := "stun_failed"
 	err = probeErr
@@ -409,13 +475,13 @@ func (loop *daemonRecovery) refreshCandidate(ctx context.Context, snapshot platf
 		if activeSocket {
 			source = "wireguard_socket_stun"
 		}
-		candidate := &serviceapi.EndpointCandidate{Endpoint: mapped, Source: source, ObservedAt: time.Now().UTC()}
-		if activeSocket {
-			candidate.WireGuardEndpoint = mapped
-		}
+		candidate := &serviceapi.EndpointCandidate{Endpoint: mapped, WireGuardEndpoint: mapped, Source: source, ObservedAt: time.Now().UTC()}
 		err = registerManagedEndpoint(managedRegistrationOptions{ctx: refresh, client: loop.client, networkID: loop.networkID, nodeID: loop.nodeID, publicKey: snapshot.PublicKey, underlay: underlay, desired: loop.runner.Config(), candidate: candidate})
 		if err == nil {
 			result = "candidate_registered"
+			loop.lastPublicIP = endpointAddress(mapped)
+			loop.pendingEndpointRefresh = false
+			loop.pendingUnderlay = false
 		}
 	}
 	loop.audit(ctx, []serviceapi.AuditEvent{{
@@ -428,6 +494,31 @@ func (loop *daemonRecovery) refreshCandidate(ctx context.Context, snapshot platf
 		return
 	}
 	slog.Info("endpoint candidate registered", "network_id", loop.networkID, "result", "unverified")
+}
+
+func probeWireGuardMapping(ctx context.Context, runner agent.RecoveryRuntime, probeListenPort func(context.Context, int) (netip.AddrPort, error)) (netip.AddrPort, bool, error) {
+	var lastErr error
+	for _, server := range stunprobe.DefaultServers {
+		mapped, err := runner.ProbeMappedAddress(ctx, server)
+		if err == nil {
+			if !mapped.IsValid() || mapped.Port() == 0 {
+				return netip.AddrPort{}, true, errors.New("active WireGuard socket returned an invalid mapped endpoint")
+			}
+			return mapped, true, nil
+		}
+		if errors.Is(err, platform.ErrMappedEndpointProbeUnavailable) {
+			if probeListenPort == nil {
+				return netip.AddrPort{}, false, err
+			}
+			mapped, probeErr := runner.ProbeListenPort(ctx, probeListenPort)
+			return mapped, false, probeErr
+		}
+		if ctx.Err() != nil {
+			return netip.AddrPort{}, false, ctx.Err()
+		}
+		lastErr = err
+	}
+	return netip.AddrPort{}, false, lastErr
 }
 
 func (loop *daemonRecovery) audit(ctx context.Context, events []serviceapi.AuditEvent) bool {
