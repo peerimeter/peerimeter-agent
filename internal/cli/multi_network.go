@@ -129,7 +129,23 @@ func networkLayout(layout paths.Layout, networkID string) paths.Layout {
 	return layout
 }
 
-func runManagedConfigs(ctx context.Context, commandName, override, operator string, layout paths.Layout, configs []managedConfig, out io.Writer, backend platform.Backend, disableHosts bool, hostsFilePath string, background func(context.Context, managedConfig, paths.Layout, agent.RecoveryRuntime)) error {
+type managedConfigsRunOptions struct {
+	ctx           context.Context
+	commandName   string
+	operator      string
+	override      string
+	layout        paths.Layout
+	configs       []managedConfig
+	out           io.Writer
+	backend       platform.Backend
+	disableHosts  bool
+	hostsFilePath string
+	background    func(context.Context, managedConfig, paths.Layout, agent.RecoveryRuntime)
+}
+
+func runManagedConfigs(options managedConfigsRunOptions) error {
+	ctx, commandName, override, operator, layout, configs, out, backend := options.ctx, options.commandName, options.override, options.operator, options.layout, options.configs, options.out, options.backend
+	disableHosts, hostsFilePath, background := options.disableHosts, options.hostsFilePath, options.background
 	if len(configs) == 0 {
 		return errors.New("no registered network configurations found")
 	}
@@ -173,7 +189,7 @@ func runManagedConfigs(ctx context.Context, commandName, override, operator stri
 					background(ctx, item, profileLayout, runner)
 				}
 			}
-			err := staticCommandWithBackground(runCtx, commandName, item.path, override, profileLayout, operator, out, backend, nil, 0, disableHosts, hostsFilePath, periodic)
+			err := staticCommandWithBackground(staticCommandOptions{ctx: runCtx, commandName: commandName, path: item.path, override: override, layout: profileLayout, operator: operator, out: out, backend: backend, disableHosts: disableHosts, hostsFilePath: hostsFilePath, background: periodic})
 			if err != nil && !errors.Is(err, context.Canceled) {
 				results <- fmt.Errorf("network %q stopped: %w", item.networkID, err)
 				return

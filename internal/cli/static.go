@@ -30,17 +30,35 @@ type reloadOptions struct {
 	remote        func(context.Context) (config.Config, error)
 }
 
+type staticCommandOptions struct {
+	ctx           context.Context
+	commandName   string
+	path          string
+	override      string
+	layout        paths.Layout
+	operator      string
+	out           io.Writer
+	backend       platform.Backend
+	remoteReload  func(context.Context) (config.Config, error)
+	refresh       time.Duration
+	disableHosts  bool
+	hostsFilePath string
+	background    func(context.Context, agent.RecoveryRuntime)
+}
+
 var profileRegistrationMu sync.Mutex
 
-func staticCommand(ctx context.Context, commandName, path, override string, layout paths.Layout, operator string, out io.Writer, backend platform.Backend) error {
-	return staticCommandWithRefresh(ctx, commandName, path, override, layout, operator, out, backend, nil, 0)
+func staticCommand(options staticCommandOptions) error {
+	return staticCommandWithRefresh(options)
 }
 
-func staticCommandWithRefresh(ctx context.Context, commandName, path, override string, layout paths.Layout, operator string, out io.Writer, backend platform.Backend, remoteReload func(context.Context) (config.Config, error), refresh time.Duration) error {
-	return staticCommandWithBackground(ctx, commandName, path, override, layout, operator, out, backend, remoteReload, refresh, false, "", nil)
+func staticCommandWithRefresh(options staticCommandOptions) error {
+	return staticCommandWithBackground(options)
 }
 
-func staticCommandWithBackground(ctx context.Context, commandName, path, override string, layout paths.Layout, operator string, out io.Writer, backend platform.Backend, remoteReload func(context.Context) (config.Config, error), refresh time.Duration, disableHosts bool, hostsFilePath string, background func(context.Context, agent.RecoveryRuntime)) error {
+func staticCommandWithBackground(options staticCommandOptions) error {
+	ctx, commandName, path, override, layout, operator, out, backend := options.ctx, options.commandName, options.path, options.override, options.layout, options.operator, options.out, options.backend
+	remoteReload, refresh, disableHosts, hostsFilePath, background := options.remoteReload, options.refresh, options.disableHosts, options.hostsFilePath, options.background
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
 	}

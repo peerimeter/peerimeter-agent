@@ -44,12 +44,25 @@ type daemonRecovery struct {
 	nextAttempt                       time.Time
 }
 
-func runDaemonNetwork(ctx context.Context, runner agent.RecoveryRuntime, base paths.Layout, options paths.Options, networkID string, preferSudoState bool, interval time.Duration, canRecover, debug bool) {
+type daemonNetworkOptions struct {
+	ctx             context.Context
+	runner          agent.RecoveryRuntime
+	base            paths.Layout
+	paths           paths.Options
+	networkID       string
+	preferSudoState bool
+	interval        time.Duration
+	canRecover      bool
+	debug           bool
+}
+
+func runDaemonNetwork(options daemonNetworkOptions) {
+	ctx, runner, base, pathOptions, networkID, preferSudoState, interval, canRecover, debug := options.ctx, options.runner, options.base, options.paths, options.networkID, options.preferSudoState, options.interval, options.canRecover, options.debug
 	syncOnce := func(ctx context.Context) error {
-		return syncActiveDaemonNetwork(ctx, base, options, networkID, preferSudoState, debug)
+		return syncActiveDaemonNetwork(activeDaemonSyncOptions{ctx: ctx, layout: base, paths: pathOptions, networkID: networkID, preferSudoState: preferSudoState, debug: debug})
 	}
 	sudoDir, _ := sudoUserManagedStateDir()
-	serviceOptions, joined, err := daemonSyncOptions(base, options, networkID, sudoDir, preferSudoState)
+	serviceOptions, joined, err := daemonSyncOptions(base, pathOptions, networkID, sudoDir, preferSudoState)
 	if err != nil || !joined {
 		runPeriodicSync(ctx, interval, syncOnce)
 		return
@@ -124,7 +137,7 @@ func (loop *daemonRecovery) bootstrap(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	previous, err := loadManagedRegistration(readCtx, loop.client, loop.networkID, loop.nodeID, snapshot.PublicKey, loop.runner.Config())
+	previous, err := loadManagedRegistration(managedRegistrationOptions{ctx: readCtx, client: loop.client, networkID: loop.networkID, nodeID: loop.nodeID, publicKey: snapshot.PublicKey, desired: loop.runner.Config()})
 	if err == nil {
 		loop.underlay = discovery.Underlay{Name: previous.PrimaryInterface, Addresses: previous.LocalAddresses}
 	}
@@ -359,7 +372,7 @@ func (loop *daemonRecovery) refreshCandidate(ctx context.Context, snapshot platf
 	if err == nil {
 		result = "registration_failed"
 		candidate := &serviceapi.EndpointCandidate{Endpoint: mapped.MappedAddress, Source: "standalone_stun", ObservedAt: time.Now().UTC()}
-		err = registerManagedEndpoint(refresh, loop.client, loop.networkID, loop.nodeID, snapshot.PublicKey, underlay, loop.runner.Config(), candidate)
+		err = registerManagedEndpoint(managedRegistrationOptions{ctx: refresh, client: loop.client, networkID: loop.networkID, nodeID: loop.nodeID, publicKey: snapshot.PublicKey, underlay: underlay, desired: loop.runner.Config(), candidate: candidate})
 		if err == nil {
 			result = "candidate_registered"
 		}

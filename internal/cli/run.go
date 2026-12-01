@@ -73,13 +73,13 @@ func runForeground(cmd *cobra.Command, app *application, opts daemonOptions) err
 		if opts.networkID != "" {
 			return errors.New("--network cannot be used with --config")
 		}
-		return staticCommandWithBackground(cmd.Context(), cmd.Name(), opts.path, opts.override, layout, opts.operator, app.out, app.backend, nil, 0, disableHosts, opts.hostsFilePath, nil)
+		return staticCommandWithBackground(staticCommandOptions{ctx: cmd.Context(), commandName: cmd.Name(), path: opts.path, override: opts.override, layout: layout, operator: opts.operator, out: app.out, backend: app.backend, disableHosts: disableHosts, hostsFilePath: opts.hostsFilePath})
 	}
 	configs, err := loadSelectedManagedConfigs(layout, opts.networkID)
 	if err != nil {
 		return err
 	}
-	return runManagedConfigs(cmd.Context(), cmd.Name(), opts.override, opts.operator, layout, configs, app.out, app.backend, disableHosts, opts.hostsFilePath, nil)
+	return runManagedConfigs(managedConfigsRunOptions{ctx: cmd.Context(), commandName: cmd.Name(), override: opts.override, operator: opts.operator, layout: layout, configs: configs, out: app.out, backend: app.backend, disableHosts: disableHosts, hostsFilePath: opts.hostsFilePath})
 }
 
 func useSudoUserConfigDir(options paths.Options) paths.Options {

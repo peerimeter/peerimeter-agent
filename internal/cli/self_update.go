@@ -31,7 +31,7 @@ func newSelfUpdateCommand(app *application) *cobra.Command {
 		Long:  "Checks for the latest stable release, displays the current and new versions, asks before updating unless --yes is set, verifies SHA256SUMS, and replaces only program files recorded by this installation.",
 		Args:  noArguments,
 		RunE: app.handle(func(cmd *cobra.Command) error {
-			return selfUpdate(cmd.Context(), app.out, app.promptOut, app.in, app.jsonOutput, yes, app.color)
+			return selfUpdate(selfUpdateCommandOptions{ctx: cmd.Context(), out: app.out, promptOut: app.promptOut, in: app.in, jsonOutput: app.jsonOutput, yes: yes, colorMode: app.color})
 		}),
 	}
 	cmd.Flags().BoolVar(&yes, "yes", false, "Update without asking for confirmation")
@@ -110,7 +110,18 @@ func restoreUpdateFiles(progress *selfUpdateProgress, dir string, rollback func(
 	return nil
 }
 
-func selfUpdate(ctx context.Context, out, promptOut io.Writer, in io.Reader, jsonOutput, yes bool, colorMode string) error {
+type selfUpdateCommandOptions struct {
+	ctx        context.Context
+	out        io.Writer
+	promptOut  io.Writer
+	in         io.Reader
+	jsonOutput bool
+	yes        bool
+	colorMode  string
+}
+
+func selfUpdate(options selfUpdateCommandOptions) error {
+	ctx, out, promptOut, in, jsonOutput, yes, colorMode := options.ctx, options.out, options.promptOut, options.in, options.jsonOutput, options.yes, options.colorMode
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -119,14 +130,14 @@ func selfUpdate(ctx context.Context, out, promptOut io.Writer, in io.Reader, jso
 	if err != nil {
 		return err
 	}
-	return selfUpdateAt(ctx, out, jsonOutput, installDir, Version, runtime.GOOS, runtime.GOARCH, selfUpdateDeps{
+	return selfUpdateAt(selfUpdateOptions{ctx: ctx, out: out, jsonOutput: jsonOutput, installDir: installDir, currentVersion: Version, goos: runtime.GOOS, goarch: runtime.GOARCH, deps: selfUpdateDeps{
 		latest: latestStableReleaseTag,
 		fetch:  selfupdate.Fetch, verify: verifyUpdatedBinary, manage: service.Manage, wait: waitForService,
 		yes: yes, progress: newSelfUpdateProgress(promptOut, colorMode), resultColor: shouldColor(out, colorMode),
 		confirm: func(current, latest string) (bool, error) {
 			return confirmSelfUpdate(in, promptOut, current, latest, colorMode)
 		},
-	})
+	}})
 }
 
 func latestStableReleaseTag(ctx context.Context) (string, error) {
@@ -162,7 +173,19 @@ type selfUpdateDeps struct {
 // selfUpdateAt keeps release retrieval and binary execution injectable so the
 // complete inventory-to-replacement flow can be exercised without network or
 // service side effects.
-func selfUpdateAt(ctx context.Context, out io.Writer, jsonOutput bool, installDir, currentVersion, goos, goarch string, deps selfUpdateDeps) error {
+type selfUpdateOptions struct {
+	ctx            context.Context
+	out            io.Writer
+	jsonOutput     bool
+	installDir     string
+	currentVersion string
+	goos           string
+	goarch         string
+	deps           selfUpdateDeps
+}
+
+func selfUpdateAt(options selfUpdateOptions) error {
+	ctx, out, jsonOutput, installDir, currentVersion, goos, goarch, deps := options.ctx, options.out, options.jsonOutput, options.installDir, options.currentVersion, options.goos, options.goarch, options.deps
 	defer deps.progress.stop()
 	color := deps.resultColor
 	inv, err := runSelfUpdateStep(deps.progress, "Validating installation inventory", func() (installstate.Inventory, error) {
@@ -239,17 +262,17 @@ func selfUpdateAt(ctx context.Context, out io.Writer, jsonOutput bool, installDi
 	}
 	if goos == "windows" {
 		return runSelfUpdateAction(deps.progress, "Scheduling Windows file replacement", func() error {
-			return scheduleWindowsUpdate(inv, files, tag, managedService, out, jsonOutput)
+			return scheduleWindowsUpdate(windowsUpdateScheduleOptions{inventory: inv, files: files, tag: tag, profile: managedService, out: out, jsonOutput: jsonOutput})
 		})
 	}
 	inv, applied, err := replaceInstalledFiles(deps.progress, installDir, updateSnapshot, files)
 	if err != nil {
 		if applied.rollback != nil {
-			return rollbackInstalledUpdate(deps.progress, installDir, applied.rollback, profileValue(managedService), err, deps.manage, deps.wait)
+			return rollbackInstalledUpdate(rollbackUpdateOptions{progress: deps.progress, dir: installDir, rollback: applied.rollback, profile: profileValue(managedService), cause: err, manage: deps.manage, wait: deps.wait})
 		}
 		return restartAfterFailure(managedService, err)
 	}
-	if err := verifyAndCommitUpdatedInstallation(ctx, installDir, goos, tag, applied, managedService, deps); err != nil {
+	if err := verifyAndCommitUpdatedInstallation(updatedInstallationOptions{ctx: ctx, installDir: installDir, goos: goos, tag: tag, applied: applied, managedService: managedService, deps: deps}); err != nil {
 		return err
 	}
 	filesUpdated := make([]string, 0, len(inv.Files))
@@ -291,7 +314,18 @@ func stopServiceForSelfUpdate(ctx context.Context, inv installstate.Inventory, d
 	return managedService, nil
 }
 
-func verifyAndCommitUpdatedInstallation(ctx context.Context, installDir, goos, tag string, applied appliedUpdate, managedService *installstate.Profile, deps selfUpdateDeps) error {
+type updatedInstallationOptions struct {
+	ctx            context.Context
+	installDir     string
+	goos           string
+	tag            string
+	applied        appliedUpdate
+	managedService *installstate.Profile
+	deps           selfUpdateDeps
+}
+
+func verifyAndCommitUpdatedInstallation(options updatedInstallationOptions) error {
+	ctx, installDir, goos, tag, applied, managedService, deps := options.ctx, options.installDir, options.goos, options.tag, options.applied, options.managedService, options.deps
 	rollback, commit := applied.rollback, applied.commit
 	if managedService != nil {
 		profile := *managedService
@@ -314,12 +348,12 @@ func verifyAndCommitUpdatedInstallation(ctx context.Context, installDir, goos, t
 			if rollbackMustWaitForRecovery(err) {
 				return err
 			}
-			return rollbackInstalledUpdate(deps.progress, installDir, rollback, profile, err, deps.manage, deps.wait)
+			return rollbackInstalledUpdate(rollbackUpdateOptions{progress: deps.progress, dir: installDir, rollback: rollback, profile: profile, cause: err, manage: deps.manage, wait: deps.wait})
 		}
 	} else if err := runSelfUpdateAction(deps.progress, "Verifying the updated agent binary", func() error {
 		return deps.verify(ctx, filepath.Join(installDir, binaryNameFor(goos)), tag)
 	}); err != nil {
-		return rollbackInstalledUpdate(deps.progress, installDir, rollback, installstate.Profile{}, err, deps.manage, deps.wait)
+		return rollbackInstalledUpdate(rollbackUpdateOptions{progress: deps.progress, dir: installDir, rollback: rollback, cause: err, manage: deps.manage, wait: deps.wait})
 	}
 	if err := runSelfUpdateAction(deps.progress, "Finalizing update and removing rollback backup", func() error {
 		return commit()
@@ -696,7 +730,18 @@ func verifyUpdatedBinary(ctx context.Context, path, expectedVersion string) erro
 	return nil
 }
 
-func rollbackInstalledUpdate(progress *selfUpdateProgress, dir string, rollback func() error, p installstate.Profile, cause error, manage updateServiceManager, wait updateServiceWaiter) error {
+type rollbackUpdateOptions struct {
+	progress *selfUpdateProgress
+	dir      string
+	rollback func() error
+	profile  installstate.Profile
+	cause    error
+	manage   updateServiceManager
+	wait     updateServiceWaiter
+}
+
+func rollbackInstalledUpdate(options rollbackUpdateOptions) error {
+	progress, dir, rollback, p, cause, manage, wait := options.progress, options.dir, options.rollback, options.profile, options.cause, options.manage, options.wait
 	rollbackErr := restoreUpdateFiles(progress, dir, rollback)
 	if p.Service {
 		rollbackErr = errors.Join(rollbackErr, runSelfUpdateAction(progress, "Restarting the previous service version", func() error {
