@@ -72,6 +72,9 @@ func Execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 }
 func ExecuteWithEnvironment(ctx context.Context, args []string, out, errOut io.Writer, settings config.Environment) int {
 	backend, err := platform.SelectBackend(os.Getenv("PEERIMETER_WG_BACKEND"), os.Getenv("TERMUX_APP__PACKAGE_NAME"))
+	if err == nil {
+		backend, err = platform.SelectEngine(os.Getenv("PEERIMETER_WG_ENGINE"), backend)
+	}
 	if err != nil {
 		format := settings.LogFormat
 		if requestedJSONOutput(args) {

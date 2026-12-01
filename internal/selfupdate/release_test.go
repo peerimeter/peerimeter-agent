@@ -77,7 +77,7 @@ func TestVerifySumAndWindowsArchiveMembers(t *testing.T) {
 
 	var zipped bytes.Buffer
 	w := zip.NewWriter(&zipped)
-	for name, body := range map[string]string{"peerimeter-agent.exe": "exe", "peerimeter-agent.NOTICES.txt": "notices", "wireguard.dll": "dll"} {
+	for name, body := range map[string]string{"peerimeter-agent.exe": "exe", "peerimeter-agent.NOTICES.txt": "notices", "wireguard.dll": "dll", "wintun.dll": "wintun"} {
 		f, err := w.Create(name)
 		if err != nil {
 			t.Fatal(err)
@@ -90,7 +90,7 @@ func TestVerifySumAndWindowsArchiveMembers(t *testing.T) {
 		t.Fatal(err)
 	}
 	files, err := unpack("windows", zipped.Bytes())
-	if err != nil || len(files) != 3 {
+	if err != nil || len(files) != 4 {
 		t.Fatalf("unpack: %v, files %v", err, files)
 	}
 	bad := new(bytes.Buffer)
@@ -111,6 +111,7 @@ func TestVerifySumAndWindowsArchiveMembers(t *testing.T) {
 		{"peerimeter-agent.exe", os.ModeSymlink | 0777, "target.exe"},
 		{"peerimeter-agent.NOTICES.txt", 0, "notices"},
 		{"wireguard.dll", 0, "dll"},
+		{"wintun.dll", 0, "wintun"},
 	} {
 		header := &zip.FileHeader{Name: item.name}
 		header.SetMode(item.mode)

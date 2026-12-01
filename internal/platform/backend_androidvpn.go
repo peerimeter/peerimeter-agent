@@ -1,8 +1,6 @@
 package platform
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -10,14 +8,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
+	"net/netip"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
+	"github.com/peerimeter/peerimeter-agent/internal/stunbind"
+	"golang.zx2c4.com/wireguard/device"
 )
 
 const (
@@ -46,8 +48,44 @@ func SelectBackend(backend, packageName string) (Backend, error) {
 	}
 }
 
-type androidVPNBackend struct{ socketName string }
+func SelectEngine(engine string, selected Backend) (Backend, error) {
+	switch engine {
+	case "", "auto":
+		if runtime.GOOS == "android" && !IsAndroidVPN(selected) {
+			return nil, errors.New("Android requires the android-vpn backend; set PEERIMETER_WG_BACKEND=android-vpn")
+		}
+		return selected, nil
+	case "userspace":
+		if runtime.GOOS == "android" && !IsAndroidVPN(selected) {
+			return nil, errors.New("Android userspace WireGuard requires the android-vpn backend; set PEERIMETER_WG_BACKEND=android-vpn")
+		}
+		if androidBackend, ok := selected.(androidVPNBackend); ok {
+			androidBackend.userspace = true
+			return androidBackend, nil
+		}
+		return Userspace(), nil
+	case "kernel":
+		if runtime.GOOS == "android" {
+			return nil, errors.New("kernel WireGuard is unavailable on Android; use PEERIMETER_WG_ENGINE=userspace with the android-vpn backend")
+		}
+		if IsAndroidVPN(selected) {
+			return nil, errors.New("kernel WireGuard is unavailable for the Android VPN backend")
+		}
+		if !KernelSupported() {
+			return nil, errors.New("kernel WireGuard is unavailable on this platform; use PEERIMETER_WG_ENGINE=userspace")
+		}
+		return Native(), nil
+	default:
+		return nil, fmt.Errorf("PEERIMETER_WG_ENGINE must be auto, kernel, or userspace; got %q", engine)
+	}
+}
+
+type androidVPNBackend struct {
+	socketName string
+	userspace  bool
+}
 type androidVPNSession struct {
+	mu               sync.Mutex
 	backend          androidVPNBackend
 	desired          Desired
 	generation       uint64
@@ -56,6 +94,9 @@ type androidVPNSession struct {
 	pendingStopID    string
 	running          bool
 	closed           bool
+	device           *device.Device
+	bind             *stunbind.Bind
+	deviceFailure    error
 }
 
 var androidVPNSessionState struct {
@@ -75,6 +116,7 @@ type androidVPNResponse struct {
 	} `json:"error"`
 	ServiceState string   `json:"service_state"`
 	Snapshot     Snapshot `json:"snapshot"`
+	receivedFD   int
 }
 
 type androidVPNServiceRejection struct{ message string }
@@ -106,7 +148,35 @@ func (backend androidVPNBackend) Start(ctx context.Context, desired Desired) (Se
 	if active.State == "connected" || active.State == "up" {
 		return nil, fmt.Errorf("Android VPN network %q is already active", active.NetworkID)
 	}
-	if err := backend.send(ctx, "START", desired, sessionID); err != nil {
+	var startedDevice *device.Device
+	response, err := backend.send(ctx, "START", desired, sessionID)
+	if err == nil && !backend.userspace {
+		androidVPNSessionState.generation++
+		androidVPNSessionState.active = androidVPNSessionState.generation
+		androidVPNSessionState.networkID = desired.Config.Network.ID
+		return &androidVPNSession{backend: backend, desired: desired, generation: androidVPNSessionState.active, sessionID: sessionID, running: true}, nil
+	}
+	if err == nil {
+		var startedBind *stunbind.Bind
+		startedDevice, startedBind, err = startAndroidUserspaceDevice(ctx, backend, desired, sessionID, &response)
+		if err != nil && response.receivedFD >= 0 {
+			closeAndroidVPNFD(response.receivedFD)
+			response.receivedFD = -1
+		}
+		if err == nil {
+			androidVPNSessionState.generation++
+			androidVPNSessionState.active = androidVPNSessionState.generation
+			androidVPNSessionState.networkID = desired.Config.Network.ID
+			return &androidVPNSession{backend: backend, desired: desired, generation: androidVPNSessionState.active, sessionID: sessionID, running: true, device: startedDevice, bind: startedBind}, nil
+		}
+	}
+	if err != nil {
+		if startedDevice != nil {
+			startedDevice.Close()
+		}
+		if response.receivedFD >= 0 {
+			closeAndroidVPNFD(response.receivedFD)
+		}
 		var requestError *androidVPNRequestError
 		if errors.As(err, &requestError) && !requestError.requestSent {
 			return nil, err
@@ -122,10 +192,7 @@ func (backend androidVPNBackend) Start(ctx context.Context, desired Desired) (Se
 		}
 		return nil, err
 	}
-	androidVPNSessionState.generation++
-	androidVPNSessionState.active = androidVPNSessionState.generation
-	androidVPNSessionState.networkID = desired.Config.Network.ID
-	return &androidVPNSession{backend: backend, desired: desired, generation: androidVPNSessionState.active, sessionID: sessionID, running: true}, nil
+	return nil, errors.New("Android userspace tunnel initialization completed without a device")
 }
 
 func newAndroidVPNSessionID() (string, error) {
@@ -134,6 +201,31 @@ func newAndroidVPNSessionID() (string, error) {
 		return "", fmt.Errorf("cannot create Android VPN session ID: %w", err)
 	}
 	return hex.EncodeToString(value), nil
+}
+
+func startAndroidUserspaceDevice(ctx context.Context, backend androidVPNBackend, desired Desired, sessionID string, response *androidVPNResponse) (*device.Device, *stunbind.Bind, error) {
+	if response.receivedFD < 0 {
+		return nil, nil, errors.New("Nix-on-Droid companion app must be updated to provide the userspace VPN TUN descriptor")
+	}
+	tunnel, err := createAndroidTunnel(response.receivedFD)
+	if err != nil {
+		return nil, nil, err
+	}
+	response.receivedFD = -1
+	serviceContext := context.WithoutCancel(ctx)
+	bind := stunbind.New(func(fd uintptr) error {
+		return backend.protectSocket(serviceContext, desired.Config.Network.ID, sessionID, int(fd))
+	})
+	wgDevice := device.NewDevice(tunnel, bind, device.NewLogger(device.LogLevelSilent, ""))
+	if err := wgDevice.IpcSet(userspaceIPC(Desired{}, desired)); err != nil {
+		wgDevice.Close()
+		return nil, nil, errors.New("configure Android userspace WireGuard device")
+	}
+	if err := wgDevice.Up(); err != nil {
+		wgDevice.Close()
+		return nil, nil, fmt.Errorf("start Android userspace WireGuard device: %w", err)
+	}
+	return wgDevice, bind, nil
 }
 
 func (backend androidVPNBackend) Inspect(ctx context.Context) (Snapshot, error) {
@@ -193,6 +285,8 @@ func (backend androidVPNBackend) stopSession(ctx context.Context, networkID, ses
 func (session *androidVPNSession) Reconcile(ctx context.Context, desired Desired) error {
 	androidVPNSessionState.Lock()
 	defer androidVPNSessionState.Unlock()
+	session.mu.Lock()
+	defer session.mu.Unlock()
 	if session.closed {
 		return errors.New("Android VPN session is closed")
 	}
@@ -205,11 +299,41 @@ func (session *androidVPNSession) Reconcile(ctx context.Context, desired Desired
 	if !session.running && (session.pendingSessionID != "" || session.pendingStopID != "") && androidVPNSessionState.active != 0 && androidVPNSessionState.active != session.generation {
 		return errors.New("Android VPN session no longer owns the active tunnel")
 	}
-	if session.running && desired.InterfaceName == session.desired.InterfaceName && desired.PrivateKey == session.desired.PrivateKey && reflect.DeepEqual(desired.Config, session.desired.Config) {
+	if session.running && session.deviceFailure == nil && desired.InterfaceName == session.desired.InterfaceName && desired.PrivateKey == session.desired.PrivateKey && reflect.DeepEqual(desired.Config, session.desired.Config) {
 		return nil
 	}
 	if err := validateAndroidVPNStatusSize(desired); err != nil {
 		return err
+	}
+	if session.device != nil {
+		if desired.InterfaceName != session.desired.InterfaceName || !reflect.DeepEqual(desired.Config.Interface.Address, session.desired.Config.Interface.Address) {
+			return errors.New("Android VPN interface address changes require restarting the VPN session")
+		}
+		if androidVPNAllowedIPsChanged(session.desired.Config, desired.Config) {
+			return errors.New("Android VPN AllowedIPs changes require restarting the VPN session")
+		}
+		if session.deviceFailure != nil {
+			if err := session.device.IpcSet(userspaceFullIPC(session.desired)); err != nil {
+				return errors.Join(errors.New("restore Android userspace WireGuard configuration"), err)
+			}
+			session.deviceFailure = nil
+		}
+		update := userspaceIPC(session.desired, desired)
+		if update != "" {
+			rollback, err := userspaceRollbackIPC(session.device, session.desired, desired)
+			if err != nil {
+				return err
+			}
+			if err := session.device.IpcSet(update); err != nil {
+				rollbackErr := session.device.IpcSet(rollback)
+				if rollbackErr != nil {
+					session.deviceFailure = errors.Join(err, rollbackErr)
+				}
+				return errors.Join(errors.New("update Android userspace WireGuard configuration"), rollbackErr)
+			}
+		}
+		session.desired = cloneDesired(desired)
+		return nil
 	}
 	if session.pendingSessionID != "" {
 		if err := session.backend.stopSession(ctx, session.desired.Config.Network.ID, session.pendingSessionID); err != nil {
@@ -250,7 +374,11 @@ func (session *androidVPNSession) Reconcile(ctx context.Context, desired Desired
 	if err != nil {
 		return err
 	}
-	if err := session.backend.send(ctx, "START", desired, sessionID); err != nil {
+	response, err := session.backend.send(ctx, "START", desired, sessionID)
+	if err != nil {
+		if response.receivedFD >= 0 {
+			closeAndroidVPNFD(response.receivedFD)
+		}
 		var requestError *androidVPNRequestError
 		var rejected *androidVPNServiceRejection
 		if errors.As(err, &rejected) || errors.As(err, &requestError) && !requestError.requestSent {
@@ -264,23 +392,88 @@ func (session *androidVPNSession) Reconcile(ctx context.Context, desired Desired
 		}
 		return fmt.Errorf("restart Android VPN with refreshed configuration: %w", err)
 	}
+	var startedDevice *device.Device
+	var startedBind *stunbind.Bind
+	if session.backend.userspace {
+		startedDevice, startedBind, err = startAndroidUserspaceDevice(ctx, session.backend, desired, sessionID, &response)
+	}
+	if err != nil {
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if rollbackErr := session.backend.stop(rollbackCtx, desired.Config.Network.ID, sessionID); rollbackErr != nil {
+			session.pendingSessionID = sessionID
+			return errors.Join(fmt.Errorf("initialize restarted Android userspace tunnel: %w", err), fmt.Errorf("rollback Android VPN restart: %w", rollbackErr))
+		}
+		return fmt.Errorf("initialize restarted Android userspace tunnel: %w", err)
+	}
 	androidVPNSessionState.generation++
 	session.generation = androidVPNSessionState.generation
 	session.sessionID = sessionID
 	session.desired = desired
 	session.running = true
+	session.device = startedDevice
+	session.bind = startedBind
+	session.deviceFailure = nil
 	androidVPNSessionState.active = session.generation
 	androidVPNSessionState.networkID = desired.Config.Network.ID
 	return nil
 }
 
+func androidVPNAllowedIPsChanged(previous, next config.Config) bool {
+	previousPeers := make(map[string][]string, len(previous.Peers))
+	for _, peer := range previous.Peers {
+		previousPeers[peer.PublicKey] = peer.AllowedIPs
+	}
+	if len(previousPeers) != len(next.Peers) {
+		return true
+	}
+	for _, peer := range next.Peers {
+		previousIPs, exists := previousPeers[peer.PublicKey]
+		if !exists || !reflect.DeepEqual(previousIPs, peer.AllowedIPs) {
+			return true
+		}
+	}
+	return false
+}
+
 func (session *androidVPNSession) Snapshot(ctx context.Context) (Snapshot, error) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.device != nil {
+		raw, err := session.device.IpcGet()
+		if err != nil {
+			return Snapshot{}, errors.New("read Android userspace WireGuard state")
+		}
+		peers, err := userspacePublicState(raw)
+		if err != nil {
+			return Snapshot{}, err
+		}
+		publicKey, listenPort, err := userspacePublicInterface(raw)
+		if err != nil {
+			return Snapshot{}, err
+		}
+		return Snapshot{NetworkID: session.desired.Config.Network.ID, NetworkName: session.desired.Config.Network.Name, InterfaceName: session.desired.InterfaceName, PublicKey: publicKey, ListenPort: listenPort, State: "connected", Peers: peers}, nil
+	}
 	return session.backend.Inspect(ctx)
+}
+
+func (session *androidVPNSession) ProbeMappedAddress(ctx context.Context, server string) (netip.AddrPort, error) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.closed {
+		return netip.AddrPort{}, errors.New("Android userspace tunnel session is closed")
+	}
+	if session.bind == nil {
+		return netip.AddrPort{}, ErrMappedEndpointProbeUnavailable
+	}
+	return session.bind.ProbeMappedAddress(ctx, server)
 }
 
 func (session *androidVPNSession) Close(ctx context.Context) error {
 	androidVPNSessionState.Lock()
 	defer androidVPNSessionState.Unlock()
+	session.mu.Lock()
+	defer session.mu.Unlock()
 	if session.closed {
 		return nil
 	}
@@ -309,6 +502,11 @@ func (session *androidVPNSession) Close(ctx context.Context) error {
 		}
 		session.closed = true
 		return nil
+	}
+	if session.device != nil {
+		session.device.Close()
+		session.device = nil
+		session.bind = nil
 	}
 	if androidVPNSessionState.active != session.generation {
 		session.closed = true
@@ -358,7 +556,7 @@ func validateAndroidVPNStatusSize(desired Desired) error {
 	return nil
 }
 
-func (backend androidVPNBackend) send(ctx context.Context, operation string, desired Desired, sessionID string) error {
+func (backend androidVPNBackend) send(ctx context.Context, operation string, desired Desired, sessionID string) (androidVPNResponse, error) {
 	key := base64.StdEncoding.EncodeToString(desired.PrivateKey[:])
 	var config strings.Builder
 	config.WriteString("[Interface]\nPrivateKey = ")
@@ -377,18 +575,36 @@ func (backend androidVPNBackend) send(ctx context.Context, operation string, des
 			fmt.Fprintf(&config, "PersistentKeepalive = %d\n", peer.PersistentKeepaliveSeconds)
 		}
 	}
-	_, err := backend.request(ctx, operation, map[string]any{
+	payload := map[string]any{
 		"network_id":       desired.Config.Network.ID,
 		"session_id":       sessionID,
 		"network_name":     desired.Config.Network.Name,
 		"interface_name":   desired.InterfaceName,
 		"wireguard_config": config.String(),
-	})
-	return err
+	}
+	if backend.userspace {
+		payload["engine"] = "userspace"
+	}
+	return backend.requestWithFD(ctx, operation, payload, nil)
 }
 
 func (backend androidVPNBackend) request(ctx context.Context, operation string, payload map[string]any) (androidVPNResponse, error) {
-	var response androidVPNResponse
+	response, err := backend.requestWithFD(ctx, operation, payload, nil)
+	if response.receivedFD >= 0 {
+		closeAndroidVPNFD(response.receivedFD)
+		response.receivedFD = -1
+	}
+	return response, err
+}
+
+func (backend androidVPNBackend) requestWithFD(ctx context.Context, operation string, payload map[string]any, sendFD *int) (response androidVPNResponse, requestErr error) {
+	response = androidVPNResponse{receivedFD: -1}
+	defer func() {
+		if requestErr != nil && response.receivedFD >= 0 {
+			closeAndroidVPNFD(response.receivedFD)
+			response.receivedFD = -1
+		}
+	}()
 	requestIDBytes := make([]byte, 16)
 	if _, err := rand.Read(requestIDBytes); err != nil {
 		return response, androidVPNRequestFailure(errors.New("cannot create Android VPN request ID"), operation, false)
@@ -429,19 +645,29 @@ func (backend androidVPNBackend) request(ctx context.Context, operation string, 
 	}
 	_ = conn.SetDeadline(deadline)
 	requestLine := append(data, '\n')
-	written, err := io.Copy(conn, bytes.NewReader(requestLine))
-	if err != nil {
-		if ctx.Err() != nil {
-			err = ctx.Err()
-		}
-		return response, androidVPNRequestFailure(fmt.Errorf("failed to send request to Nix-on-Droid VPN service: %w", err), operation, written == int64(len(requestLine)))
+	unixConn, ok := conn.(*net.UnixConn)
+	if !ok {
+		return response, androidVPNRequestFailure(errors.New("Android VPN connection is not a Unix socket"), operation, false)
 	}
-	line, err := bufio.NewReader(io.LimitReader(conn, androidVPNMessageLimit+1)).ReadBytes('\n')
+	written, err := writeAndroidVPNRequest(unixConn, requestLine, sendFD)
 	if err != nil {
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}
-		return response, androidVPNRequestFailure(fmt.Errorf("Nix-on-Droid VPN service returned an incomplete response: %w", err), operation, true)
+		return response, androidVPNRequestFailure(fmt.Errorf("failed to send request to Nix-on-Droid VPN service: %w", err), operation, written == len(requestLine))
+	}
+	line, descriptors, readErr := readAndroidVPNResponse(unixConn)
+	if readErr != nil {
+		if ctx.Err() != nil {
+			readErr = ctx.Err()
+		}
+		return response, androidVPNRequestFailure(fmt.Errorf("Nix-on-Droid VPN service returned an incomplete response: %w", readErr), operation, true)
+	}
+	if len(descriptors) > 0 {
+		response.receivedFD = descriptors[0]
+		for _, fd := range descriptors[1:] {
+			closeAndroidVPNFD(fd)
+		}
 	}
 	if len(line) > androidVPNMessageLimit {
 		return response, androidVPNResourceError(errors.New("Nix-on-Droid VPN service response exceeds 64 KiB"), operation)
@@ -461,7 +687,16 @@ func (backend androidVPNBackend) request(ctx context.Context, operation string, 
 		}
 		return response, androidVPNResourceError(&androidVPNServiceRejection{message: "Nix-on-Droid VPN service rejected the request"}, operation)
 	}
+	if operation != "START" && response.receivedFD >= 0 {
+		closeAndroidVPNFD(response.receivedFD)
+		response.receivedFD = -1
+	}
 	return response, nil
+}
+
+func (backend androidVPNBackend) protectSocket(ctx context.Context, networkID, sessionID string, fd int) error {
+	_, err := backend.requestWithFD(ctx, "PROTECT_SOCKET", map[string]any{"network_id": networkID, "session_id": sessionID}, &fd)
+	return err
 }
 
 func androidVPNResourceError(err error, operation string) error {

@@ -109,7 +109,7 @@ func ProgramNames() []string {
 	if runtime.GOOS == "windows" {
 		names[0] += ".exe"
 		names[1] += ".cmd"
-		names = append(names, "wireguard.dll")
+		names = append(names, "wireguard.dll", "wintun.dll")
 	}
 	return names
 }
@@ -528,11 +528,15 @@ func validateInventoryPrograms(inv Inventory) error {
 	programs := ProgramNames()
 	requiredPresent := true
 	for _, name := range programs {
-		if !seen[name] {
+		if !seen[name] && !(runtime.GOOS == "windows" && name == "wintun.dll") {
 			requiredPresent = false
 		}
 	}
-	if !requiredPresent || len(seen) != len(programs) {
+	expectedFiles := len(programs)
+	if runtime.GOOS == "windows" && !seen["wintun.dll"] {
+		expectedFiles--
+	}
+	if !requiredPresent || len(seen) != expectedFiles {
 		return errors.New("installation inventory is missing a program resource")
 	}
 	return nil

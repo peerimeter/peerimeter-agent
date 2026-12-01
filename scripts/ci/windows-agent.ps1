@@ -415,6 +415,7 @@ try {
     New-Item -ItemType Directory -Path $stage | Out-Null
     Copy-Item -LiteralPath $Agent -Destination (Join-Path $stage 'peerimeter-agent.exe')
     Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $Agent) 'wireguard.dll') -Destination (Join-Path $stage 'wireguard.dll')
+    Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $Agent) 'wintun.dll') -Destination (Join-Path $stage 'wintun.dll')
     [IO.File]::WriteAllText((Join-Path $stage 'peerimeter-agent.NOTICES.txt'),'Native integration archive fixture; release packages carry full dependency notices.')
     $archive = Join-Path $dir 'native package.zip'
     Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $archive

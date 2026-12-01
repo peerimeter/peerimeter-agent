@@ -425,10 +425,10 @@ func prepareReleaseFiles(inv installstate.Inventory, files map[string][]byte, go
 		delete(files, aliasName)
 	}
 	if goos == "windows" {
-		// WireGuardNT is an independently pinned, Authenticode-verified runtime
-		// dependency. Do not change it as part of an agent-only update.
+		// WireGuardNT and Wintun are independently pinned, Authenticode-verified
+		// runtime dependencies. Do not change them as part of an agent-only update.
 		for _, owned := range inv.Files {
-			if owned.Name != "wireguard.dll" {
+			if owned.Name != "wireguard.dll" && owned.Name != "wintun.dll" {
 				continue
 			}
 			old, err := os.ReadFile(installstate.ResourcePath(inv, owned))
@@ -436,7 +436,7 @@ func prepareReleaseFiles(inv installstate.Inventory, files map[string][]byte, go
 				return err
 			}
 			if !bytes.Equal(old, files[owned.Name]) {
-				return errors.New("release contains a different WireGuardNT DLL; install it through the verified installer")
+				return fmt.Errorf("release contains a different %s; install it through the verified installer", owned.Name)
 			}
 		}
 	}

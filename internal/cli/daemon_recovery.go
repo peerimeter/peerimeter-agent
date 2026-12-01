@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"math/rand/v2"
 	"net/netip"
@@ -367,11 +368,51 @@ func (loop *daemonRecovery) refreshCandidate(ctx context.Context, snapshot platf
 	correlation := serviceapi.NewEventID()
 	refresh, cancel := context.WithTimeout(serviceapi.WithSyncID(ctx, correlation), 14*time.Second)
 	defer cancel()
-	mapped, err := stunprobe.ProbeContext(refresh, 0, "")
+	var mapped string
+	var probeErr error
+	activeSocket := false
+	for _, server := range stunprobe.DefaultServers {
+		address, currentErr := loop.runner.ProbeMappedAddress(refresh, server)
+		if currentErr == nil {
+			mapped = address.String()
+			activeSocket = true
+			probeErr = nil
+			break
+		}
+		if errors.Is(currentErr, platform.ErrMappedEndpointProbeUnavailable) {
+			probeErr = currentErr
+			break
+		}
+		if refresh.Err() != nil {
+			probeErr = refresh.Err()
+			break
+		}
+		probeErr = currentErr
+	}
+	if mapped == "" {
+		// Kernel backends cannot share their WireGuard socket with the agent.
+		// Preserve the existing standalone probe until a backend-specific
+		// same-port recovery path is available.
+		standalone, standaloneErr := stunprobe.ProbeContext(refresh, 0, "")
+		if standaloneErr != nil {
+			probeErr = standaloneErr
+		} else {
+			mapped = standalone.MappedAddress
+			probeErr = nil
+		}
+	}
 	result := "stun_failed"
-	if err == nil {
+	err = probeErr
+	if err == nil && mapped != "" {
 		result = "registration_failed"
-		candidate := &serviceapi.EndpointCandidate{Endpoint: mapped.MappedAddress, Source: "standalone_stun", ObservedAt: time.Now().UTC()}
+		source := "standalone_stun"
+		if activeSocket {
+			source = "wireguard_socket_stun"
+		}
+		candidate := &serviceapi.EndpointCandidate{Endpoint: mapped, Source: source, ObservedAt: time.Now().UTC()}
+		if activeSocket {
+			candidate.WireGuardEndpoint = mapped
+		}
 		err = registerManagedEndpoint(managedRegistrationOptions{ctx: refresh, client: loop.client, networkID: loop.networkID, nodeID: loop.nodeID, publicKey: snapshot.PublicKey, underlay: underlay, desired: loop.runner.Config(), candidate: candidate})
 		if err == nil {
 			result = "candidate_registered"

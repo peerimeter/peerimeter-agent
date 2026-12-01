@@ -90,6 +90,7 @@ func newSelfUpdateFixture(t *testing.T, serviceProfile bool) selfUpdateFixture {
 	// The Windows runtime dependency is intentionally unchanged by agent updates.
 	if runtime.GOOS == "windows" {
 		f.files["wireguard.dll"] = append([]byte(nil), f.old["wireguard.dll"]...)
+		f.files["wintun.dll"] = append([]byte(nil), f.old["wintun.dll"]...)
 	}
 	if err := installstate.RegisterWithDirectories(f.install, f.doc, f.data, f.lock, false); err != nil {
 		t.Fatal(err)

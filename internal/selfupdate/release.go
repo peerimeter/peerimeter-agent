@@ -239,7 +239,7 @@ func unpack(goos string, archive []byte) (map[string][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open Windows release package: %w", err)
 	}
-	wanted := map[string]bool{"peerimeter-agent.exe": true, "peerimeter-agent.NOTICES.txt": true, "wireguard.dll": true}
+	wanted := map[string]bool{"peerimeter-agent.exe": true, "peerimeter-agent.NOTICES.txt": true, "wireguard.dll": true, "wintun.dll": true}
 	files := make(map[string][]byte, len(wanted))
 	for _, member := range r.File {
 		if !wanted[member.Name] || !member.Mode().IsRegular() {

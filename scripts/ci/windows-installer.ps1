@@ -68,7 +68,7 @@ function Track-ResourceRoot([string]$Directory) {
 }
 function Assert-Package([string]$Directory) {
     $resourceRoot = Get-ResourceRoot $Directory
-    foreach ($item in @(@{Name='peerimeter-agent.exe';Dir=$Directory},@{Name='pma.cmd';Dir=$Directory},@{Name='wireguard.dll';Dir=$Directory},@{Name='peerimeter-agent.NOTICES.txt';Dir=(Join-Path $resourceRoot 'Documentation')})) {
+    foreach ($item in @(@{Name='peerimeter-agent.exe';Dir=$Directory},@{Name='pma.cmd';Dir=$Directory},@{Name='wireguard.dll';Dir=$Directory},@{Name='wintun.dll';Dir=$Directory},@{Name='peerimeter-agent.NOTICES.txt';Dir=(Join-Path $resourceRoot 'Documentation')})) {
         $name = $item.Name
         $path = Join-Path $item.Dir $name
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Installed package member missing: $name" }
@@ -134,7 +134,7 @@ function Remove-InstalledPackage([string]$Directory,[string]$ExternalCLI) {
         if (-not $done) { Show-RemovalDiagnostics $result.result_file; throw 'Windows package removal did not complete within 60 seconds' }
         Remove-Item -LiteralPath $result.result_file -Force
     } elseif ($result.state -ne 'removed') { throw 'Unrecognized package uninstall result' }
-    foreach ($path in @((Join-Path $Directory 'peerimeter-agent.exe'),(Join-Path $Directory 'pma.cmd'),(Join-Path $Directory 'pma.exe'),(Join-Path $Directory 'wireguard.dll'),(Join-Path $Directory '.install.ref'),(Join-Path (Join-Path $resourceRoot 'Documentation') 'peerimeter-agent.NOTICES.txt'),(Join-Path (Join-Path $resourceRoot 'State') '.install.yaml'),(Join-Path (Join-Path $resourceRoot 'Locks') '.install.lock'))) {
+    foreach ($path in @((Join-Path $Directory 'peerimeter-agent.exe'),(Join-Path $Directory 'pma.cmd'),(Join-Path $Directory 'pma.exe'),(Join-Path $Directory 'wireguard.dll'),(Join-Path $Directory 'wintun.dll'),(Join-Path $Directory '.install.ref'),(Join-Path (Join-Path $resourceRoot 'Documentation') 'peerimeter-agent.NOTICES.txt'),(Join-Path (Join-Path $resourceRoot 'State') '.install.yaml'),(Join-Path (Join-Path $resourceRoot 'Locks') '.install.lock'))) {
         if (Test-Path -LiteralPath $path) { throw "Installed program member survived uninstall: $path" }
     }
     if ([IO.File]::ReadAllText($sentinel) -ne 'operator data stays') { throw 'Full uninstall removed unrelated installation-parent data' }
@@ -232,7 +232,7 @@ try {
     Write-Output 'PASS default latest and pinned version resolve exact release assets and checksums using local fixtures'
 
     $before = @{}
-    foreach ($item in @(@{Name='peerimeter-agent.exe';Dir=$offline},@{Name='wireguard.dll';Dir=$offline},@{Name='peerimeter-agent.NOTICES.txt';Dir=(Join-Path ((Get-ResourceRoot $offline)) 'Documentation')})) { $before[$item.Name] = (Get-FileHash -LiteralPath (Join-Path $item.Dir $item.Name)).Hash }
+    foreach ($item in @(@{Name='peerimeter-agent.exe';Dir=$offline},@{Name='wireguard.dll';Dir=$offline},@{Name='wintun.dll';Dir=$offline},@{Name='peerimeter-agent.NOTICES.txt';Dir=(Join-Path ((Get-ResourceRoot $offline)) 'Documentation')})) { $before[$item.Name] = (Get-FileHash -LiteralPath (Join-Path $item.Dir $item.Name)).Hash }
     function global:Move-Item {
         param([string]$LiteralPath,[string]$Destination)
         if ($LiteralPath -match '\.new-' -and [IO.Path]::GetFileName($Destination) -eq 'wireguard.dll') { throw 'Injected second-member replacement failure' }
@@ -241,7 +241,7 @@ try {
     Expect-Failure { & $Installer -Archive $Archive -SHA256 $checksum -InstallDir $offline }
     Remove-Item Function:\global:Move-Item
     Assert-Package $offline
-    foreach ($item in @(@{Name='peerimeter-agent.exe';Dir=$offline},@{Name='wireguard.dll';Dir=$offline},@{Name='peerimeter-agent.NOTICES.txt';Dir=(Join-Path ((Get-ResourceRoot $offline)) 'Documentation')})) { if ((Get-FileHash -LiteralPath (Join-Path $item.Dir $item.Name)).Hash -ne $before[$item.Name]) { throw 'Failed replacement did not restore the old package' } }
+    foreach ($item in @(@{Name='peerimeter-agent.exe';Dir=$offline},@{Name='wireguard.dll';Dir=$offline},@{Name='wintun.dll';Dir=$offline},@{Name='peerimeter-agent.NOTICES.txt';Dir=(Join-Path ((Get-ResourceRoot $offline)) 'Documentation')})) { if ((Get-FileHash -LiteralPath (Join-Path $item.Dir $item.Name)).Hash -ne $before[$item.Name]) { throw 'Failed replacement did not restore the old package' } }
     Write-Output 'PASS injected replacement failure rolls back all files and removes every staged file'
 
     $externalCLI = Join-Path $base 'uninstall verifier.exe'

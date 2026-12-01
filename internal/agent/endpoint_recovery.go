@@ -21,8 +21,19 @@ var errRecoveryInProgress = errors.New("endpoint recovery is in progress")
 type RecoveryRuntime interface {
 	SetHealthGrace(time.Duration)
 	Snapshot(context.Context) (platform.Snapshot, error)
+	ProbeMappedAddress(context.Context, string) (netip.AddrPort, error)
 	Config() config.Config
 	Recover(context.Context, []RecoveryPeer) (map[string]platform.PeerRecovery, error)
+}
+
+func (runner *managedRunner) ProbeMappedAddress(ctx context.Context, server string) (netip.AddrPort, error) {
+	runner.mu.Lock()
+	defer runner.mu.Unlock()
+	prober, ok := runner.session.(platform.MappedEndpointProber)
+	if !ok {
+		return netip.AddrPort{}, errors.New("active WireGuard backend cannot probe through its listening socket")
+	}
+	return prober.ProbeMappedAddress(ctx, server)
 }
 
 func (runner *managedRunner) SetHealthGrace(grace time.Duration) {

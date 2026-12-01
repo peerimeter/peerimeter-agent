@@ -10,19 +10,25 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"reflect"
 	"sort"
 	"sync"
 	"time"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
+	"github.com/peerimeter/peerimeter-agent/internal/stunbind"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
+	"golang.zx2c4.com/wireguard/device"
+	"golang.zx2c4.com/wireguard/tun"
 	"golang.zx2c4.com/wireguard/wgctrl"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 type nativeBackend struct{}
+
+type linuxUserspaceBackend struct{}
 
 type linuxLinks interface {
 	LinkByName(string) (netlink.Link, error)
@@ -64,9 +70,111 @@ type linuxSession struct {
 	mu      sync.Mutex
 	links   linuxLinks
 	wg      linuxWG
+	device  *device.Device
+	bind    *stunbind.Bind
 	link    netlink.Link
 	desired Desired
 	closed  bool
+}
+
+func Userspace() Backend    { return linuxUserspaceBackend{} }
+func KernelSupported() bool { return true }
+
+func (linuxUserspaceBackend) Inspect(ctx context.Context) (Snapshot, error) {
+	return (nativeBackend{}).Inspect(ctx)
+}
+
+func (linuxUserspaceBackend) Start(ctx context.Context, desired Desired) (Session, error) {
+	if err := validateLinuxDesired(desired); err != nil {
+		return nil, err
+	}
+	links, err := netlink.NewHandle(unix.NETLINK_ROUTE)
+	if err != nil {
+		return nil, fmt.Errorf("open Linux networking control: %w", err)
+	}
+	if err := links.SetSocketTimeout(3 * time.Second); err != nil {
+		links.Close()
+		return nil, err
+	}
+	if _, err := links.LinkByName(desired.InterfaceName); err == nil {
+		links.Close()
+		return nil, errors.New("Linux tunnel interface already exists; refusing to attach to an existing interface")
+	} else {
+		var notFound netlink.LinkNotFoundError
+		if !errors.As(err, &notFound) {
+			links.Close()
+			return nil, fmt.Errorf("check Linux interface availability: %w", err)
+		}
+	}
+	if _, _, err := planLinuxNetwork(links, nil, desired); err != nil {
+		links.Close()
+		return nil, err
+	}
+	tunnel, err := createExclusiveLinuxTUN(desired.InterfaceName, defaultTunnelMTU)
+	if err != nil {
+		links.Close()
+		return nil, fmt.Errorf("create Linux userspace TUN interface: %w", err)
+	}
+	name, err := tunnel.Name()
+	if err != nil {
+		_ = tunnel.Close()
+		links.Close()
+		return nil, errors.New("cannot identify Linux userspace TUN interface")
+	}
+	if name != desired.InterfaceName {
+		_ = tunnel.Close()
+		links.Close()
+		return nil, fmt.Errorf("Linux TUN interface name is %q, want %q", name, desired.InterfaceName)
+	}
+	link, err := links.LinkByName(name)
+	if err != nil {
+		_ = tunnel.Close()
+		links.Close()
+		return nil, fmt.Errorf("inspect Linux userspace TUN interface: %w", err)
+	}
+	if link.Type() != "tuntap" {
+		_ = tunnel.Close()
+		links.Close()
+		return nil, errors.New("Linux userspace interface is not a TUN device")
+	}
+	ownerToken := desired.OwnershipToken
+	if ownerToken == "" {
+		var token [32]byte
+		if _, err := rand.Read(token[:]); err != nil {
+			_ = tunnel.Close()
+			links.Close()
+			return nil, errors.New("generate Linux interface ownership token")
+		}
+		ownerToken = hex.EncodeToString(token[:])
+	}
+	desired.OwnershipToken = ownerToken
+	if err := links.LinkSetAlias(link, "peerimeter:"+ownerToken); err != nil {
+		_ = tunnel.Close()
+		links.Close()
+		return nil, fmt.Errorf("label Linux userspace TUN interface: %w", err)
+	}
+	actual, err := links.LinkByName(name)
+	if err != nil || actual.Type() != "tuntap" || actual.Attrs().Alias != "peerimeter:"+ownerToken {
+		_ = tunnel.Close()
+		links.Close()
+		return nil, errors.New("Linux userspace TUN interface ownership could not be confirmed")
+	}
+	bind := stunbind.New(nil)
+	dev := device.NewDevice(tunnel, bind, device.NewLogger(device.LogLevelSilent, ""))
+	session := &linuxSession{links: links, link: actual, device: dev, bind: bind, desired: Desired{InterfaceName: name}}
+	cleanup := func(cause error) (Session, error) {
+		return nil, errors.Join(cause, session.closeLocked())
+	}
+	if err := links.LinkSetUp(actual); err != nil {
+		return cleanup(fmt.Errorf("bring Linux userspace TUN interface up: %w", err))
+	}
+	if err := session.reconcileLocked(ctx, desired); err != nil {
+		return cleanup(err)
+	}
+	if err := dev.Up(); err != nil {
+		return cleanup(fmt.Errorf("activate Linux userspace WireGuard device: %w", err))
+	}
+	return session, nil
 }
 
 func (nativeBackend) Inspect(context.Context) (Snapshot, error) {
@@ -207,7 +315,11 @@ func (s *linuxSession) ownedLink() (netlink.Link, error) {
 	if err != nil {
 		return nil, fmt.Errorf("owned Linux interface is unavailable: %w", err)
 	}
-	if link.Type() != "wireguard" || link.Attrs().Index != s.link.Attrs().Index || link.Attrs().Alias != s.link.Attrs().Alias {
+	wantType := "wireguard"
+	if s.device != nil {
+		wantType = "tuntap"
+	}
+	if link.Type() != wantType || link.Attrs().Index != s.link.Attrs().Index || link.Attrs().Alias != s.link.Attrs().Alias {
 		return nil, errors.New("Linux interface ownership changed; refusing to modify or remove it")
 	}
 	return link, nil
@@ -248,11 +360,15 @@ func (s *linuxSession) reconcileLocked(ctx context.Context, d Desired) error {
 	if err != nil {
 		return err
 	}
-	before, err := s.wg.Device(d.InterfaceName)
-	if err != nil {
-		return fmt.Errorf("read Linux WireGuard state before reconciliation: %w", err)
+	var before *wgtypes.Device
+	var change wgtypes.Config
+	if s.device == nil {
+		before, err = s.wg.Device(d.InterfaceName)
+		if err != nil {
+			return fmt.Errorf("read Linux WireGuard state before reconciliation: %w", err)
+		}
+		change = linuxWGDiff(s.desired, d, before)
 	}
-	change := linuxWGDiff(s.desired, d, before)
 	var undo undoStack
 	currentAddrs, err := s.links.AddrList(s.link, netlink.FAMILY_ALL)
 	if err != nil {
@@ -270,7 +386,26 @@ func (s *linuxSession) reconcileLocked(ctx context.Context, d Desired) error {
 	if err := s.addMissingLinuxRoutes(ctx, routes, wantedRoutes, &undo); err != nil {
 		return undo.rollback(err)
 	}
-	if linuxHasWGChange(change) {
+	if s.device != nil {
+		update := userspaceIPC(s.desired, d)
+		if update != "" {
+			if s.desired.Config.Network.ID != "" {
+				previous, rollbackErr := userspaceRollbackIPC(s.device, s.desired, d)
+				if rollbackErr != nil {
+					return undo.rollback(rollbackErr)
+				}
+				undo.push(func() error {
+					if err := s.device.IpcSet(previous); err != nil {
+						return errors.New("cannot restore previous userspace WireGuard configuration")
+					}
+					return nil
+				})
+			}
+			if err := s.device.IpcSet(update); err != nil {
+				return undo.rollback(fmt.Errorf("apply Linux userspace WireGuard changes: %w", err))
+			}
+		}
+	} else if linuxHasWGChange(change) {
 		reverse := linuxWGUndo(before, change)
 		// Register first: ConfigureDevice can fail after applying part of a message.
 		undo.push(func() error { return s.wg.ConfigureDevice(d.InterfaceName, reverse) })
@@ -581,6 +716,47 @@ func (s *linuxSession) PeerSnapshot(ctx context.Context) (Snapshot, error) {
 	return s.readPeerSnapshot()
 }
 
+func (s *linuxSession) ProbeMappedAddress(ctx context.Context, server string) (netip.AddrPort, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return netip.AddrPort{}, errors.New("Linux tunnel session is closed")
+	}
+	if s.bind == nil {
+		return netip.AddrPort{}, ErrMappedEndpointProbeUnavailable
+	}
+	return s.bind.ProbeMappedAddress(ctx, server)
+}
+
+func createExclusiveLinuxTUN(name string, mtu int) (tun.Device, error) {
+	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open Linux TUN device: %w", err)
+	}
+	closeFD := func() { _ = unix.Close(fd) }
+	request, err := unix.NewIfreq(name)
+	if err != nil {
+		closeFD()
+		return nil, err
+	}
+	request.SetUint16(unix.IFF_TUN | unix.IFF_NO_PI | unix.IFF_VNET_HDR | unix.IFF_TUN_EXCL)
+	if err := unix.IoctlIfreq(fd, unix.TUNSETIFF, request); err != nil {
+		closeFD()
+		return nil, fmt.Errorf("create exclusive Linux TUN interface %q: %w", name, err)
+	}
+	if err := unix.SetNonblock(fd, true); err != nil {
+		closeFD()
+		return nil, err
+	}
+	file := os.NewFile(uintptr(fd), "/dev/net/tun")
+	tunnel, err := tun.CreateTUNFromFile(file, mtu)
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return tunnel, nil
+}
+
 func (s *linuxSession) checkRunning(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -599,6 +775,22 @@ func (s *linuxSession) checkRunning(ctx context.Context) error {
 }
 
 func (s *linuxSession) readPeerSnapshot() (Snapshot, error) {
+	if s.device != nil {
+		raw, err := s.device.IpcGet()
+		if err != nil {
+			return Snapshot{}, errors.New("read Linux userspace WireGuard state")
+		}
+		peers, err := userspacePublicState(raw)
+		if err != nil {
+			return Snapshot{}, err
+		}
+		publicKey, listenPort, err := userspacePublicInterface(raw)
+		if err != nil {
+			return Snapshot{}, err
+		}
+		return Snapshot{NetworkName: s.desired.Config.Network.Name, PublicKey: publicKey, ListenPort: listenPort,
+			NetworkID: s.desired.Config.Network.ID, InterfaceName: s.link.Attrs().Name, State: "running", Peers: peers}, nil
+	}
 	device, err := s.wg.Device(s.link.Attrs().Name)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("read native Linux WireGuard peer state: %w", err)
@@ -634,9 +826,27 @@ func (s *linuxSession) closeLocked() error {
 	}
 	var result error
 	link, err := s.ownedLink()
+	userspace := s.device != nil
+	if s.device != nil {
+		s.device.Close()
+		s.device = nil
+	}
 	var notFound netlink.LinkNotFoundError
 	if err == nil {
-		result = s.links.LinkDel(link)
+		current, currentErr := s.links.LinkByName(link.Attrs().Name)
+		if currentErr == nil {
+			wantType := "wireguard"
+			if userspace {
+				wantType = "tuntap"
+			}
+			if current.Type() != wantType || current.Attrs().Index != link.Attrs().Index || current.Attrs().Alias != link.Attrs().Alias {
+				result = errors.New("Linux interface ownership changed; refusing to remove it")
+			} else {
+				result = s.links.LinkDel(current)
+			}
+		} else if !errors.As(currentErr, &notFound) {
+			result = currentErr
+		}
 	} else if !errors.As(err, &notFound) {
 		result = err
 	}

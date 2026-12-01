@@ -14,6 +14,8 @@ import zipfile
 
 NT_URL = 'https://download.wireguard.com/wireguard-nt/wireguard-nt-1.1.zip'
 NT_SHA = 'dceb30a9bc4be48cce0f74160fc88a585a2c2627366e8f846fc6658f9038dace'
+WINTUN_URL = 'https://www.wintun.net/builds/wintun-0.14.1.zip'
+WINTUN_SHA = '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51'
 parser = argparse.ArgumentParser()
 parser.add_argument('--version', required=True)
 parser.add_argument('--os', choices=['linux', 'darwin', 'windows'])
@@ -21,7 +23,7 @@ parser.add_argument('--arch', choices=['amd64', 'arm64'])
 parser.add_argument('--target', help='GoReleaser target in GOOS_GOARCH[_variant] form')
 parser.add_argument('--output', default='dist')
 parser.add_argument('--binary', help='existing binary built for the selected target')
-parser.add_argument('--resources-only', action='store_true', help='prepare notices and the Windows driver for GoReleaser')
+parser.add_argument('--resources-only', action='store_true', help='prepare notices and pinned Windows runtimes for GoReleaser')
 args = parser.parse_args()
 if args.target:
     target = re.fullmatch(r'(linux|darwin|windows)_(amd64|arm64)(?:_v[0-9]+(?:\.[0-9]+)?)?', args.target)
@@ -100,6 +102,15 @@ with tempfile.TemporaryDirectory(prefix='peerimeter-package-') as tmp:
             notices.append('\n=== Official WireGuardNT 1.1 ===\n')
             for name in licenses:
                 notices.append(archive.read(name).decode(errors='replace') + '\n')
+        with urllib.request.urlopen(WINTUN_URL, timeout=60) as response:
+            archive_data = response.read(16 << 20)
+        if hashlib.sha256(archive_data).hexdigest() != WINTUN_SHA:
+            raise SystemExit('Official Wintun 0.14.1 archive hash mismatch')
+        with zipfile.ZipFile(io.BytesIO(archive_data)) as archive:
+            dll_path = f'wintun/bin/{args.arch}/wintun.dll'
+            (root / 'wintun.dll').write_bytes(archive.read(dll_path))
+            license_text = archive.read('wintun/LICENSE.txt').decode(errors='replace')
+            notices.append('\n=== Official Wintun 0.14.1 ===\n' + license_text + '\n')
     (root / 'peerimeter-agent.NOTICES.txt').write_text(''.join(notices))
     asset_arch = {'amd64': 'x86_64', 'arm64': 'aarch64'}[args.arch]
     if args.resources_only:
@@ -108,6 +119,7 @@ with tempfile.TemporaryDirectory(prefix='peerimeter-package-') as tmp:
         )
         if args.os == 'windows':
             (output / f'wireguard-{args.arch}.dll').write_bytes((root / 'wireguard.dll').read_bytes())
+            (output / f'wintun-{args.arch}.dll').write_bytes((root / 'wintun.dll').read_bytes())
         raise SystemExit(0)
     suffix = '.zip' if args.os == 'windows' else ''
     asset = output / f'peerimeter-agent-{args.os}-{asset_arch}{suffix}'

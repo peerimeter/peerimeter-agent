@@ -41,6 +41,8 @@ archives:
     files:
       - src: 'dist/wireguard-{{ .Arch }}.dll'
         dst: wireguard.dll
+      - src: 'dist/wintun-{{ .Arch }}.dll'
+        dst: wintun.dll
       - src: 'dist/peerimeter-agent-{{ .Os }}-{{ if eq .Arch "amd64" }}x86_64{{ else }}aarch64{{ end }}.NOTICES.txt'
         dst: peerimeter-agent.NOTICES.txt
     wrap_in_directory: false

@@ -98,9 +98,11 @@ func TestSelfUpdateBinaryEndToEnd(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		assetName += ".zip"
 		dll := []byte("test WireGuardNT binary held constant during agent update")
-		assetBytes = makeWindowsE2EArchive(t, newBytes, notices, dll)
+		wintun := []byte("test Wintun binary held constant during agent update")
+		assetBytes = makeWindowsE2EArchive(t, newBytes, notices, dll, wintun)
 		releaseFiles["peerimeter-agent.NOTICES.txt"] = notices
 		releaseFiles["wireguard.dll"] = dll
+		releaseFiles["wintun.dll"] = wintun
 	} else {
 		releaseFiles[assetName+".NOTICES.txt"] = notices
 	}
@@ -191,6 +193,7 @@ func TestSelfUpdateBinaryEndToEnd(t *testing.T) {
 				"pma.cmd":                      []byte(windowsPmaCommand),
 				"peerimeter-agent.NOTICES.txt": notices,
 				"wireguard.dll":                releaseFiles["wireguard.dll"],
+				"wintun.dll":                   releaseFiles["wintun.dll"],
 			}); err != nil {
 				_ = inventoryLock.Close()
 				_ = updateLock.Close()
@@ -223,9 +226,11 @@ func TestSelfUpdateBinaryEndToEnd(t *testing.T) {
 		badAssetName := "peerimeter-agent-" + runtime.GOOS + "-" + e2eReleaseArch(runtime.GOARCH)
 		if runtime.GOOS == "windows" {
 			badDLL := releaseFiles["wireguard.dll"]
-			badAsset = makeWindowsE2EArchive(t, badBytes, notices, badDLL)
+			badWintun := releaseFiles["wintun.dll"]
+			badAsset = makeWindowsE2EArchive(t, badBytes, notices, badDLL, badWintun)
 			badRelease["peerimeter-agent.NOTICES.txt"] = notices
 			badRelease["wireguard.dll"] = badDLL
+			badRelease["wintun.dll"] = badWintun
 			badAssetName += ".zip"
 		} else {
 			badRelease[badAssetName+".NOTICES.txt"] = notices
@@ -314,6 +319,9 @@ func prepareE2EInstallation(t *testing.T, oldBinary string, notices []byte, rele
 		if err := os.WriteFile(filepath.Join(install.installDir, "wireguard.dll"), release["wireguard.dll"], 0600); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.WriteFile(filepath.Join(install.installDir, "wintun.dll"), release["wintun.dll"], 0600); err != nil {
+			t.Fatal(err)
+		}
 	} else if err := os.Symlink("peerimeter-agent", filepath.Join(install.installDir, "pma")); err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +365,7 @@ func buildAgentE2E(t *testing.T, root, output, version, serverURL string) {
 	}
 }
 
-func makeWindowsE2EArchive(t *testing.T, executable, notices, dll []byte) []byte {
+func makeWindowsE2EArchive(t *testing.T, executable, notices, dll, wintun []byte) []byte {
 	t.Helper()
 	var archive bytes.Buffer
 	w := zip.NewWriter(&archive)
@@ -365,6 +373,7 @@ func makeWindowsE2EArchive(t *testing.T, executable, notices, dll []byte) []byte
 		"peerimeter-agent.exe":         executable,
 		"peerimeter-agent.NOTICES.txt": notices,
 		"wireguard.dll":                dll,
+		"wintun.dll":                   wintun,
 	} {
 		file, err := w.Create(name)
 		if err != nil {
