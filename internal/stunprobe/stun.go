@@ -66,8 +66,12 @@ func probeServer(ctx context.Context, port int, server string) (Result, error) {
 	defer cancel()
 	var failures []error
 	networks := probeNetworks(server)
-	attemptTimeout := 3 * time.Second / time.Duration(len(networks))
-	for _, network := range networks {
+	deadline, _ := ctx.Deadline()
+	for index, network := range networks {
+		attemptTimeout := time.Until(deadline) / time.Duration(len(networks)-index)
+		if attemptTimeout <= 0 {
+			return Result{}, ctx.Err()
+		}
 		attemptCtx, cancelAttempt := context.WithTimeout(ctx, attemptTimeout)
 		result, err := probeServerOnNetwork(attemptCtx, port, server, network)
 		cancelAttempt()

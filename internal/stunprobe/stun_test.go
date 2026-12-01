@@ -58,7 +58,7 @@ func TestProbeNetworksPreferIPv4ForHostnames(t *testing.T) {
 	}
 }
 
-func TestProbeServerFallsBackToIPv6AfterSilentIPv4(t *testing.T) {
+func TestProbeServerFallsBackToIPv6WithinParentDeadline(t *testing.T) {
 	ipv4, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
@@ -84,7 +84,9 @@ func TestProbeServerFallsBackToIPv6AfterSilentIPv4(t *testing.T) {
 	}()
 
 	server := net.JoinHostPort("localhost", strconv.Itoa(port))
-	result, err := probeServer(context.Background(), 0, server)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	result, err := probeServer(ctx, 0, server)
 	if err != nil {
 		t.Fatal(err)
 	}
