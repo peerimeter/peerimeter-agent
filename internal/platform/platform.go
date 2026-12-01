@@ -5,12 +5,14 @@ package platform
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"time"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
 )
 
 var ErrUnavailable = errors.New("native WireGuard agent runtime is unavailable in Phase 0; Phase 1 implements tunnel and service management")
+var ErrMappedEndpointProbeUnavailable = errors.New("active backend cannot probe through its WireGuard UDP socket")
 
 // Desired includes private material only in memory; never serialize or log it.
 type Desired struct {
@@ -72,6 +74,10 @@ type Session interface {
 	Reconcile(context.Context, Desired) error
 	Snapshot(context.Context) (Snapshot, error)
 	Close(context.Context) error
+}
+
+type MappedEndpointProber interface {
+	ProbeMappedAddress(context.Context, string) (netip.AddrPort, error)
 }
 
 // Native selects this OS's real WireGuard adapter implementation.

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
+	"github.com/peerimeter/peerimeter-agent/internal/stunbind"
 	"golang.org/x/net/route"
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
@@ -29,6 +30,10 @@ import (
 )
 
 type nativeBackend struct{}
+type darwinUserspaceBackend struct{}
+
+func Userspace() Backend    { return darwinUserspaceBackend{} }
+func KernelSupported() bool { return false }
 
 type darwinDevice interface {
 	IpcSet(string) error
@@ -48,6 +53,7 @@ type darwinOps struct {
 type darwinSession struct {
 	mu      sync.Mutex
 	dev     darwinDevice
+	bind    *stunbind.Bind
 	name    string
 	index   int
 	desired Desired
@@ -57,6 +63,14 @@ type darwinSession struct {
 }
 
 func (nativeBackend) Start(ctx context.Context, d Desired) (Session, error) {
+	return startDarwin(ctx, d, false)
+}
+
+func (darwinUserspaceBackend) Start(ctx context.Context, d Desired) (Session, error) {
+	return startDarwin(ctx, d, true)
+}
+
+func startDarwin(ctx context.Context, d Desired, sharedSTUNBind bool) (Session, error) {
 	if err := darwinValidate(d); err != nil {
 		return nil, err
 	}
@@ -86,8 +100,14 @@ func (nativeBackend) Start(ctx context.Context, d Desired) (Session, error) {
 	}
 	// Keep the embedded backend silent: unfiltered upstream logs must not reach
 	// product JSON output. Snapshot exposes only selected non-secret UAPI fields.
-	dev := device.NewDevice(t, conn.NewStdNetBind(), device.NewLogger(device.LogLevelSilent, ""))
-	s := &darwinSession{dev: dev, name: name, index: iface.Index, desired: cloneDesired(d), owned: map[netip.Prefix]bool{}, ops: ops}
+	var bind *stunbind.Bind
+	var wireGuardBind conn.Bind = conn.NewStdNetBind()
+	if sharedSTUNBind {
+		bind = stunbind.New(nil)
+		wireGuardBind = bind
+	}
+	dev := device.NewDevice(t, wireGuardBind, device.NewLogger(device.LogLevelSilent, ""))
+	s := &darwinSession{dev: dev, bind: bind, name: name, index: iface.Index, desired: cloneDesired(d), owned: map[netip.Prefix]bool{}, ops: ops}
 	fail := func(err error) (Session, error) {
 		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -121,6 +141,10 @@ func (nativeBackend) Start(ctx context.Context, d Desired) (Session, error) {
 }
 func (nativeBackend) Inspect(context.Context) (Snapshot, error) {
 	return Snapshot{}, errors.New("read macOS tunnel status through the running agent local IPC")
+}
+
+func (darwinUserspaceBackend) Inspect(ctx context.Context) (Snapshot, error) {
+	return (nativeBackend{}).Inspect(ctx)
 }
 
 func darwinValidate(d Desired) error {
@@ -430,6 +454,18 @@ func (s *darwinSession) Snapshot(ctx context.Context) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	return Snapshot{NetworkName: s.desired.Config.Network.Name, PublicKey: public, ListenPort: port, NetworkID: s.desired.Config.Network.ID, InterfaceName: s.name, State: "running", Peers: peers}, nil
+}
+
+func (s *darwinSession) ProbeMappedAddress(ctx context.Context, server string) (netip.AddrPort, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return netip.AddrPort{}, errors.New("macOS WireGuard session is closed")
+	}
+	if s.bind == nil {
+		return netip.AddrPort{}, ErrMappedEndpointProbeUnavailable
+	}
+	return s.bind.ProbeMappedAddress(ctx, server)
 }
 func darwinPublicState(raw string) ([]PeerState, error) {
 	peers := []PeerState{}

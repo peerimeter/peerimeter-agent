@@ -23,24 +23,51 @@ tracker](https://github.com/peerimeter/.github/blob/main/docs/planning/progress.
 
 | Platform (native CI architecture) | Native tunnel | Service manager | Runtime privileges |
 | --- | --- | --- | --- |
-| Linux (amd64) | Kernel WireGuard via netlink/wgctrl | systemd | root / kernel networking privileges |
+| Linux (amd64) | Kernel WireGuard by default; optional wireguard-go userspace TUN | systemd | root / kernel or TUN networking privileges |
 | macOS (arm64) | Embedded wireguard-go, native utun | launchd | root |
-| Windows (amd64) | Bundled official signed WireGuardNT | Windows Service | Administrator / LocalSystem |
-| Nix-on-Droid (Android/arm64, experimental) | Installed app's WireGuard backend over a private local socket | Android foreground VPN service | Same app UID and Android VPN consent |
+| Windows (amd64) | Bundled WireGuardNT by default; optional wireguard-go with Wintun | Windows Service | Administrator / LocalSystem |
+| Nix-on-Droid (Android/arm64, experimental) | Legacy app GoBackend by default; optional agent-owned wireguard-go over the app's VpnService TUN | Android foreground VPN service | Same app UID and Android VPN consent |
+
+`PEERIMETER_WG_ENGINE=auto|kernel|userspace` selects the engine. With no
+setting, Linux and Windows keep their kernel backends, macOS keeps its current
+userspace backend, and Android keeps the legacy app-owned GoBackend. Setting
+`PEERIMETER_WG_ENGINE=userspace` enables the embedded WireGuard engine and its
+shared UDP socket for both WireGuard traffic and STUN mapping discovery on all
+four platforms. Android userspace mode also needs
+`PEERIMETER_WG_BACKEND=android-vpn` and the companion app update that supports
+the userspace TUN descriptor protocol. `kernel` is rejected on macOS and
+Android. `PEERIMETER_WG_BACKEND` still selects the Android VPN integration
+(`android-vpn`) versus the native backend.
+
+Active-socket STUN discovery is available in userspace mode. Linux and Windows
+kernel mode retain the standalone STUN fallback; with port-translating NAT,
+that probe cannot report the external port mapped for the WireGuard socket.
 
 macOS requires no separate `wg` or `wireguard-go` executable. Windows requires
 the complete agent package, including its pinned `wireguard.dll`; the agent
 verifies its hash and signature before creating a native adapter. No WireGuard
-GUI/MSI is required. Linux must have kernel WireGuard support.
+GUI/MSI is required for the default kernel engine. The package also includes
+the pinned, signed Wintun 0.14.1 `wintun.dll` for Windows userspace mode; the
+agent verifies its hash and signature before loading it. Linux kernel mode
+requires kernel WireGuard support; userspace mode uses the system TUN device.
 The Nix-on-Droid backend requires the companion app with WireGuard support and
 manages one tunnel at a time. Peer records default to `/etc/custom_hosts`, which
 the Nix-on-Droid app shares with Termux. Use `--hosts-file PATH` to select a
 different file. The app's DNS forwarder does not yet read these records, so
 hostname resolution is not available yet. Android applies peer configuration
 changes by stopping and restarting the VPN tunnel; daemon sync does this
-automatically. Android `status` returns a single snapshot and
-does not support `--network` or `--watch`. Android is not part of the native CI
-matrix.
+automatically in legacy mode. Userspace mode applies peer-only changes live;
+endpoint, key, and keepalive updates are live. Changing VPN interface
+addresses or peer `AllowedIPs` requires a restart. Android `status` returns a
+single snapshot and does not support `--network` or `--watch`.
+Android is not part of the native CI matrix.
+
+Windows installations created before Wintun was included must use the verified
+installer once to add it and migrate the ownership inventory; the older
+self-update reader rejects packages containing a new DLL. Android users must
+update the companion app to the FD-capable release before setting
+`PEERIMETER_WG_ENGINE=userspace`; the previous app release cannot provide the
+TUN descriptor.
 
 ## Quick start from source
 

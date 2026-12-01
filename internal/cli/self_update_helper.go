@@ -571,7 +571,7 @@ func loadAndVerifyHelperManifest(transactionDir string, inv installstate.Invento
 		return helperManifest{}, nil, nil, errors.New("update helper package is incomplete")
 	}
 	for _, owned := range inv.Files {
-		if owned.Name != "wireguard.dll" {
+		if owned.Name != "wireguard.dll" && owned.Name != "wintun.dll" {
 			continue
 		}
 		installed, err := os.ReadFile(installstate.ResourcePath(inv, owned))
@@ -579,7 +579,7 @@ func loadAndVerifyHelperManifest(transactionDir string, inv installstate.Invento
 			return helperManifest{}, nil, nil, err
 		}
 		if !bytes.Equal(installed, files[owned.Name]) {
-			return helperManifest{}, nil, nil, errors.New("staged update attempted to replace the pinned WireGuardNT DLL")
+			return helperManifest{}, nil, nil, fmt.Errorf("staged update attempted to replace the pinned %s", owned.Name)
 		}
 	}
 	return manifest, files, profile, nil

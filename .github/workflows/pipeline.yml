@@ -62,6 +62,8 @@ jobs:
       - name: Unit tests (-race)
         id: tests
         run: go test -race ./...
+      - name: Shared UDP bind STUN multiplex integration
+        run: go test ./internal/stunbind -run '^Test(BindSharesRequestedPortForSTUNAndWireGuardTraffic|WireGuardDeviceProbesSTUNFromConfiguredListenPort)$' -count=1 -v
       - name: Self-update installed-binary E2E
         env:
           PEERIMETER_SELF_UPDATE_E2E: '1'

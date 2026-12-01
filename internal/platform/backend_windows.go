@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -22,12 +23,17 @@ import (
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/logging"
+	"github.com/peerimeter/peerimeter-agent/internal/stunbind"
 	"golang.org/x/sys/windows"
+	"golang.zx2c4.com/wireguard/device"
+	"golang.zx2c4.com/wireguard/tun"
 	"golang.zx2c4.com/wireguard/windows/driver"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 )
 
 type nativeBackend struct{}
+
+type windowsUserspaceBackend struct{}
 
 type windowsSession struct {
 	mu      sync.Mutex
@@ -37,6 +43,262 @@ type windowsSession struct {
 	desired Desired
 	routes  map[netip.Prefix]bool
 	closed  bool
+}
+
+type windowsUserspaceSession struct {
+	mu        sync.Mutex
+	device    *device.Device
+	tunnel    tun.Device
+	bind      *stunbind.Bind
+	luid      winipcfg.LUID
+	name      string
+	desired   Desired
+	routes    map[netip.Prefix]bool
+	addresses map[netip.Prefix]bool
+	closed    bool
+}
+
+func Userspace() Backend    { return windowsUserspaceBackend{} }
+func KernelSupported() bool { return true }
+
+func (windowsUserspaceBackend) Inspect(ctx context.Context) (Snapshot, error) {
+	return (nativeBackend{}).Inspect(ctx)
+}
+
+func (windowsUserspaceBackend) Start(ctx context.Context, desired Desired) (Session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := config.Validate(desired.Config, "windows"); err != nil {
+		return nil, err
+	}
+	if desired.PrivateKey == [32]byte{} {
+		return nil, errors.New("WireGuard private key must not be zero")
+	}
+	name := windowsAdapterName(desired.Config.Network.ID)
+	if desired.InterfaceName != "" && desired.InterfaceName != name {
+		return nil, fmt.Errorf("userspace Windows interface name must be %q", name)
+	}
+	if err := loadWintunDLL(); err != nil {
+		return nil, err
+	}
+	guid := windowsUserspaceGUID(desired.Config.Network.ID)
+	var own winipcfg.LUID
+	if existing, err := winipcfg.LUIDFromGUID(&guid); err == nil {
+		own = existing
+	}
+	if err := windowsCollisionCheck(desired, own); err != nil {
+		return nil, err
+	}
+	tunnel, err := tun.CreateTUNWithRequestedGUID(name, &guid, defaultTunnelMTU)
+	if err != nil {
+		return nil, fmt.Errorf("create Windows Wintun userspace adapter: %w", err)
+	}
+	actualName, err := tunnel.Name()
+	if err != nil || actualName != name {
+		_ = tunnel.Close()
+		return nil, errors.New("created Windows Wintun adapter has an unexpected name")
+	}
+	luidSource, ok := tunnel.(interface{ LUID() uint64 })
+	if !ok {
+		_ = tunnel.Close()
+		return nil, errors.New("created Windows Wintun adapter does not expose its interface identity")
+	}
+	luid := winipcfg.LUID(luidSource.LUID())
+	session := &windowsUserspaceSession{
+		tunnel: tunnel, luid: luid, name: name, desired: Desired{Config: config.Config{Network: desired.Config.Network}, InterfaceName: name},
+		routes: make(map[netip.Prefix]bool), addresses: make(map[netip.Prefix]bool),
+	}
+	cleanup := func(cause error) (Session, error) {
+		return nil, errors.Join(cause, session.closeLocked())
+	}
+	for _, raw := range desired.Config.Interface.Address {
+		prefix := netip.MustParsePrefix(raw)
+		family := winipcfg.AddressFamily(windows.AF_INET6)
+		if prefix.Addr().Is4() {
+			family = windows.AF_INET
+		}
+		if err := configureWindowsIPInterface(ctx, luid, family); err != nil {
+			return cleanup(err)
+		}
+		if err := luid.AddIPAddress(prefix); err != nil {
+			return cleanup(fmt.Errorf("assign Windows Wintun tunnel address: %w", err))
+		}
+		session.addresses[prefix] = true
+	}
+	for route := range windowsRoutes(desired) {
+		if err := luid.AddRoute(route, windowsNextHop(route), 0); err != nil {
+			return cleanup(fmt.Errorf("add Windows Wintun tunnel route: %w", err))
+		}
+		session.routes[route] = true
+	}
+	bind := stunbind.New(nil)
+	session.bind = bind
+	session.device = device.NewDevice(tunnel, bind, device.NewLogger(device.LogLevelSilent, ""))
+	if err := session.device.IpcSet(userspaceIPC(session.desired, desired)); err != nil {
+		return cleanup(errors.New("configure Windows userspace WireGuard device"))
+	}
+	if err := session.device.Up(); err != nil {
+		return cleanup(fmt.Errorf("activate Windows userspace WireGuard device: %w", err))
+	}
+	session.desired = cloneDesired(desired)
+	session.desired.InterfaceName = name
+	return session, nil
+}
+
+func (session *windowsUserspaceSession) Reconcile(ctx context.Context, desired Desired) error {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.closed {
+		return errors.New("Windows userspace tunnel session is closed")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := config.Validate(desired.Config, "windows"); err != nil {
+		return err
+	}
+	if desired.Config.Network.ID != session.desired.Config.Network.ID ||
+		!reflect.DeepEqual(desired.Config.Interface.Address, session.desired.Config.Interface.Address) ||
+		(desired.InterfaceName != "" && desired.InterfaceName != session.name) || desired.PrivateKey == [32]byte{} {
+		return errors.New("network identity or local address changes require an explicit Windows userspace tunnel restart")
+	}
+	if err := windowsCollisionCheck(desired, session.luid); err != nil {
+		return err
+	}
+	nextRoutes := windowsRoutes(desired)
+	var added []netip.Prefix
+	for route := range nextRoutes {
+		if session.routes[route] {
+			continue
+		}
+		if err := session.luid.AddRoute(route, windowsNextHop(route), 0); err != nil {
+			return errors.Join(fmt.Errorf("add Windows Wintun route: %w", err), session.rollbackRoutes(added))
+		}
+		added = append(added, route)
+	}
+	update := userspaceIPC(session.desired, desired)
+	rollbackIPC := userspaceIPC(desired, session.desired)
+	if update != "" {
+		var err error
+		rollbackIPC, err = userspaceRollbackIPC(session.device, session.desired, desired)
+		if err != nil {
+			return errors.Join(err, session.rollbackRoutes(added))
+		}
+	}
+	if update != "" {
+		if err := session.device.IpcSet(update); err != nil {
+			rollback := session.device.IpcSet(rollbackIPC)
+			return errors.Join(errors.New("update Windows userspace WireGuard configuration"), rollback, session.rollbackRoutes(added))
+		}
+	}
+	var removed []netip.Prefix
+	for route := range session.routes {
+		if nextRoutes[route] {
+			continue
+		}
+		if err := session.luid.DeleteRoute(route, windowsNextHop(route)); err != nil {
+			var deviceRollback error
+			if update != "" {
+				deviceRollback = session.device.IpcSet(rollbackIPC)
+				if deviceRollback != nil {
+					deviceRollback = fmt.Errorf("restore Windows userspace WireGuard configuration: %w", deviceRollback)
+				}
+			}
+			return errors.Join(fmt.Errorf("remove Windows Wintun route: %w", err), deviceRollback, session.restoreRoutes(removed), session.rollbackRoutes(added))
+		}
+		removed = append(removed, route)
+	}
+	session.routes = nextRoutes
+	session.desired = cloneDesired(desired)
+	session.desired.InterfaceName = session.name
+	return nil
+}
+
+func (session *windowsUserspaceSession) rollbackRoutes(routes []netip.Prefix) error {
+	var failures []error
+	for _, route := range routes {
+		if err := session.luid.DeleteRoute(route, windowsNextHop(route)); err != nil {
+			failures = append(failures, fmt.Errorf("roll back Windows Wintun route: %w", err))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func (session *windowsUserspaceSession) restoreRoutes(routes []netip.Prefix) error {
+	var failures []error
+	for _, route := range routes {
+		if err := session.luid.AddRoute(route, windowsNextHop(route), 0); err != nil {
+			failures = append(failures, fmt.Errorf("restore Windows Wintun route: %w", err))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func (session *windowsUserspaceSession) Snapshot(ctx context.Context) (Snapshot, error) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err
+	}
+	if session.closed {
+		return Snapshot{}, errors.New("Windows userspace tunnel session is closed")
+	}
+	raw, err := session.device.IpcGet()
+	if err != nil {
+		return Snapshot{}, errors.New("read Windows userspace WireGuard state")
+	}
+	peers, err := userspacePublicState(raw)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	publicKey, listenPort, err := userspacePublicInterface(raw)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	return Snapshot{NetworkName: session.desired.Config.Network.Name, PublicKey: publicKey, ListenPort: listenPort,
+		NetworkID: session.desired.Config.Network.ID, InterfaceName: session.name, State: "running", Peers: peers}, nil
+}
+
+func (session *windowsUserspaceSession) ProbeMappedAddress(ctx context.Context, server string) (netip.AddrPort, error) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.closed || session.bind == nil {
+		return netip.AddrPort{}, errors.New("Windows userspace tunnel session is closed")
+	}
+	return session.bind.ProbeMappedAddress(ctx, server)
+}
+
+func (session *windowsUserspaceSession) Close(context.Context) error {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return session.closeLocked()
+}
+
+func (session *windowsUserspaceSession) closeLocked() error {
+	if session.closed {
+		return nil
+	}
+	session.closed = true
+	var problems []error
+	if session.device != nil {
+		session.device.Close()
+		session.device = nil
+	} else if session.tunnel != nil {
+		_ = session.tunnel.Close()
+	}
+	for route := range session.routes {
+		if err := session.luid.DeleteRoute(route, windowsNextHop(route)); err != nil && !isMissingWindowsDevice(err) {
+			problems = append(problems, fmt.Errorf("remove owned Windows Wintun route: %w", err))
+		}
+	}
+	for address := range session.addresses {
+		if err := session.luid.DeleteIPAddress(address); err != nil && !isMissingWindowsDevice(err) {
+			problems = append(problems, fmt.Errorf("remove owned Windows Wintun address: %w", err))
+		}
+	}
+	session.desired.PrivateKey = [32]byte{}
+	return errors.Join(problems...)
 }
 
 // The DLLs below are from the official WireGuardNT 1.1 archive, whose SHA256 is
@@ -54,11 +316,109 @@ var windowsDriver struct {
 	handle windows.Handle
 }
 
+var windowsWintun struct {
+	sync.Mutex
+	handle windows.Handle
+}
+
 var wireGuardLogger sync.Once
 
 func windowsAdapterName(networkID string) string {
 	sum := sha256.Sum256([]byte(networkID))
 	return "Peerimeter-" + hex.EncodeToString(sum[:8])
+}
+
+func windowsUserspaceGUID(networkID string) windows.GUID {
+	sum := sha256.Sum256([]byte("peerimeter-userspace:" + networkID))
+	return windows.GUID{
+		Data1: binary.LittleEndian.Uint32(sum[0:4]),
+		Data2: binary.LittleEndian.Uint16(sum[4:6]),
+		Data3: binary.LittleEndian.Uint16(sum[6:8]),
+		Data4: [8]byte(sum[8:16]),
+	}
+}
+
+// Wintun 0.14.1 is pinned to the official archive published at wintun.net:
+// https://www.wintun.net/builds/wintun-0.14.1.zip
+// Its archive SHA-256 is 07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51.
+var wintunDLLHashes = map[string]string{
+	"amd64": "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce",
+	"arm64": "f7ba89005544be9d85231a9e0d5f23b2d15b3311667e2dad0debd344918a3f80",
+	"386":   "d694fa46ab4cfebcb2632d094c7aa97278eef2f8052438621766d863ae98a931",
+}
+
+func loadWintunDLL() error {
+	windowsWintun.Lock()
+	defer windowsWintun.Unlock()
+	if windowsWintun.handle != 0 {
+		return nil
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return errors.New("locate Wintun: executable path unavailable")
+	}
+	path := filepath.Join(filepath.Dir(exe), "wintun.dll")
+	path16, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return errors.New("locate Wintun: invalid installation path")
+	}
+	h, err := windows.CreateFile(path16, windows.GENERIC_READ|windows.READ_CONTROL, windows.FILE_SHARE_READ, nil,
+		windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return errors.New("userspace Windows WireGuard requires the pinned wintun.dll beside peerimeter-agent")
+	}
+	f := os.NewFile(uintptr(h), "wintun.dll")
+	defer f.Close()
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil || info.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 || info.NumberOfLinks != 1 {
+		return errors.New("Wintun DLL must be a regular installed file without links")
+	}
+	want, ok := wintunDLLHashes[runtime.GOARCH]
+	if !ok {
+		return errors.New("unsupported Wintun architecture")
+	}
+	hash := sha256.New()
+	if _, err := io.Copy(hash, io.LimitReader(f, 32<<20)); err != nil || hex.EncodeToString(hash.Sum(nil)) != want {
+		return errors.New("Wintun DLL integrity check failed")
+	}
+	trustInfo := windows.WinTrustFileInfo{Size: uint32(unsafe.Sizeof(windows.WinTrustFileInfo{})), FilePath: path16, File: h}
+	trust := windows.WinTrustData{Size: uint32(unsafe.Sizeof(windows.WinTrustData{})), UIChoice: windows.WTD_UI_NONE,
+		RevocationChecks: windows.WTD_REVOKE_NONE, UnionChoice: windows.WTD_CHOICE_FILE,
+		FileOrCatalogOrBlobOrSgnrOrCert: unsafe.Pointer(&trustInfo), StateAction: windows.WTD_STATEACTION_VERIFY,
+		ProvFlags: windows.WTD_CACHE_ONLY_URL_RETRIEVAL | windows.WTD_REVOCATION_CHECK_NONE}
+	err = windows.WinVerifyTrustEx(windows.InvalidHWND, &windows.WINTRUST_ACTION_GENERIC_VERIFY_V2, &trust)
+	trust.StateAction = windows.WTD_STATEACTION_CLOSE
+	_ = windows.WinVerifyTrustEx(windows.InvalidHWND, &windows.WINTRUST_ACTION_GENERIC_VERIFY_V2, &trust)
+	if err != nil {
+		return errors.New("Wintun DLL signature verification failed using offline Windows trust")
+	}
+	handle, err := windows.LoadLibraryEx(path, 0, windows.LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
+	if err != nil {
+		return fmt.Errorf("load verified Wintun DLL: %w", err)
+	}
+	name16, err := windows.UTF16PtrFromString("wintun.dll")
+	if err != nil {
+		windows.FreeLibrary(handle)
+		return errors.New("locate loaded Wintun module")
+	}
+	var loaded windows.Handle
+	err = windows.GetModuleHandleEx(0, name16, &loaded)
+	if err != nil || loaded != handle {
+		if loaded != 0 {
+			_ = windows.FreeLibrary(loaded)
+		}
+		windows.FreeLibrary(handle)
+		return errors.New("Wintun binding would resolve a different module than the verified DLL")
+	}
+	_ = windows.FreeLibrary(loaded)
+	var loadedPath [32768]uint16
+	pathLength, err := windows.GetModuleFileName(handle, &loadedPath[0], uint32(len(loadedPath)))
+	if err != nil || pathLength == 0 || !strings.EqualFold(filepath.Clean(windows.UTF16ToString(loadedPath[:pathLength])), filepath.Clean(path)) {
+		windows.FreeLibrary(handle)
+		return errors.New("loaded Wintun module path does not match the verified DLL")
+	}
+	windowsWintun.handle = handle
+	return nil
 }
 
 // loadWindowsDriver verifies and loads only the pinned DLL beside the executable.

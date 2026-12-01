@@ -149,7 +149,7 @@ try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
     try {
-        $wanted = @('peerimeter-agent.exe','wireguard.dll','peerimeter-agent.NOTICES.txt')
+        $wanted = @('peerimeter-agent.exe','wireguard.dll','wintun.dll','peerimeter-agent.NOTICES.txt')
         if ($zip.Entries.Count -ne $wanted.Count) { throw 'Unexpected package members' }
         foreach ($entry in $zip.Entries) {
             if ($entry.FullName -notin $wanted -or $entry.Length -gt 128MB) { throw 'Unexpected or oversized package member' }
@@ -160,6 +160,9 @@ try {
     $dll = Join-Path $unpacked 'wireguard.dll'
     $dllHash = switch ($arch) { 'amd64' { 'B1B85E072C45D81358BE29D94C599DC76652F912BE8C0F0A41E2D5D89A6461D3' } 'arm64' { '75BCDC025D6C00E8315AF5D62B869D760CA6A253FC82D70F146E789F059A3E0C' } }
     if ((Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash -ne $dllHash -or (Get-AuthenticodeSignature -LiteralPath $dll).Status -ne 'Valid') { throw 'Bundled WireGuardNT integrity/signature verification failed' }
+    $wintun = Join-Path $unpacked 'wintun.dll'
+    $wintunHash = switch ($arch) { 'amd64' { 'E5DA8447DC2C320EDC0FC52FA01885C103DE8C118481F683643CACC3220DAFCE' } 'arm64' { 'F7BA89005544BE9D85231A9E0D5F23B2D15B3311667E2DAD0DEBD344918A3F80' } }
+    if ((Get-FileHash -LiteralPath $wintun -Algorithm SHA256).Hash -ne $wintunHash -or (Get-AuthenticodeSignature -LiteralPath $wintun).Status -ne 'Valid') { throw 'Bundled Wintun integrity/signature verification failed' }
     Write-InstallerProgress 'Preparing protected installation directories.'
     foreach ($directory in @($InstallDir,$DocDir,$DataDir,$LockDir)) {
         New-Item -ItemType Directory -Path $directory -Force | Out-Null
@@ -171,7 +174,7 @@ try {
     Set-InstallerACL $DocDir
     Set-InstallerACL $DataDir $true
     Set-InstallerACL $LockDir $true
-    $packageFiles = @(@{Name='peerimeter-agent.exe';Dir=$InstallDir;Source='peerimeter-agent.exe'},@{Name='pma.cmd';Dir=$InstallDir;Source='pma.cmd'},@{Name='wireguard.dll';Dir=$InstallDir;Source='wireguard.dll'},@{Name='peerimeter-agent.NOTICES.txt';Dir=$DocDir;Source='peerimeter-agent.NOTICES.txt'})
+    $packageFiles = @(@{Name='peerimeter-agent.exe';Dir=$InstallDir;Source='peerimeter-agent.exe'},@{Name='pma.cmd';Dir=$InstallDir;Source='pma.cmd'},@{Name='wireguard.dll';Dir=$InstallDir;Source='wireguard.dll'},@{Name='wintun.dll';Dir=$InstallDir;Source='wintun.dll'},@{Name='peerimeter-agent.NOTICES.txt';Dir=$DocDir;Source='peerimeter-agent.NOTICES.txt'})
     $moved = @(); $installed = @(); $staged = @()
     try {
         # Stage and protect the complete package before replacing any old file.
