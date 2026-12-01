@@ -388,6 +388,8 @@ when that network starts, then every five minutes by default. Change the period
 with `--sync-interval` (for example, `--sync-interval 2m`). A failed sync is
 logged and retried at the next interval; it does not stop the tunnel. The
 native service installed by `service install` uses `daemon` automatically.
+Start it with `daemon --debug` to include service response details in background
+sync and peer health warnings.
 Both `run` and `daemon` manage hosts-file entries by default; pass
 `--manage-hosts=false` to disable those updates. The flag also applies to
 `--config` and multi-network runs. Linux and Windows use their system hosts
@@ -723,7 +725,9 @@ In PowerShell, set it for the current session with
 
 Static config loading errors include the file path and underlying operating system
 or YAML decoding error. Add `--debug` to include concrete resource paths and
-diagnostic details, along with the captured source stack trace:
+diagnostic details, along with the captured source stack trace. In daemon mode,
+`--debug` also adds service response details to background sync and peer health
+warnings:
 
 ```sh
 peerimeter-agent validate-config --config ./peer-a.yaml --debug
