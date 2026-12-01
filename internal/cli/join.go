@@ -81,7 +81,17 @@ func eligiblePeerEntries(underlay []string, peers map[string]json.RawMessage) ([
 	return entries, routes
 }
 
-func refreshManagedPeers(ctx context.Context, client *serviceapi.Client, networkID, nodeID string, underlay []string, desired config.Config) (config.Config, error) {
+type managedPeerRefreshOptions struct {
+	ctx       context.Context
+	client    *serviceapi.Client
+	networkID string
+	nodeID    string
+	underlay  []string
+	desired   config.Config
+}
+
+func refreshManagedPeers(options managedPeerRefreshOptions) (config.Config, error) {
+	ctx, client, networkID, nodeID, underlay, desired := options.ctx, options.client, options.networkID, options.nodeID, options.underlay, options.desired
 	peers, err := client.PullPeers(ctx, networkID, nodeID)
 	if err != nil {
 		return config.Config{}, err
@@ -229,7 +239,7 @@ func runJoin(ctx context.Context, app *application, opts joinOptions) error {
 		return errors.New("service assigned a tunnel address outside the network CIDR")
 	}
 	desired := config.Config{Version: 1, Mode: "static", Network: config.Network{ID: network.ID, Name: network.Name, CIDR: network.CIDR}, Interface: config.Interface{PrivateKeyFile: keyPath, Address: []string{address.String() + "/32"}, ListenPort: opts.listenPort}}
-	initial, err := refreshManagedPeers(ctx, client, networkID, nodeID, underlay.Addresses, desired)
+	initial, err := refreshManagedPeers(managedPeerRefreshOptions{ctx: ctx, client: client, networkID: networkID, nodeID: nodeID, underlay: underlay.Addresses, desired: desired})
 	if err != nil {
 		return err
 	}

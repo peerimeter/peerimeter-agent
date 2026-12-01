@@ -224,21 +224,21 @@ func syncManagedNetwork(ctx context.Context, app *application, opts syncOptions,
 	}
 	syncID := serviceapi.NewEventID()
 	ctx = serviceapi.WithSyncID(ctx, syncID)
-	reportSyncAudit(ctx, client, networkID, nodeID, syncID, "sync_started", "")
+	reportSyncAudit(syncAuditOptions{ctx: ctx, client: client, networkID: networkID, nodeID: nodeID, syncID: syncID, kind: "sync_started"})
 	result := "underlay_unavailable"
 	defer func() {
-		reportSyncAudit(context.WithoutCancel(ctx), client, networkID, nodeID, syncID, "sync_finished", result)
+		reportSyncAudit(syncAuditOptions{ctx: context.WithoutCancel(ctx), client: client, networkID: networkID, nodeID: nodeID, syncID: syncID, kind: "sync_finished", result: result})
 	}()
 	underlay, err := discovery.PrimaryUnderlay(ctx)
 	if err != nil {
 		return 0, err
 	}
 	result = "registration_failed"
-	if err := refreshManagedRegistration(ctx, client, networkID, nodeID, identity.PublicKey, underlay, current); err != nil {
+	if err := refreshManagedRegistration(managedRegistrationOptions{ctx: ctx, client: client, networkID: networkID, nodeID: nodeID, publicKey: identity.PublicKey, underlay: underlay, desired: current}); err != nil {
 		return 0, err
 	}
 	result = "peer_fetch_failed"
-	updated, err := refreshManagedPeers(ctx, client, networkID, nodeID, underlay.Addresses, current)
+	updated, err := refreshManagedPeers(managedPeerRefreshOptions{ctx: ctx, client: client, networkID: networkID, nodeID: nodeID, underlay: underlay.Addresses, desired: current})
 	if err != nil {
 		return 0, err
 	}
@@ -257,12 +257,22 @@ func syncManagedNetwork(ctx context.Context, app *application, opts syncOptions,
 	return len(updated.Peers), nil
 }
 
-func reportSyncAudit(ctx context.Context, client *serviceapi.Client, networkID, nodeID, syncID, kind, result string) {
-	audit, cancel := context.WithTimeout(ctx, 2*time.Second)
+type syncAuditOptions struct {
+	ctx       context.Context
+	client    *serviceapi.Client
+	networkID string
+	nodeID    string
+	syncID    string
+	kind      string
+	result    string
+}
+
+func reportSyncAudit(options syncAuditOptions) {
+	audit, cancel := context.WithTimeout(options.ctx, 2*time.Second)
 	defer cancel()
 	// Existing services and file-backed services can still accept ordinary sync.
-	_ = client.ReportAudit(audit, networkID, nodeID, []serviceapi.AuditEvent{{
-		EventID: serviceapi.NewEventID(), Kind: kind, SyncID: syncID, OccurredAt: time.Now().UTC(), Result: result,
+	_ = options.client.ReportAudit(audit, options.networkID, options.nodeID, []serviceapi.AuditEvent{{
+		EventID: serviceapi.NewEventID(), Kind: options.kind, SyncID: options.syncID, OccurredAt: time.Now().UTC(), Result: options.result,
 	}})
 }
 

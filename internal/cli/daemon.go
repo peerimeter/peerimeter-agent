@@ -88,24 +88,34 @@ func runDaemon(cmd *cobra.Command, app *application, opts daemonOptions) error {
 		profileOptions.RuntimeDir = layout.RuntimeDir
 		background := func(ctx context.Context, runner agent.RecoveryRuntime) {
 			runner.SetHealthGrace(opts.healthGrace)
-			runDaemonNetwork(ctx, runner, layout, profileOptions, activeConfig.Network.ID, false, opts.interval, canRecover, opts.debug)
+			runDaemonNetwork(daemonNetworkOptions{ctx: ctx, runner: runner, base: layout, paths: profileOptions, networkID: activeConfig.Network.ID, interval: opts.interval, canRecover: canRecover, debug: opts.debug})
 		}
-		return staticCommandWithBackground(cmd.Context(), cmd.Name(), opts.path, opts.override, layout, opts.operator, app.out, app.backend, nil, 0, disableHosts, opts.hostsFilePath, background)
+		return staticCommandWithBackground(staticCommandOptions{ctx: cmd.Context(), commandName: cmd.Name(), path: opts.path, override: opts.override, layout: layout, operator: opts.operator, out: app.out, backend: app.backend, disableHosts: disableHosts, hostsFilePath: opts.hostsFilePath, background: background})
 	}
 	preferSudoState := sudoUserConfigDirectorySelected(opts.paths.ConfigDir)
 	configs, err := loadSelectedManagedConfigs(layout, opts.networkID)
 	if err != nil {
 		return err
 	}
-	return runManagedConfigs(cmd.Context(), cmd.Name(), opts.override, opts.operator, layout, configs, app.out, app.backend, disableHosts, opts.hostsFilePath, func(ctx context.Context, item managedConfig, profile paths.Layout, runner agent.RecoveryRuntime) {
+	return runManagedConfigs(managedConfigsRunOptions{ctx: cmd.Context(), commandName: cmd.Name(), override: opts.override, operator: opts.operator, layout: layout, configs: configs, out: app.out, backend: app.backend, disableHosts: disableHosts, hostsFilePath: opts.hostsFilePath, background: func(ctx context.Context, item managedConfig, profile paths.Layout, runner agent.RecoveryRuntime) {
 		runner.SetHealthGrace(opts.healthGrace)
 		profileOptions := opts.paths
 		profileOptions.RuntimeDir = profile.RuntimeDir
-		runDaemonNetwork(ctx, runner, layout, profileOptions, item.networkID, preferSudoState, opts.interval, canRecover, opts.debug)
-	})
+		runDaemonNetwork(daemonNetworkOptions{ctx: ctx, runner: runner, base: layout, paths: profileOptions, networkID: item.networkID, preferSudoState: preferSudoState, interval: opts.interval, canRecover: canRecover, debug: opts.debug})
+	}})
 }
 
-func syncActiveDaemonNetwork(ctx context.Context, layout paths.Layout, options paths.Options, activeNetworkID string, preferSudoState, debug bool) error {
+type activeDaemonSyncOptions struct {
+	ctx             context.Context
+	layout          paths.Layout
+	paths           paths.Options
+	networkID       string
+	preferSudoState bool
+	debug           bool
+}
+
+func syncActiveDaemonNetwork(input activeDaemonSyncOptions) error {
+	ctx, layout, options, activeNetworkID, preferSudoState, debug := input.ctx, input.layout, input.paths, input.networkID, input.preferSudoState, input.debug
 	sudoStateDir, _ := sudoUserManagedStateDir()
 	options, joined, err := daemonSyncOptions(layout, options, activeNetworkID, sudoStateDir, preferSudoState)
 	if err != nil {

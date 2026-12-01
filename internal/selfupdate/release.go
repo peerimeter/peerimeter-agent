@@ -32,10 +32,20 @@ type release struct {
 // entry from the release's SHA256SUMS file. The manifest and package share the
 // HTTPS GitHub release trust channel; no detached signature is implied.
 func Fetch(ctx context.Context, client *http.Client, goos, goarch string) (string, map[string][]byte, error) {
-	return fetchAt(ctx, client, goos, goarch, latestReleaseEndpoint, releaseDownloadBase)
+	return fetchAt(releaseFetchOptions{ctx: ctx, client: client, goos: goos, goarch: goarch, latestEndpoint: latestReleaseEndpoint, releaseBase: releaseDownloadBase})
 }
 
-func fetchAt(ctx context.Context, client *http.Client, goos, goarch, latestEndpoint, releaseBase string) (string, map[string][]byte, error) {
+type releaseFetchOptions struct {
+	ctx            context.Context
+	client         *http.Client
+	goos           string
+	goarch         string
+	latestEndpoint string
+	releaseBase    string
+}
+
+func fetchAt(options releaseFetchOptions) (string, map[string][]byte, error) {
+	ctx, client, goos, goarch, latestEndpoint, releaseBase := options.ctx, options.client, options.goos, options.goarch, options.latestEndpoint, options.releaseBase
 	if client == nil {
 		client = http.DefaultClient
 	}

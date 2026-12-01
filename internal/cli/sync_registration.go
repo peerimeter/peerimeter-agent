@@ -12,11 +12,23 @@ import (
 	"github.com/peerimeter/peerimeter-agent/internal/serviceapi"
 )
 
-func refreshManagedRegistration(ctx context.Context, client *serviceapi.Client, networkID, nodeID, publicKey string, underlay discovery.Underlay, desired config.Config) error {
-	return registerManagedEndpoint(ctx, client, networkID, nodeID, publicKey, underlay, desired, nil)
+type managedRegistrationOptions struct {
+	ctx       context.Context
+	client    *serviceapi.Client
+	networkID string
+	nodeID    string
+	publicKey string
+	underlay  discovery.Underlay
+	desired   config.Config
+	candidate *serviceapi.EndpointCandidate
 }
 
-func loadManagedRegistration(ctx context.Context, client *serviceapi.Client, networkID, nodeID, publicKey string, desired config.Config) (registeredPeer, error) {
+func refreshManagedRegistration(options managedRegistrationOptions) error {
+	return registerManagedEndpoint(options)
+}
+
+func loadManagedRegistration(options managedRegistrationOptions) (registeredPeer, error) {
+	ctx, client, networkID, nodeID, publicKey, desired := options.ctx, options.client, options.networkID, options.nodeID, options.publicKey, options.desired
 	registeredNodes, err := client.PullNetworkPeers(ctx, networkID)
 	if err != nil {
 		return registeredPeer{}, fmt.Errorf("cannot read current node registration: %w", err)
@@ -40,8 +52,9 @@ func loadManagedRegistration(ctx context.Context, client *serviceapi.Client, net
 	return previous, nil
 }
 
-func registerManagedEndpoint(ctx context.Context, client *serviceapi.Client, networkID, nodeID, publicKey string, underlay discovery.Underlay, desired config.Config, candidate *serviceapi.EndpointCandidate) error {
-	previous, err := loadManagedRegistration(ctx, client, networkID, nodeID, publicKey, desired)
+func registerManagedEndpoint(options managedRegistrationOptions) error {
+	ctx, client, networkID, nodeID, publicKey, underlay, desired, candidate := options.ctx, options.client, options.networkID, options.nodeID, options.publicKey, options.underlay, options.desired, options.candidate
+	previous, err := loadManagedRegistration(options)
 	if err != nil {
 		return err
 	}

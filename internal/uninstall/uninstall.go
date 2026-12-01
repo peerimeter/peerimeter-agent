@@ -797,7 +797,7 @@ func executeWithRegistrationProbeAndFinalizer(ctx context.Context, opts Options,
 		}
 		return json.NewEncoder(out).Encode(report{State: "pending", ResultFile: result, Message: "The bounded removal helper runs after this process exits. Read the result file to confirm completion; remaining paths indicate a retry is required."})
 	}
-	return executeUnixRemoval(plan, inv, opts.Purge, confirmedPlanPurgeContents, lock, updateLock, &updateLockHeld, remove, out)
+	return executeUnixRemoval(unixRemovalOptions{plan: plan, inventory: inv, purge: opts.Purge, purgeContents: confirmedPlanPurgeContents, lock: lock, updateLock: updateLock, updateLockHeld: &updateLockHeld, remove: remove, out: out})
 }
 
 func acquireUnixRuntimeDirectoryGuards(inv *installstate.Inventory, guards *[]*local.Guard) error {
@@ -879,7 +879,20 @@ func reverifyPlanUnderLock(dir string, initialInv installstate.Inventory, confir
 	return inv, plan, nil
 }
 
-func executeUnixRemoval(plan removalPlan, inv installstate.Inventory, purge bool, purgeContents map[string][]string, lock, updateLock io.Closer, updateLockHeld *bool, remove trackedFileRemover, out io.Writer) error {
+type unixRemovalOptions struct {
+	plan           removalPlan
+	inventory      installstate.Inventory
+	purge          bool
+	purgeContents  map[string][]string
+	lock           io.Closer
+	updateLock     io.Closer
+	updateLockHeld *bool
+	remove         trackedFileRemover
+	out            io.Writer
+}
+
+func executeUnixRemoval(options unixRemovalOptions) error {
+	plan, inv, purge, purgeContents, lock, updateLock, updateLockHeld, remove, out := options.plan, options.inventory, options.purge, options.purgeContents, options.lock, options.updateLock, options.updateLockHeld, options.remove, options.out
 	removedFiles := make([]string, 0, len(plan.Files)+3)
 	// Retain profile markers and inventory until all other removals succeed, so
 	// partial failure remains verifiable and a later invocation can safely retry.

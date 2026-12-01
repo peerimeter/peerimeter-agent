@@ -17,7 +17,7 @@ func newValidateConfigCommand(app *application) *cobra.Command {
 		if path == "" {
 			path = filepath.Join(layout.ConfigDir, "service.yaml")
 		}
-		return staticCommand(cmd.Context(), cmd.Name(), path, override, layout, "", app.out, app.backend)
+		return staticCommand(staticCommandOptions{ctx: cmd.Context(), commandName: cmd.Name(), path: path, override: override, layout: layout, out: app.out, backend: app.backend})
 	})}
 	cmd.Flags().StringVar(&path, "config", "", "Direct static YAML path (overrides installed configuration)")
 	cmd.Flags().StringVar(&override, "interface", "", "Linux-only local interface name override")

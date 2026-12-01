@@ -43,7 +43,17 @@ type helperManifest struct {
 	Snapshot  updateInventorySnapshot `json:"inventory_snapshot"`
 }
 
-func scheduleWindowsUpdate(inv installstate.Inventory, files map[string][]byte, tag string, profile *installstate.Profile, out io.Writer, jsonOutput bool) error {
+type windowsUpdateScheduleOptions struct {
+	inventory  installstate.Inventory
+	files      map[string][]byte
+	tag        string
+	profile    *installstate.Profile
+	out        io.Writer
+	jsonOutput bool
+}
+
+func scheduleWindowsUpdate(options windowsUpdateScheduleOptions) error {
+	inv, files, tag, profile, out, jsonOutput := options.inventory, options.files, options.tag, options.profile, options.out, options.jsonOutput
 	dir, err := installstate.CreatePrivateTempDir(inv.LockDir, ".peerimeter-update-")
 	if err != nil {
 		return restartManagedServiceAfterFailure(profile, fmt.Errorf("create update staging directory under recorded lock directory: %w", err))
@@ -207,7 +217,7 @@ func runWindowsRecoveryHelper(ctx context.Context, args []string) error {
 	}
 	profileCheckFailed, recoveryErr := retryWindowsRecoveryLocked(ctx, installDir)
 	if profileCheckFailed {
-		return restartServiceAfterRecoveryAbort(ctx, profile, lock, recoveryErr, startManagedService, waitForService)
+		return restartServiceAfterRecoveryAbort(recoveryAbortOptions{ctx: ctx, profile: profile, lock: lock, cause: recoveryErr, start: startManagedService, wait: waitForService})
 	}
 	if err := errors.Join(recoveryErr, lock.Close()); err != nil {
 		return err
@@ -250,7 +260,17 @@ func retryWindowsRecoveryLocked(ctx context.Context, installDir string) (bool, e
 	return false, recoveryErr
 }
 
-func restartServiceAfterRecoveryAbort(ctx context.Context, profile *installstate.Profile, lock io.Closer, cause error, start func(installstate.Profile) error, wait func(context.Context, string) error) error {
+type recoveryAbortOptions struct {
+	ctx     context.Context
+	profile *installstate.Profile
+	lock    io.Closer
+	cause   error
+	start   func(installstate.Profile) error
+	wait    func(context.Context, string) error
+}
+
+func restartServiceAfterRecoveryAbort(options recoveryAbortOptions) error {
+	ctx, profile, lock, cause, start, wait := options.ctx, options.profile, options.lock, options.cause, options.start, options.wait
 	closeErr := lock.Close()
 	if profile == nil {
 		return errors.Join(cause, closeErr)

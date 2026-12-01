@@ -41,7 +41,7 @@ func TestFetchIntegrationDownloadsAndVerifiesHTTPSRelease(t *testing.T) {
 			}))
 			defer server.Close()
 
-			tag, files, err := fetchAt(context.Background(), server.Client(), "linux", "amd64", server.URL+"/latest", server.URL+"/download/")
+			tag, files, err := fetchAt(releaseFetchOptions{ctx: context.Background(), client: server.Client(), goos: "linux", goarch: "amd64", latestEndpoint: server.URL + "/latest", releaseBase: server.URL + "/download/"})
 			if corruptSums {
 				if err == nil || !strings.Contains(err.Error(), "checksum verification failed") {
 					t.Fatalf("expected checksum rejection, got tag=%q files=%v err=%v", tag, files, err)
@@ -59,7 +59,7 @@ func TestFetchIntegrationDownloadsAndVerifiesHTTPSRelease(t *testing.T) {
 }
 
 func TestFetchIntegrationRejectsNonHTTPSReleaseBase(t *testing.T) {
-	_, _, err := fetchAt(context.Background(), http.DefaultClient, "linux", "amd64", "https://example.test/latest", "http://example.test/download/")
+	_, _, err := fetchAt(releaseFetchOptions{ctx: context.Background(), client: http.DefaultClient, goos: "linux", goarch: "amd64", latestEndpoint: "https://example.test/latest", releaseBase: "http://example.test/download/"})
 	if err == nil || !strings.Contains(err.Error(), "HTTPS") {
 		t.Fatalf("accepted non-HTTPS release base: %v", err)
 	}

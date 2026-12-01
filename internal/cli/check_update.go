@@ -34,10 +34,21 @@ func newUpdateCommand(app *application) *cobra.Command {
 }
 
 func checkForUpgrade(parent context.Context, out io.Writer, color string, reportCurrent, jsonOutput bool) error {
-	return checkForUpgradeAt(parent, out, color, reportCurrent, jsonOutput, latestReleaseURL, http.DefaultClient)
+	return checkForUpgradeAt(updateCheckOptions{ctx: parent, out: out, color: color, reportCurrent: reportCurrent, jsonOutput: jsonOutput, endpoint: latestReleaseURL, client: http.DefaultClient})
 }
 
-func checkForUpgradeAt(parent context.Context, out io.Writer, color string, reportCurrent, jsonOutput bool, endpoint string, client *http.Client) error {
+type updateCheckOptions struct {
+	ctx           context.Context
+	out           io.Writer
+	color         string
+	reportCurrent bool
+	jsonOutput    bool
+	endpoint      string
+	client        *http.Client
+}
+
+func checkForUpgradeAt(options updateCheckOptions) error {
+	parent, out, color, reportCurrent, jsonOutput, endpoint, client := options.ctx, options.out, options.color, options.reportCurrent, options.jsonOutput, options.endpoint, options.client
 	release, err := latestReleaseAt(parent, endpoint, client)
 	if err != nil {
 		if reportCurrent {

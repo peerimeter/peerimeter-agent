@@ -143,7 +143,7 @@ func TestSelfUpdateIntegrationUpdatesOwnedFilesAndPreservesProfileData(t *testin
 		confirmCalls++
 		return false, nil
 	}
-	err := selfUpdateAt(context.Background(), &output, true, f.install, "v1.0.0", "linux", runtime.GOARCH, deps)
+	err := selfUpdateAt(selfUpdateOptions{ctx: context.Background(), out: &output, jsonOutput: true, installDir: f.install, currentVersion: "v1.0.0", goos: "linux", goarch: runtime.GOARCH, deps: deps})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestSelfUpdateDeclinedBeforeFetchingPackage(t *testing.T) {
 		}
 		return false, nil
 	}
-	err := selfUpdateAt(context.Background(), &output, false, f.install, "v1.0.0", "linux", runtime.GOARCH, deps)
+	err := selfUpdateAt(selfUpdateOptions{ctx: context.Background(), out: &output, jsonOutput: false, installDir: f.install, currentVersion: "v1.0.0", goos: "linux", goarch: runtime.GOARCH, deps: deps})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +241,7 @@ func TestSelfUpdateAcceptedAfterConfirmation(t *testing.T) {
 		return true, nil
 	}
 	var output bytes.Buffer
-	if err := selfUpdateAt(context.Background(), &output, false, f.install, "v1.0.0", "linux", runtime.GOARCH, deps); err != nil {
+	if err := selfUpdateAt(selfUpdateOptions{ctx: context.Background(), out: &output, jsonOutput: false, installDir: f.install, currentVersion: "v1.0.0", goos: "linux", goarch: runtime.GOARCH, deps: deps}); err != nil {
 		t.Fatal(err)
 	}
 	if !confirmed || !strings.Contains(output.String(), "Current version: v1.0.0") || !strings.Contains(output.String(), "Latest version: v1.2.0") || !strings.Contains(output.String(), "Updated Peerimeter Agent v1.0.0 → v1.2.0.") {
@@ -290,7 +290,7 @@ func TestSelfUpdateIntegrationServiceReadinessFailureRollsBack(t *testing.T) {
 		return nil
 	}
 	var output bytes.Buffer
-	err := selfUpdateAt(context.Background(), &output, false, f.install, "v1.0.0", "linux", runtime.GOARCH, f.deps("v1.2.0", manage, wait))
+	err := selfUpdateAt(selfUpdateOptions{ctx: context.Background(), out: &output, jsonOutput: false, installDir: f.install, currentVersion: "v1.0.0", goos: "linux", goarch: runtime.GOARCH, deps: f.deps("v1.2.0", manage, wait)})
 	if err == nil || !bytes.Contains([]byte(err.Error()), []byte("previous program files were restored")) {
 		t.Fatalf("expected successful rollback error, got %v", err)
 	}
@@ -347,7 +347,7 @@ func TestSelfUpdateIntegrationRefusesProfileChangesDuringReleaseFetch(t *testing
 		return fetch(ctx, client, goos, goarch)
 	}
 	var output bytes.Buffer
-	err := selfUpdateAt(context.Background(), &output, false, f.install, "v1.0.0", "linux", runtime.GOARCH, deps)
+	err := selfUpdateAt(selfUpdateOptions{ctx: context.Background(), out: &output, jsonOutput: false, installDir: f.install, currentVersion: "v1.0.0", goos: "linux", goarch: runtime.GOARCH, deps: deps})
 	if err == nil || !strings.Contains(err.Error(), "changed while the release was being fetched") {
 		t.Fatalf("expected changed profile set to abort update, got %v", err)
 	}
@@ -373,7 +373,7 @@ func TestSelfUpdateIntegrationRefusesProfileStartingDuringReleaseFetch(t *testin
 		return "v1.2.0", f.files, nil
 	}
 	var output bytes.Buffer
-	err := selfUpdateAt(context.Background(), &output, true, f.install, "v1.0.0", "linux", runtime.GOARCH, deps)
+	err := selfUpdateAt(selfUpdateOptions{ctx: context.Background(), out: &output, jsonOutput: true, installDir: f.install, currentVersion: "v1.0.0", goos: "linux", goarch: runtime.GOARCH, deps: deps})
 	if err == nil || !strings.Contains(err.Error(), "agent process started while the release was being fetched") || !errors.Is(err, local.ErrBusy) {
 		t.Fatalf("expected update to refuse a starting profile (fetch called: %v), got %v", fetchCalled, err)
 	}
@@ -435,7 +435,7 @@ func TestSelfUpdateIntegrationDoesNotRollbackUntilUpdatedServiceStops(t *testing
 	}
 	wait := func(context.Context, string) error { return errors.New("updated service did not answer status") }
 	var output bytes.Buffer
-	err := selfUpdateAt(context.Background(), &output, false, f.install, "v1.0.0", "linux", runtime.GOARCH, f.deps("v1.2.0", manage, wait))
+	err := selfUpdateAt(selfUpdateOptions{ctx: context.Background(), out: &output, jsonOutput: false, installDir: f.install, currentVersion: "v1.0.0", goos: "linux", goarch: runtime.GOARCH, deps: f.deps("v1.2.0", manage, wait)})
 	if err == nil || !strings.Contains(err.Error(), "rollback is pending a later update recovery") {
 		t.Fatalf("expected rollback to remain pending while service is running, got %v", err)
 	}
@@ -468,7 +468,7 @@ func TestSelfUpdateIntegrationStopsPartiallyStartedServiceBeforeRollback(t *test
 	}
 	wait := func(context.Context, string) error { return nil }
 	var output bytes.Buffer
-	err := selfUpdateAt(context.Background(), &output, false, f.install, "v1.0.0", "linux", runtime.GOARCH, f.deps("v1.2.0", manage, wait))
+	err := selfUpdateAt(selfUpdateOptions{ctx: context.Background(), out: &output, jsonOutput: false, installDir: f.install, currentVersion: "v1.0.0", goos: "linux", goarch: runtime.GOARCH, deps: f.deps("v1.2.0", manage, wait)})
 	if err == nil || !strings.Contains(err.Error(), "previous program files were restored") {
 		t.Fatalf("expected rollback after stopping partially started service, got %v", err)
 	}
@@ -492,7 +492,7 @@ func TestSelfUpdateIntegrationKeepsJournalWhenPartiallyStartedServiceWillNotStop
 		return nil
 	}
 	var output bytes.Buffer
-	err := selfUpdateAt(context.Background(), &output, false, f.install, "v1.0.0", "linux", runtime.GOARCH, f.deps("v1.2.0", manage, func(context.Context, string) error { return nil }))
+	err := selfUpdateAt(selfUpdateOptions{ctx: context.Background(), out: &output, jsonOutput: false, installDir: f.install, currentVersion: "v1.0.0", goos: "linux", goarch: runtime.GOARCH, deps: f.deps("v1.2.0", manage, func(context.Context, string) error { return nil })})
 	if err == nil || !strings.Contains(err.Error(), "rollback is pending a later update recovery") {
 		t.Fatalf("expected rollback to remain pending after stop failure, got %v", err)
 	}
@@ -539,7 +539,7 @@ func TestSelfUpdateIntegrationLeavesJournalWhenNewProfileStartsBeforeRollback(t 
 		return errors.New("updated service readiness failed")
 	}
 	var output bytes.Buffer
-	err := selfUpdateAt(context.Background(), &output, false, f.install, "v1.0.0", "linux", runtime.GOARCH, f.deps("v1.2.0", manage, wait))
+	err := selfUpdateAt(selfUpdateOptions{ctx: context.Background(), out: &output, jsonOutput: false, installDir: f.install, currentVersion: "v1.0.0", goos: "linux", goarch: runtime.GOARCH, deps: f.deps("v1.2.0", manage, wait)})
 	if err == nil || !strings.Contains(err.Error(), "automatic rollback is pending because an agent profile may still be running") {
 		t.Fatalf("expected rollback to remain pending for active profile, got %v", err)
 	}
@@ -575,7 +575,7 @@ func TestSelfUpdateIntegrationRestartsManagedServiceAfterReplacement(t *testing.
 		return nil
 	}
 	var output bytes.Buffer
-	err := selfUpdateAt(context.Background(), &output, true, f.install, "v1.0.0", "linux", runtime.GOARCH, f.deps("v1.2.0", manage, wait))
+	err := selfUpdateAt(selfUpdateOptions{ctx: context.Background(), out: &output, jsonOutput: true, installDir: f.install, currentVersion: "v1.0.0", goos: "linux", goarch: runtime.GOARCH, deps: f.deps("v1.2.0", manage, wait)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -620,7 +620,7 @@ func TestSelfUpdateWaitsForStoppedServiceToReleaseProfileLock(t *testing.T) {
 	}
 	deps := f.deps("v1.2.0", manage, func(context.Context, string) error { return nil })
 	var output bytes.Buffer
-	if err := selfUpdateAt(context.Background(), &output, true, f.install, "v1.0.0", "linux", runtime.GOARCH, deps); err != nil {
+	if err := selfUpdateAt(selfUpdateOptions{ctx: context.Background(), out: &output, jsonOutput: true, installDir: f.install, currentVersion: "v1.0.0", goos: "linux", goarch: runtime.GOARCH, deps: deps}); err != nil {
 		t.Fatalf("self-update failed while stopped service released its lock: %v", err)
 	}
 	if err := <-releaseResult; err != nil {
@@ -638,7 +638,7 @@ func TestSelfUpdateIntegrationRestoresFilesWhenNewBinaryCannotStart(t *testing.T
 		return errors.New("new binary failed to start")
 	}
 	var output bytes.Buffer
-	err := selfUpdateAt(context.Background(), &output, false, f.install, "v1.0.0", "linux", runtime.GOARCH, deps)
+	err := selfUpdateAt(selfUpdateOptions{ctx: context.Background(), out: &output, jsonOutput: false, installDir: f.install, currentVersion: "v1.0.0", goos: "linux", goarch: runtime.GOARCH, deps: deps})
 	if err == nil || !bytes.Contains([]byte(err.Error()), []byte("previous program files were restored")) {
 		t.Fatalf("expected binary-start failure and rollback, got %v", err)
 	}
@@ -665,7 +665,7 @@ func TestSelfUpdateIntegrationDoesNotFetchWhenCurrentAndRefusesTampering(t *test
 			t.Fatal("confirmation requested when already current")
 			return false, nil
 		}
-		err := selfUpdateAt(context.Background(), &output, true, f.install, "v1.2.0", "linux", runtime.GOARCH, deps)
+		err := selfUpdateAt(selfUpdateOptions{ctx: context.Background(), out: &output, jsonOutput: true, installDir: f.install, currentVersion: "v1.2.0", goos: "linux", goarch: runtime.GOARCH, deps: deps})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -687,7 +687,7 @@ func TestSelfUpdateIntegrationDoesNotFetchWhenCurrentAndRefusesTampering(t *test
 			return "", nil, nil
 		}
 		var output bytes.Buffer
-		err := selfUpdateAt(context.Background(), &output, true, f.install, "v1.0.0", "linux", runtime.GOARCH, deps)
+		err := selfUpdateAt(selfUpdateOptions{ctx: context.Background(), out: &output, jsonOutput: true, installDir: f.install, currentVersion: "v1.0.0", goos: "linux", goarch: runtime.GOARCH, deps: deps})
 		if err == nil || !bytes.Contains([]byte(err.Error()), []byte("was modified")) {
 			t.Fatalf("expected modified-file refusal, got %v", err)
 		}
@@ -727,7 +727,7 @@ func TestSelfUpdateIntegrationRecoversInterruptedTransactionBeforeFetching(t *te
 		return "", nil, nil
 	}
 	var output bytes.Buffer
-	if err := selfUpdateAt(context.Background(), &output, true, f.install, "v1.0.0", "linux", runtime.GOARCH, deps); err != nil {
+	if err := selfUpdateAt(selfUpdateOptions{ctx: context.Background(), out: &output, jsonOutput: true, installDir: f.install, currentVersion: "v1.0.0", goos: "linux", goarch: runtime.GOARCH, deps: deps}); err != nil {
 		t.Fatal(err)
 	}
 	var result selfUpdateResult
@@ -775,7 +775,7 @@ func TestSelfUpdateIntegrationLeavesRecoveryPendingWhileProfileIsActive(t *testi
 		return "", nil, nil
 	}
 	var output bytes.Buffer
-	err = selfUpdateAt(context.Background(), &output, true, f.install, "v1.0.0", "linux", runtime.GOARCH, deps)
+	err = selfUpdateAt(selfUpdateOptions{ctx: context.Background(), out: &output, jsonOutput: true, installDir: f.install, currentVersion: "v1.0.0", goos: "linux", goarch: runtime.GOARCH, deps: deps})
 	if err == nil || !strings.Contains(err.Error(), "agent profile is active") {
 		t.Fatalf("expected recovery to remain pending while the profile is active, got %v", err)
 	}
@@ -796,8 +796,8 @@ func TestRecoveryAbortRestartsManagedServiceAfterReleasingInstallLock(t *testing
 	profile := &installstate.Profile{RuntimeDir: "service-runtime", Service: true}
 	lock := &countedCloser{}
 	started, waited := 0, 0
-	err := restartServiceAfterRecoveryAbort(context.Background(), profile, lock, cause,
-		func(got installstate.Profile) error {
+	err := restartServiceAfterRecoveryAbort(recoveryAbortOptions{ctx: context.Background(), profile: profile, lock: lock, cause: cause,
+		start: func(got installstate.Profile) error {
 			started++
 			if got.RuntimeDir != profile.RuntimeDir {
 				t.Fatalf("service restarted with wrong profile: %+v", got)
@@ -807,13 +807,13 @@ func TestRecoveryAbortRestartsManagedServiceAfterReleasingInstallLock(t *testing
 			}
 			return nil
 		},
-		func(_ context.Context, runtimeDir string) error {
+		wait: func(_ context.Context, runtimeDir string) error {
 			waited++
 			if runtimeDir != profile.RuntimeDir {
 				t.Fatalf("waited for wrong service runtime %q", runtimeDir)
 			}
 			return nil
-		})
+		}})
 	if !errors.Is(err, cause) || !lock.closed || started != 1 || waited != 1 {
 		t.Fatalf("recovery abort cleanup incomplete: err=%v closed=%v starts=%d waits=%d", err, lock.closed, started, waited)
 	}

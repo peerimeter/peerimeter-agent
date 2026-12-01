@@ -32,7 +32,7 @@ func TestCheckUpdateJSON(t *testing.T) {
 			defer server.Close()
 
 			var out strings.Builder
-			if err := checkForUpgradeAt(context.Background(), &out, "never", true, true, server.URL, server.Client()); err != nil {
+			if err := checkForUpgradeAt(updateCheckOptions{ctx: context.Background(), out: &out, color: "never", reportCurrent: true, jsonOutput: true, endpoint: server.URL, client: server.Client()}); err != nil {
 				t.Fatal(err)
 			}
 			var result updateCheckResult
@@ -59,7 +59,7 @@ func TestCheckUpdateConsoleBoxRecommendsSelfUpdate(t *testing.T) {
 	defer server.Close()
 
 	var out strings.Builder
-	if err := checkForUpgradeAt(context.Background(), &out, "never", true, false, server.URL, server.Client()); err != nil {
+	if err := checkForUpgradeAt(updateCheckOptions{ctx: context.Background(), out: &out, color: "never", reportCurrent: true, endpoint: server.URL, client: server.Client()}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "Update available") || !strings.Contains(out.String(), "peerimeter-agent self-update") {

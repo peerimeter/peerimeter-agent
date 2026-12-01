@@ -80,7 +80,7 @@ func ExecuteWithEnvironment(ctx context.Context, args []string, out, errOut io.W
 		writeCLIError(errOut, format, err)
 		return 2
 	}
-	return executeWithEnvironment(ctx, args, out, errOut, backend, settings)
+	return executeWithEnvironment(executionOptions{ctx: ctx, args: args, out: out, errOut: errOut, backend: backend, settings: settings})
 }
 
 func requestedJSONOutput(args []string) bool {
@@ -117,9 +117,20 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer, backend 
 		_, _ = io.WriteString(errOut, err.Error()+"\n")
 		return 2
 	}
-	return executeWithEnvironment(ctx, args, out, errOut, backend, settings)
+	return executeWithEnvironment(executionOptions{ctx: ctx, args: args, out: out, errOut: errOut, backend: backend, settings: settings})
 }
-func executeWithEnvironment(ctx context.Context, args []string, out, errOut io.Writer, backend platform.Backend, settings config.Environment) int {
+
+type executionOptions struct {
+	ctx      context.Context
+	args     []string
+	out      io.Writer
+	errOut   io.Writer
+	backend  platform.Backend
+	settings config.Environment
+}
+
+func executeWithEnvironment(options executionOptions) int {
+	ctx, args, out, errOut, backend, settings := options.ctx, options.args, options.out, options.errOut, options.backend, options.settings
 	app := &application{out: out, promptOut: errOut, in: os.Stdin, backend: backend}
 	root := newRootCommand(app)
 	root.SetArgs(args)

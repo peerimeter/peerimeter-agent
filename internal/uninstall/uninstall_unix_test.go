@@ -251,7 +251,7 @@ func TestPurgeDoesNotRecursivelyDeleteUnapprovedChild(t *testing.T) {
 	defer root.Close()
 	removed := []string{}
 	approved := map[string]bool{purgeDir: true, approvedFile: true}
-	err = removeApprovedTree(root, "cache", rootPath, approved, true, &removed)
+	err = removeApprovedTree(approvedTreeOptions{root: root, name: "cache", rootPath: rootPath, approved: approved, enforceApproved: true, removed: &removed})
 	if err == nil || !strings.Contains(err.Error(), "purge contents changed after confirmation") {
 		t.Fatalf("purge accepted an unapproved child: %v", err)
 	}
