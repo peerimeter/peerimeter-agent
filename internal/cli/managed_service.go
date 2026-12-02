@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
 	"github.com/peerimeter/peerimeter-agent/internal/secret"
 	"github.com/peerimeter/peerimeter-agent/internal/serviceapi"
@@ -25,12 +26,13 @@ type serviceConfigOptions struct {
 }
 
 func managedNetworkIDs(stateDir string) ([]string, error) {
-	entries, err := os.ReadDir(filepath.Join(stateDir, "managed"))
+	managedDir := filepath.Join(stateDir, "managed")
+	entries, err := os.ReadDir(managedDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, errors.New("cannot read managed network credentials")
+		return nil, diagnostic.WithResource(errors.New("cannot read managed network credentials"), managedDir, "operation=read_directory; reason="+managedReadReason(err))
 	}
 	var networks []string
 	for _, entry := range entries {
@@ -51,10 +53,13 @@ func readManagedNetworkMetadata(stateDir, networkID string) (managedNetworkMetad
 	metadataPath := filepath.Join(stateDir, "managed", networkID+".yaml")
 	data, err := secret.ReadProtectedText(metadataPath, maxCredentialFileBytes)
 	if err != nil {
-		return metadata, errors.New("managed service metadata is unavailable; rejoin this network or supply --api-url")
+		return metadata, diagnostic.WithResource(errors.New("managed service metadata is unavailable; rejoin this network or supply --api-url"), metadataPath, "operation=read; reason=missing_or_unsafe_file")
 	}
-	if yaml.Unmarshal([]byte(data), &metadata) != nil || metadata.Version != 1 || metadata.NetworkID != networkID {
-		return managedNetworkMetadata{}, errors.New("managed service metadata is invalid; rejoin this network")
+	if err := yaml.Unmarshal([]byte(data), &metadata); err != nil {
+		return managedNetworkMetadata{}, diagnostic.WithResource(errors.New("managed service metadata is invalid; rejoin this network"), metadataPath, "operation=decode")
+	}
+	if metadata.Version != 1 || metadata.NetworkID != networkID {
+		return managedNetworkMetadata{}, diagnostic.WithResource(errors.New("managed service metadata is invalid; rejoin this network"), metadataPath, "operation=validate")
 	}
 	return metadata, nil
 }
@@ -75,7 +80,8 @@ func managedServiceClient(options serviceConfigOptions, layout paths.Layout) (*s
 	}
 	token, err := secret.ReadProtectedText(filepath.Join(layout.StateDir, "managed", options.networkID+".token"), maxCredentialFileBytes)
 	if err != nil {
-		return nil, errors.New("managed network credential is unavailable; run join before syncing")
+		tokenPath := filepath.Join(layout.StateDir, "managed", options.networkID+".token")
+		return nil, diagnostic.WithResource(errors.New("managed network credential is unavailable; run join before syncing"), tokenPath, "operation=read; reason=missing_or_unsafe_file")
 	}
 	bundle := serviceapi.JoinBundle{Version: 1, APIURL: apiURL, NetworkID: options.networkID, EnrollmentToken: strings.TrimSpace(token)}
 	encoded, err := json.Marshal(bundle)
@@ -87,6 +93,15 @@ func managedServiceClient(options serviceConfigOptions, layout paths.Layout) (*s
 		return nil, err
 	}
 	return serviceapi.NewWithDebug(validated, options.debug), nil
+}
+
+func managedReadReason(err error) string {
+	switch {
+	case errors.Is(err, os.ErrPermission):
+		return "permission_denied"
+	default:
+		return "filesystem_error"
+	}
 }
 
 func saveManagedNetworkMetadata(stateDir string, metadata managedNetworkMetadata) error {

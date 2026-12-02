@@ -780,6 +780,12 @@ errors include the conflicting IP:port and peer indexes to identify the
 collision. Other config values and private key contents remain excluded from
 validation errors.
 
+Command-line input errors distinguish unknown commands, unknown flags, and
+unexpected positional arguments without echoing the supplied input. Managed
+state read and metadata decode errors keep their normal messages concise; with
+`--debug`, they include the affected path and a safe operation/reason category,
+never credential contents or YAML values.
+
 ## Verification
 
 ### Local checks

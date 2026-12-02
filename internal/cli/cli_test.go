@@ -445,15 +445,19 @@ func TestCobraHelpAndCompletion(t *testing.T) {
 		t.Fatalf("missing required flag should show help and preserve the error: %d %q %q", code, out, err)
 	}
 	code, out, err = invoke(t, "service", "unknown-action")
-	if code == 0 || out != "" || !strings.Contains(err, "unknown subcommand") {
+	if code == 0 || out != "" || !strings.Contains(err, "unknown subcommand") || strings.Contains(err, "unknown-action") {
 		t.Fatalf("unknown service action should fail without help: %d %q %q", code, out, err)
 	}
 	code, out, err = invoke(t, "unknown-command")
-	if code == 0 || out != "" || !strings.Contains(err, "invalid command or arguments") {
+	if code == 0 || out != "" || !strings.Contains(err, "unknown command") || strings.Contains(err, "unknown-command") {
 		t.Fatalf("unknown command should preserve its error without help: %d %q %q", code, out, err)
 	}
+	code, out, err = invoke(t, "--not-a-real-flag", "FLAG-SECRET")
+	if code == 0 || out != "" || !strings.Contains(err, "unknown flag") || strings.Contains(err, "FLAG-SECRET") {
+		t.Fatalf("unknown flag should be distinct without echoing input: %d %q %q", code, out, err)
+	}
 	code, _, err = invoke(t, "version", "SECRET-POSITIONAL")
-	if code == 0 || strings.Contains(err, "SECRET") {
+	if code == 0 || !strings.Contains(err, "unexpected positional arguments") || strings.Contains(err, "SECRET") {
 		t.Fatal("positional error leaked input")
 	}
 }

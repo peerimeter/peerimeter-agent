@@ -34,6 +34,12 @@ type application struct {
 	color      string
 }
 
+var (
+	errUnknownFlag           = errors.New("unknown flag; use --help")
+	errInvalidCommandFlags   = errors.New("invalid command flags; use --help")
+	errUnexpectedPositionals = errors.New("unexpected positional arguments; use --help")
+)
+
 func (app *application) handle(f func(*cobra.Command) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, _ []string) error { app.ran = true; return f(cmd) }
 }
@@ -58,7 +64,7 @@ func (app *application) handleResponse(f func(*cobra.Command) error) func(*cobra
 }
 func noArguments(_ *cobra.Command, args []string) error {
 	if len(args) != 0 {
-		return errors.New("unexpected positional arguments")
+		return errUnexpectedPositionals
 	}
 	return nil
 }
@@ -173,7 +179,7 @@ func executeWithEnvironment(options executionOptions) int {
 		if isMissingRequiredInput(err) {
 			showCommandHelpForMissingInput(root, args, err)
 		} else {
-			err = errors.New("invalid command or arguments; use --help")
+			err = conciseCommandError(err)
 		}
 	}
 	format := settings.LogFormat
@@ -207,6 +213,16 @@ func executeWithEnvironment(options executionOptions) int {
 		return 3
 	}
 	return 1
+}
+
+func conciseCommandError(err error) error {
+	if strings.HasPrefix(err.Error(), "unknown command ") {
+		return errors.New("unknown command; use --help")
+	}
+	if errors.Is(err, errUnknownFlag) || errors.Is(err, errInvalidCommandFlags) || errors.Is(err, errUnexpectedPositionals) {
+		return err
+	}
+	return errors.New("invalid command or arguments; use --help")
 }
 
 func showCommandHelpForMissingInput(root *cobra.Command, args []string, executeErr error) {
@@ -282,7 +298,12 @@ Use "peerimeter-agent info" to view environment variables and resolved directori
 		defaultHelp(cmd, args)
 	})
 	root.SetErr(io.Discard)
-	root.SetFlagErrorFunc(func(*cobra.Command, error) error { return errors.New("invalid command flags; use --help") })
+	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		if strings.HasPrefix(err.Error(), "unknown flag:") {
+			return errUnknownFlag
+		}
+		return errInvalidCommandFlags
+	})
 	helpCommand := &cobra.Command{Use: "help [command]", Short: "Show command help", RunE: func(_ *cobra.Command, args []string) error {
 		app.ran = true
 		if showHidden && len(args) == 0 {
@@ -315,7 +336,7 @@ func requireSubcommandAction(command *cobra.Command, app *application) {
 		command.RunE = func(cmd *cobra.Command, args []string) error {
 			app.ran = true
 			if len(args) > 0 {
-				return errors.New("unknown subcommand")
+				return errors.New("unknown subcommand; use --help")
 			}
 			if err := cmd.Help(); err != nil {
 				return err
