@@ -100,17 +100,29 @@ jobs:
         id: linux
         run: |
           sudo bash scripts/ci/linux-agent.sh "$RUNNER_TEMP/$AGENT_EXE"
+          CGO_ENABLED=0 go test -c -mod=readonly -o "$RUNNER_TEMP/platform-userspace-stun.test" ./internal/platform
+          sudo env PEERIMETER_NATIVE_USERSPACE_STUN_TEST=1 "$RUNNER_TEMP/platform-userspace-stun.test" -test.run '^TestNativeUserspaceSessionProbesSTUNFromWireGuardPort$' -test.timeout=60s -test.v
+          sudo env PEERIMETER_WG_ENGINE=userspace bash scripts/ci/linux-userspace-agents.sh "$RUNNER_TEMP/$AGENT_EXE"
           go test -c -mod=readonly -o "$RUNNER_TEMP/endpoint-recovery.test" ./internal/agent
           sudo env PEERIMETER_NATIVE_ENDPOINT_TEST=1 "$RUNNER_TEMP/endpoint-recovery.test" -test.run '^TestNativeLinuxEndpointRecovery$' -test.timeout=75s -test.v
       - name: macOS agent traffic and launchd lifecycle
         if: runner.os == 'macOS'
         id: macos
-        run: sudo bash scripts/ci/macos-agent.sh "$RUNNER_TEMP/$AGENT_EXE" "$RUNNER_TEMP/$PROBE_EXE"
+        run: |
+          sudo bash scripts/ci/macos-agent.sh "$RUNNER_TEMP/$AGENT_EXE" "$RUNNER_TEMP/$PROBE_EXE"
+          CGO_ENABLED=0 go test -c -mod=readonly -o "$RUNNER_TEMP/platform-userspace-stun.test" ./internal/platform
+          sudo env PEERIMETER_NATIVE_USERSPACE_STUN_TEST=1 "$RUNNER_TEMP/platform-userspace-stun.test" -test.run '^TestNativeUserspaceSessionProbesSTUNFromWireGuardPort$' -test.timeout=60s -test.v
       - name: Windows agent traffic and SCM lifecycle
         if: runner.os == 'Windows'
         id: windows
         shell: pwsh
-        run: ./scripts/ci/windows-agent.ps1 -Agent "$env:RUNNER_TEMP/$env:AGENT_EXE" -Helper "$env:RUNNER_TEMP/$env:PROBE_EXE"
+        run: |
+          ./scripts/ci/windows-agent.ps1 -Agent "$env:RUNNER_TEMP/$env:AGENT_EXE" -Helper "$env:RUNNER_TEMP/$env:PROBE_EXE"
+          $env:CGO_ENABLED = '0'
+          go test -c -mod=readonly -o "$env:RUNNER_TEMP/platform-userspace-stun.test.exe" ./internal/platform
+          $env:PEERIMETER_NATIVE_USERSPACE_STUN_TEST = '1'
+          & "$env:RUNNER_TEMP/platform-userspace-stun.test.exe" -test.run '^TestNativeUserspaceSessionProbesSTUNFromWireGuardPort$' -test.timeout=60s -test.v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Record native agent evidence
         if: always()
         env:
