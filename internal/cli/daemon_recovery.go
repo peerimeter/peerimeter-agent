@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"log/slog"
 	"math/rand/v2"
@@ -243,6 +244,10 @@ func (loop *daemonRecovery) checkPublicIPWith(ctx context.Context, now time.Time
 }
 
 func (loop *daemonRecovery) reportHealth(ctx context.Context, snapshot platform.Snapshot, now time.Time) {
+	if !peerHealthSnapshotIsReportable(snapshot) {
+		return
+	}
+
 	report := serviceapi.PeerHealthReport{Version: 1, PublicKey: snapshot.PublicKey, ObservedAt: now.UTC(), Paths: []serviceapi.PeerPathReport{}}
 	var events []serviceapi.AuditEvent
 	states := make(map[string]string)
@@ -283,6 +288,24 @@ func (loop *daemonRecovery) reportHealth(ctx context.Context, snapshot platform.
 		if len(loop.pendingHealth) == 0 {
 			loop.pendingHealth = nil
 		}
+	}
+}
+
+func peerHealthSnapshotIsReportable(snapshot platform.Snapshot) bool {
+	if !peerHealthSnapshotIsActive(snapshot) {
+		return false
+	}
+	key, err := base64.StdEncoding.Strict().DecodeString(snapshot.PublicKey)
+	return err == nil && len(key) == 32 && !config.IsAllZeroKey(key) &&
+		snapshot.PublicKey == base64.StdEncoding.EncodeToString(key)
+}
+
+func peerHealthSnapshotIsActive(snapshot platform.Snapshot) bool {
+	switch snapshot.State {
+	case "running", "connected", "up":
+		return true
+	default:
+		return false
 	}
 }
 
