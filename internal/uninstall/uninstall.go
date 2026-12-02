@@ -312,7 +312,7 @@ func xdgDirectory(environmentName, fallback string) string {
 		return fallback
 	}
 	if !filepath.IsAbs(value) {
-		return ""
+		return fallback
 	}
 	return filepath.Clean(value)
 }
