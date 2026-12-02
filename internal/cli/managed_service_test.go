@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -84,19 +85,17 @@ func mustStat(t *testing.T, path string) os.FileInfo {
 }
 
 func TestManagedNetworkReadErrorsIncludeSafeDebugContext(t *testing.T) {
-	stateDir := t.TempDir()
-	managedDir := filepath.Join(stateDir, "managed")
-	if err := os.WriteFile(managedDir, []byte("not a directory"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	_, err := managedNetworkIDs(stateDir)
+	managedDir := filepath.Join(t.TempDir(), "managed")
+	err := managedNetworkDirectoryError(managedDir, os.ErrPermission)
 	if err == nil || err.Error() != "cannot read managed network credentials" {
-		t.Fatalf("managedNetworkIDs() error = %v", err)
+		t.Fatalf("managed network directory error = %v", err)
 	}
 	resource, detail, ok := diagnostic.Resource(err)
-	if !ok || resource != managedDir || !strings.Contains(detail, "operation=read_directory") || !strings.Contains(detail, "reason=filesystem_error") {
-		t.Fatalf("managedNetworkIDs() diagnostic = %q, %q, %v", resource, detail, ok)
+	if !ok || resource != managedDir || !strings.Contains(detail, "operation=read_directory") || !strings.Contains(detail, "reason=permission_denied") {
+		t.Fatalf("managed network directory diagnostic = %q, %q, %v", resource, detail, ok)
+	}
+	if got := managedReadReason(errors.New("unexpected filesystem failure")); got != "filesystem_error" {
+		t.Fatalf("managedReadReason() = %q, want filesystem_error", got)
 	}
 }
 
