@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"net/netip"
 	"testing"
@@ -88,6 +89,34 @@ func TestObservedEndpointRequiresVerifiedHealthyPath(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPeerHealthReportsRequireAnActiveSnapshot(t *testing.T) {
+	publicKey := make([]byte, 32)
+	publicKey[0] = 1
+	validPublicKey := base64.StdEncoding.EncodeToString(publicKey)
+	zeroPublicKey := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	for _, test := range []struct {
+		name     string
+		snapshot platform.Snapshot
+		want     bool
+	}{
+		{name: "connected", snapshot: platform.Snapshot{State: "connected", PublicKey: validPublicKey}, want: true},
+		{name: "running", snapshot: platform.Snapshot{State: "running", PublicKey: validPublicKey}, want: true},
+		{name: "legacy up", snapshot: platform.Snapshot{State: "up", PublicKey: validPublicKey}, want: true},
+		{name: "disconnected", snapshot: platform.Snapshot{State: "disconnected", PublicKey: validPublicKey}},
+		{name: "missing identity", snapshot: platform.Snapshot{State: "connected"}},
+		{name: "zero key", snapshot: platform.Snapshot{State: "connected", PublicKey: zeroPublicKey}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := peerHealthSnapshotIsReportable(test.snapshot); got != test.want {
+				t.Fatalf("peer health snapshot reportable = %t, want %t", got, test.want)
+			}
+		})
+	}
+
+	loop := daemonRecovery{}
+	loop.reportHealth(context.Background(), platform.Snapshot{State: "disconnected"}, time.Now())
 }
 
 func TestPublicIPChangeSchedulesListenPortRefresh(t *testing.T) {
