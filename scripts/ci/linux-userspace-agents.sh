@@ -113,6 +113,36 @@ link = json.loads(subprocess.check_output([
 assert link.get('linkinfo', {}).get('info_kind') == 'tun', 'Agent did not create a userspace TUN interface'
 PY
 done
+
+wait_for_handshake() {
+  local side=$1 namespace=$2 runtime=$3 output=$4 deadline=$((SECONDS + 40))
+  while (( SECONDS < deadline )); do
+    if timeout 5s ip netns exec "$namespace" "$agent" wg --json --runtime-dir "$runtime" >"$output" 2>/dev/null &&
+      python3 - "$output" <<'PY'
+import datetime, json, sys
+try:
+    peers = json.load(open(sys.argv[1]))
+    peer = peers[0]
+    handshake = datetime.datetime.fromisoformat(peer['last_handshake'].replace('Z', '+00:00'))
+    age = (datetime.datetime.now(datetime.timezone.utc) - handshake).total_seconds()
+    ready = 0 <= age < 120 and peer['received_bytes'] > 0 and peer['sent_bytes'] > 0
+except (IndexError, KeyError, TypeError, ValueError):
+    ready = False
+sys.exit(0 if ready else 1)
+PY
+    then
+      return 0
+    fi
+    sleep 0.5
+  done
+  echo "Userspace WireGuard handshake did not become active for $side." >&2
+  cat "$output" >&2
+  return 1
+}
+
+wait_for_handshake left "$left" "$work/left-runtime" "$work/left-peers.json"
+wait_for_handshake right "$right" "$work/right-runtime" "$work/right-peers.json"
+
 timeout 20s ip netns exec "$left" ping -n -q -c 3 -W 2 10.80.0.2
 timeout 20s ip netns exec "$right" ping -n -q -c 3 -W 2 10.80.0.1
 
