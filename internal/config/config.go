@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -76,12 +77,13 @@ func Load(path string) (Config, error) {
 		return cfg, diagnostic.Wrap(errors.New("static config exceeds 1 MiB"))
 	}
 	if err := checkYAML(data); err != nil {
-		return cfg, diagnostic.Wrap(err)
+		return cfg, diagnostic.Wrap(diagnostic.WithResource(err, path, yamlErrorLocation(err)))
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(&cfg); err != nil {
-		return Config{}, diagnostic.Wrap(fmt.Errorf("decode static YAML config %q (check field names and value types)", path))
+		message := "decode static YAML config (check field names and value types)"
+		return Config{}, diagnostic.Wrap(diagnostic.WithResource(errors.New(message), path, yamlErrorLocation(err)))
 	}
 	var extra any
 	if err := dec.Decode(&extra); err != io.EOF {
@@ -293,7 +295,7 @@ func checkYAML(data []byte) error {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	var document yaml.Node
 	if err := decoder.Decode(&document); err != nil {
-		return errors.New("static config contains invalid YAML")
+		return &yamlPositionError{err: errors.New("static config contains invalid YAML"), line: yamlErrorLine(err)}
 	}
 	if len(document.Content) != 1 || document.Content[0].Kind != yaml.MappingNode {
 		return bad
@@ -301,7 +303,7 @@ func checkYAML(data []byte) error {
 	var walk func(*yaml.Node, int, string) error
 	walk = func(node *yaml.Node, depth int, path string) error {
 		if depth > 32 || node.Kind == yaml.AliasNode || node.Tag == "!!null" {
-			return bad
+			return atYAMLNode(bad, node)
 		}
 		switch node.Kind {
 		case yaml.MappingNode:
@@ -309,7 +311,7 @@ func checkYAML(data []byte) error {
 			for i := 0; i+1 < len(node.Content); i += 2 {
 				key, value := node.Content[i], node.Content[i+1]
 				if key.Kind != yaml.ScalarNode || key.Tag != "!!str" || seen[key.Value] || key.Value == "<<" {
-					return bad
+					return atYAMLNode(bad, key)
 				}
 				seen[key.Value] = true
 				childPath := key.Value
@@ -319,11 +321,11 @@ func checkYAML(data []byte) error {
 				switch childPath {
 				case "version", "interface.listen_port", "peers.persistent_keepalive_seconds":
 					if value.Kind != yaml.ScalarNode || value.Tag != "!!int" {
-						return errors.New("static config contains an invalid integer field")
+						return atYAMLNode(errors.New("static config contains an invalid integer field"), value)
 					}
 				}
 				if childPath == "interface.name" && (value.Kind != yaml.ScalarNode || value.Tag != "!!str" || value.Value == "") {
-					return errors.New("static config contains an invalid interface.name")
+					return atYAMLNode(errors.New("static config contains an invalid interface.name"), value)
 				}
 				if err := walk(value, depth+1, childPath); err != nil {
 					return err
@@ -339,4 +341,46 @@ func checkYAML(data []byte) error {
 		return nil
 	}
 	return walk(document.Content[0], 0, "")
+}
+
+type yamlPositionError struct {
+	err          error
+	line, column int
+}
+
+func (e yamlPositionError) Error() string { return e.err.Error() }
+
+func atYAMLNode(err error, node *yaml.Node) error {
+	return &yamlPositionError{err: err, line: node.Line, column: node.Column}
+}
+
+func yamlErrorLocation(err error) string {
+	var position *yamlPositionError
+	if errors.As(err, &position) {
+		if position.line > 0 && position.column > 0 {
+			return fmt.Sprintf("YAML line %d, column %d", position.line, position.column)
+		}
+		if position.line > 0 {
+			return fmt.Sprintf("YAML line %d", position.line)
+		}
+	}
+	if line := yamlErrorLine(err); line > 0 {
+		return fmt.Sprintf("YAML line %d", line)
+	}
+	return ""
+}
+
+func yamlErrorLine(err error) int {
+	message := err.Error()
+	start := strings.Index(message, "line ")
+	if start < 0 {
+		return 0
+	}
+	start += len("line ")
+	end := strings.IndexByte(message[start:], ':')
+	if end < 0 {
+		return 0
+	}
+	line, _ := strconv.Atoi(message[start : start+end])
+	return line
 }
