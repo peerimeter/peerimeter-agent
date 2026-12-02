@@ -32,7 +32,7 @@ func managedNetworkIDs(stateDir string) ([]string, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, diagnostic.WithResource(errors.New("cannot read managed network credentials"), managedDir, "operation=read_directory; reason="+managedReadReason(err))
+		return nil, managedNetworkDirectoryError(managedDir, err)
 	}
 	var networks []string
 	for _, entry := range entries {
@@ -93,6 +93,10 @@ func managedServiceClient(options serviceConfigOptions, layout paths.Layout) (*s
 		return nil, err
 	}
 	return serviceapi.NewWithDebug(validated, options.debug), nil
+}
+
+func managedNetworkDirectoryError(path string, err error) error {
+	return diagnostic.WithResource(errors.New("cannot read managed network credentials"), path, "operation=read_directory; reason="+managedReadReason(err))
 }
 
 func managedReadReason(err error) string {
