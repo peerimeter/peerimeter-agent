@@ -4,8 +4,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
+	"github.com/peerimeter/peerimeter-agent/internal/paths"
 	"github.com/peerimeter/peerimeter-agent/internal/secret"
 )
 
@@ -78,4 +81,71 @@ func mustStat(t *testing.T, path string) os.FileInfo {
 		t.Fatal(err)
 	}
 	return info
+}
+
+func TestManagedNetworkReadErrorsIncludeSafeDebugContext(t *testing.T) {
+	stateDir := t.TempDir()
+	managedDir := filepath.Join(stateDir, "managed")
+	if err := os.WriteFile(managedDir, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := managedNetworkIDs(stateDir)
+	if err == nil || err.Error() != "cannot read managed network credentials" {
+		t.Fatalf("managedNetworkIDs() error = %v", err)
+	}
+	resource, detail, ok := diagnostic.Resource(err)
+	if !ok || resource != managedDir || !strings.Contains(detail, "operation=read_directory") || !strings.Contains(detail, "reason=filesystem_error") {
+		t.Fatalf("managedNetworkIDs() diagnostic = %q, %q, %v", resource, detail, ok)
+	}
+}
+
+func TestManagedMetadataDecodeErrorDoesNotExposeYAMLValues(t *testing.T) {
+	stateDir := t.TempDir()
+	managedDir := filepath.Join(stateDir, "managed")
+	if err := os.Mkdir(managedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	metadataPath := filepath.Join(managedDir, "home.yaml")
+	if err := os.WriteFile(metadataPath, []byte("version: [PRIVATE-YAML-VALUE\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := readManagedNetworkMetadata(stateDir, "home")
+	if err == nil || err.Error() != "managed service metadata is invalid; rejoin this network" {
+		t.Fatalf("readManagedNetworkMetadata() error = %v", err)
+	}
+	if strings.Contains(err.Error(), "PRIVATE-YAML-VALUE") {
+		t.Fatalf("metadata error leaked a YAML value: %v", err)
+	}
+	resource, detail, ok := diagnostic.Resource(err)
+	if !ok || resource != metadataPath || detail != "operation=decode" {
+		t.Fatalf("metadata diagnostic = %q, %q, %v", resource, detail, ok)
+	}
+}
+
+func TestManagedMetadataReadErrorIncludesPathWithoutSecret(t *testing.T) {
+	stateDir := t.TempDir()
+	metadataPath := filepath.Join(stateDir, "managed", "home.yaml")
+	_, err := readManagedNetworkMetadata(stateDir, "home")
+	if err == nil || strings.Contains(err.Error(), metadataPath) {
+		t.Fatalf("metadata read error should stay concise: %v", err)
+	}
+	resource, detail, ok := diagnostic.Resource(err)
+	if !ok || resource != metadataPath || detail != "operation=read; reason=missing_or_unsafe_file" {
+		t.Fatalf("metadata diagnostic = %q, %q, %v", resource, detail, ok)
+	}
+}
+
+func TestManagedCredentialReadErrorIncludesPathWithoutToken(t *testing.T) {
+	stateDir := t.TempDir()
+	tokenPath := filepath.Join(stateDir, "managed", "home.token")
+	_, err := managedServiceClient(serviceConfigOptions{networkID: "home", apiURL: "https://service.example"}, paths.Layout{StateDir: stateDir})
+	if err == nil || err.Error() != "managed network credential is unavailable; run join before syncing" || strings.Contains(err.Error(), tokenPath) {
+		t.Fatalf("credential read error should stay concise: %v", err)
+	}
+	resource, detail, ok := diagnostic.Resource(err)
+	if !ok || resource != tokenPath || detail != "operation=read; reason=missing_or_unsafe_file" {
+		t.Fatalf("credential diagnostic = %q, %q, %v", resource, detail, ok)
+	}
 }
