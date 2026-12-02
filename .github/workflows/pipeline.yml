@@ -121,7 +121,7 @@ jobs:
           $env:CGO_ENABLED = '0'
           go test -c -mod=readonly -o "$env:RUNNER_TEMP/platform-userspace-stun.test.exe" ./internal/platform
           $env:PEERIMETER_NATIVE_USERSPACE_STUN_TEST = '1'
-          & "$env:RUNNER_TEMP/platform-userspace-stun.test.exe" -test.run '^TestNativeUserspaceSessionProbesSTUNFromWireGuardPort$' -test.timeout=60s -test.v
+          & "$env:RUNNER_TEMP/platform-userspace-stun.test.exe" '-test.run=^TestNativeUserspaceSessionProbesSTUNFromWireGuardPort$' '-test.timeout=60s' '-test.v'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Record native agent evidence
         if: always()
