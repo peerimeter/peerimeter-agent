@@ -208,6 +208,14 @@ func makePlan(inv installstate.Inventory, purge bool) removalPlan {
 	}
 	seen := map[string]bool{}
 	dirs := map[string]bool{inv.InstallDir: true, inv.DocDir: true, inv.DataDir: true, inv.LockDir: true}
+	if purge {
+		for _, dir := range defaultUserDataDirs(inv.InstallDir) {
+			dirs[dir] = true
+			if !contains(p.PurgeDirs, dir) {
+				p.PurgeDirs = append(p.PurgeDirs, dir)
+			}
+		}
+	}
 	if root := windowsInstallerResourceRoot(inv); root != "" {
 		// Remove empty containers from the verified default ProgramData layout.
 		// The helper checks each directory is empty before deleting it.
@@ -270,6 +278,43 @@ func makePlan(inv installstate.Inventory, purge bool) removalPlan {
 	}
 	sort.Strings(p.PurgePreserve)
 	return p
+}
+
+func defaultUserDataDirs(installDir string) []string {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" || !filepath.IsAbs(home) {
+		return nil
+	}
+	if filepath.Clean(installDir) != filepath.Join(home, ".local", "bin") {
+		return nil
+	}
+	configHome := xdgDirectory("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	stateHome := xdgDirectory("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+	var dirs []string
+	if configHome != "" {
+		dirs = append(dirs, filepath.Join(configHome, "peerimeter-agent"))
+	}
+	if stateHome != "" {
+		dirs = append(dirs, filepath.Join(stateHome, "peerimeter-agent"))
+	}
+	if runtimeHome := xdgDirectory("XDG_RUNTIME_DIR", ""); runtimeHome != "" {
+		dirs = append(dirs, filepath.Join(runtimeHome, "peerimeter-agent"))
+	}
+	return dirs
+}
+
+func xdgDirectory(environmentName, fallback string) string {
+	value := os.Getenv(environmentName)
+	if value == "" {
+		return fallback
+	}
+	if !filepath.IsAbs(value) {
+		return ""
+	}
+	return filepath.Clean(value)
 }
 
 func finalizationResources(plan removalPlan) []string {
