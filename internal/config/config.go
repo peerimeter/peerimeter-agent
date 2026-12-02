@@ -118,7 +118,7 @@ func invalid(field string) error { return fmt.Errorf("invalid static config: %s"
 // Validate checks the complete desired state before any OS changes. Endpoints
 // must be numeric IP:port literals: validation never performs DNS lookups.
 func Validate(cfg Config, targetOS string) error {
-	if targetOS != "linux" && targetOS != "darwin" && targetOS != "windows" {
+	if targetOS != "linux" && targetOS != "darwin" && targetOS != "windows" && targetOS != "android" {
 		return invalid("unsupported operating system")
 	}
 	if cfg.Version != 1 {

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -19,6 +21,7 @@ type recoverySession struct {
 	reads      int
 	verify     bool
 	roamed     string
+	state      string
 }
 
 func (s *recoverySession) Reconcile(_ context.Context, desired platform.Desired) error {
@@ -34,7 +37,11 @@ func (s *recoverySession) Snapshot(context.Context) (platform.Snapshot, error) {
 		s.peer.LastHandshake = time.Now().UTC()
 		s.peer.Endpoint = s.roamed
 	}
-	return platform.Snapshot{State: "running", ListenPort: 51820, Peers: []platform.PeerState{s.peer}}, nil
+	state := s.state
+	if state == "" {
+		state = "running"
+	}
+	return platform.Snapshot{State: state, ListenPort: 51820, Peers: []platform.PeerState{s.peer}}, nil
 }
 
 func TestRecoveryProbeWritesFromTunnelAddress(t *testing.T) {
@@ -70,11 +77,10 @@ func TestProbeListenPortRestoresManagedSession(t *testing.T) {
 				Version: 1, Mode: "static", Network: config.Network{ID: "mesh", Name: "Mesh"},
 				Interface: config.Interface{PrivateKeyFile: "test.key", ListenPort: int(port), Address: []string{"10.216.254.1/32"}},
 			}}
-			backend := &listenPortProbeBackend{failStart: test.secondStartFails, failClose: test.closeFails}
-			initial, err := backend.Start(context.Background(), desired)
-			if err != nil {
-				t.Fatal(err)
-			}
+			backend := &listenPortProbeBackend{failClose: test.closeFails}
+			initial := startListenPortProbeSession(t, backend, &desired)
+			port = uint16(desired.Config.Interface.ListenPort)
+			backend.failStart = test.secondStartFails
 			runner := &managedRunner{backend: backend, session: initial, currentDesired: desired, desired: desired}
 			defer runner.closeSession(context.Background())
 
@@ -123,6 +129,180 @@ func TestProbeListenPortRestoresManagedSession(t *testing.T) {
 	}
 }
 
+func TestEnsureSessionReloadsCorrectedListenPortBeforeRetry(t *testing.T) {
+	stalePort := availableAgentUDPPort(t)
+	correctedPort := availableAgentUDPPort(t)
+	for correctedPort == stalePort {
+		correctedPort = availableAgentUDPPort(t)
+	}
+	stale := probeDesired(stalePort)
+	corrected := probeDesired(correctedPort)
+	backend := &listenPortProbeBackend{failStart: true}
+	runner := &managedRunner{
+		backend: backend, desired: stale, currentDesired: stale, sessionNeedsRestart: true,
+		reload: func(context.Context) (platform.Desired, error) { return corrected, nil },
+	}
+
+	if err := runner.ensureSessionLocked(context.Background()); err == nil {
+		t.Fatal("first restart did not report the failed refreshed-config start")
+	}
+	if runner.session == nil || runner.sessionNeedsRestart {
+		t.Fatalf("current config was not restored after refreshed start failure: session=%v restartNeeded=%t", runner.session != nil, runner.sessionNeedsRestart)
+	}
+	if got := runner.session.(*listenPortProbeSession).port; got != int(stalePort) {
+		t.Fatalf("restored listen port = %d, want current port %d", got, stalePort)
+	}
+	if err := runner.closeSession(context.Background()); err != nil {
+		t.Fatalf("close restored current session before retry: %v", err)
+	}
+	runner.session = nil
+	runner.sessionNeedsRestart = true
+	if err := runner.ensureSessionLocked(context.Background()); err != nil {
+		t.Fatalf("retry with corrected configuration: %v", err)
+	}
+	defer runner.closeSession(context.Background())
+
+	if got := runner.session.(*listenPortProbeSession).port; got != int(correctedPort) {
+		t.Fatalf("restarted listen port = %d, want %d", got, correctedPort)
+	}
+	if got := runner.currentDesired.Config.Interface.ListenPort; got != int(correctedPort) {
+		t.Fatalf("current listen port = %d, want %d", got, correctedPort)
+	}
+}
+
+func TestEnsureSessionRestoresCurrentDesiredWhenReloadFails(t *testing.T) {
+	listenPort := availableAgentUDPPort(t)
+	desired := probeDesired(listenPort)
+	reloadErr := errors.New("temporary config reload failure")
+	backend := &listenPortProbeBackend{}
+	runner := &managedRunner{
+		backend: backend, desired: desired, currentDesired: desired, sessionNeedsRestart: true,
+		reload: func(context.Context) (platform.Desired, error) { return platform.Desired{}, reloadErr },
+	}
+
+	if err := runner.ensureSessionLocked(context.Background()); !errors.Is(err, reloadErr) {
+		t.Fatalf("ensureSessionLocked() error = %v, want reload error", err)
+	}
+	defer runner.closeSession(context.Background())
+	if runner.session == nil || runner.sessionNeedsRestart || backend.starts != 1 {
+		t.Fatalf("current session was not restored: session=%v restartNeeded=%t starts=%d", runner.session != nil, runner.sessionNeedsRestart, backend.starts)
+	}
+	if got := runner.session.(*listenPortProbeSession).port; got != int(listenPort) {
+		t.Fatalf("restored listen port = %d, want %d", got, listenPort)
+	}
+}
+
+func TestEnsureSessionReservesTimeToRestoreAfterReloadTimeout(t *testing.T) {
+	listenPort := availableAgentUDPPort(t)
+	desired := probeDesired(listenPort)
+	backend := &listenPortProbeBackend{}
+	runner := &managedRunner{
+		backend: backend, desired: desired, currentDesired: desired, sessionNeedsRestart: true,
+		reload: func(ctx context.Context) (platform.Desired, error) {
+			<-ctx.Done()
+			return platform.Desired{}, ctx.Err()
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), restartStartReserve+restartFallbackReserve+time.Second)
+	defer cancel()
+
+	if err := runner.ensureSessionLocked(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ensureSessionLocked() error = %v, want reload timeout", err)
+	}
+	defer runner.closeSession(context.Background())
+	if runner.session == nil || runner.sessionNeedsRestart || backend.starts != 1 {
+		t.Fatalf("fallback restart did not run: session=%v restartNeeded=%t starts=%d", runner.session != nil, runner.sessionNeedsRestart, backend.starts)
+	}
+}
+
+func TestEnsureSessionFallsBackToCurrentDesiredWhenReloadedStartFails(t *testing.T) {
+	currentPort := availableAgentUDPPort(t)
+	reloadedPort := availableAgentUDPPort(t)
+	for reloadedPort == currentPort {
+		reloadedPort = availableAgentUDPPort(t)
+	}
+	current := probeDesired(currentPort)
+	reloaded := probeDesired(reloadedPort)
+	backend := &listenPortProbeBackend{failStart: true}
+	runner := &managedRunner{
+		backend: backend, desired: current, currentDesired: current, sessionNeedsRestart: true,
+		reload: func(context.Context) (platform.Desired, error) { return reloaded, nil },
+	}
+
+	if err := runner.ensureSessionLocked(context.Background()); err == nil || !strings.Contains(err.Error(), "simulated backend restart failure") {
+		t.Fatalf("ensureSessionLocked() error = %v, want the failed refreshed-config start reported", err)
+	}
+	defer runner.closeSession(context.Background())
+	if runner.session == nil || runner.sessionNeedsRestart || backend.starts != 1 {
+		t.Fatalf("current config fallback did not start: session=%v restartNeeded=%t starts=%d", runner.session != nil, runner.sessionNeedsRestart, backend.starts)
+	}
+	if got := runner.session.(*listenPortProbeSession).port; got != int(currentPort) {
+		t.Fatalf("fallback listen port = %d, want current port %d", got, currentPort)
+	}
+}
+
+func TestEnsureSessionDoesNotRetryUnchangedConfiguration(t *testing.T) {
+	listenPort := availableAgentUDPPort(t)
+	desired := probeDesired(listenPort)
+	backend := &listenPortProbeBackend{failStart: true}
+	runner := &managedRunner{
+		backend: backend, desired: desired, currentDesired: desired, sessionNeedsRestart: true,
+		reload: func(context.Context) (platform.Desired, error) { return desired, nil },
+	}
+
+	if err := runner.ensureSessionLocked(context.Background()); err == nil || !strings.Contains(err.Error(), "simulated backend restart failure") {
+		t.Fatalf("ensureSessionLocked() error = %v, want the failed start reported", err)
+	}
+	if runner.session != nil || backend.starts != 0 {
+		t.Fatalf("unchanged configuration was unexpectedly retried: session=%v starts=%d", runner.session != nil, backend.starts)
+	}
+}
+
+func TestPreserveLiveEndpointsClearsRecoveredEndpointWhenPathReturnsToConfig(t *testing.T) {
+	const configured = "198.51.100.2:51820"
+	const recovered = "198.51.100.3:42001"
+	key := [32]byte{1, 2, 3, 4}
+	publicKey := base64.StdEncoding.EncodeToString(key[:])
+	desired := probeDesired(51820)
+	desired.Config.Peers = []config.Peer{{Name: "other", PublicKey: publicKey, Endpoint: configured, AllowedIPs: []string{"10.216.254.2/32"}}}
+	session := &recoverySession{peer: platform.PeerState{PublicKey: publicKey, Endpoint: configured}}
+	runner := &managedRunner{
+		session: session, desired: desired, currentDesired: desired,
+		recovered: map[string]recoveredEndpoint{publicKey: {configured: configured, verified: recovered}},
+	}
+
+	if _, err := runner.preserveLiveEndpointsLocked(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := runner.recovered[publicKey]; exists {
+		t.Fatal("stale recovered endpoint remains after live path returned to configured endpoint")
+	}
+}
+
+func probeDesired(port uint16) platform.Desired {
+	return platform.Desired{Config: config.Config{
+		Version: 1, Mode: "static", Network: config.Network{ID: "mesh", Name: "Mesh"},
+		Interface: config.Interface{PrivateKeyFile: "test.key", ListenPort: int(port), Address: []string{"10.216.254.1/32"}},
+	}}
+}
+
+func startListenPortProbeSession(t *testing.T, backend *listenPortProbeBackend, desired *platform.Desired) platform.Session {
+	t.Helper()
+	const maxBindAttempts = 3
+	for attempt := 0; attempt < maxBindAttempts; attempt++ {
+		session, err := backend.Start(context.Background(), *desired)
+		if err == nil {
+			return session
+		}
+		if !errors.Is(err, syscall.EADDRINUSE) || attempt == maxBindAttempts-1 {
+			t.Fatalf("start test recovery session: %v", err)
+		}
+		desired.Config.Interface.ListenPort = int(availableAgentUDPPort(t))
+	}
+	t.Fatal("could not find an available UDP port for the recovery session")
+	return nil
+}
+
 type listenPortProbeBackend struct {
 	starts    int
 	failStart bool
@@ -133,18 +313,24 @@ func (*listenPortProbeBackend) Inspect(context.Context) (platform.Snapshot, erro
 	return platform.Snapshot{}, nil
 }
 
-func (backend *listenPortProbeBackend) Start(_ context.Context, desired platform.Desired) (platform.Session, error) {
-	backend.starts++
-	if backend.failStart && backend.starts == 2 {
+func (backend *listenPortProbeBackend) Start(ctx context.Context, desired platform.Desired) (platform.Session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if backend.failStart {
+		backend.failStart = false
 		return nil, errors.New("simulated backend restart failure")
 	}
 	listener, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: desired.Config.Interface.ListenPort})
 	if err != nil {
 		return nil, err
 	}
+	backend.starts++
+	closeErr := backend.failClose
+	backend.failClose = false
 	return &listenPortProbeSession{
 		listener: listener, port: desired.Config.Interface.ListenPort,
-		closeErr: backend.failClose && backend.starts == 1,
+		closeErr: closeErr,
 	}, nil
 }
 
@@ -182,12 +368,16 @@ func availableAgentUDPPort(t *testing.T) uint16 {
 func (*recoverySession) Close(context.Context) error { return nil }
 
 func TestEndpointRecoveryCommitsOnlyVerifiedRuntimePath(t *testing.T) {
-	for _, successful := range []bool{false, true} {
-		name := "unverified restores previous endpoint"
-		if successful {
-			name = "verified candidate stays active"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		successful    bool
+		snapshotState string
+	}{
+		{name: "unverified restores previous endpoint", snapshotState: "running"},
+		{name: "verified candidate stays active", successful: true, snapshotState: "running"},
+		{name: "connected Android snapshot verifies candidate", successful: true, snapshotState: "connected"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			const current = "198.51.100.2:51820"
 			const candidate = "198.51.100.3:42001"
 			const roamed = "198.51.100.3:42002"
@@ -198,7 +388,7 @@ func TestEndpointRecoveryCommitsOnlyVerifiedRuntimePath(t *testing.T) {
 				Interface: config.Interface{PrivateKeyFile: "test.key", ListenPort: 51820, Address: []string{"10.216.254.1/32"}},
 				Peers:     []config.Peer{{Name: "other", PublicKey: publicKey, Endpoint: current, AllowedIPs: []string{"10.216.254.2/32"}}},
 			}}
-			session := &recoverySession{verify: successful, roamed: roamed, peer: platform.PeerState{PublicKey: publicKey, Endpoint: current}}
+			session := &recoverySession{verify: test.successful, roamed: roamed, state: test.snapshotState, peer: platform.PeerState{PublicKey: publicKey, Endpoint: current}}
 			runner := &managedRunner{session: session, currentDesired: desired, desired: desired}
 			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 			defer cancel()
@@ -208,7 +398,7 @@ func TestEndpointRecoveryCommitsOnlyVerifiedRuntimePath(t *testing.T) {
 			}
 			result := reports["other"]
 			wantEndpoint, wantState := current, "unverified"
-			if successful {
+			if test.successful {
 				wantEndpoint, wantState = roamed, "verified"
 			}
 			if len(session.reconciled) != 2 || session.reconciled[0] != candidate || session.peer.Endpoint != wantEndpoint || result.Result != wantState {
@@ -220,7 +410,7 @@ func TestEndpointRecoveryCommitsOnlyVerifiedRuntimePath(t *testing.T) {
 			if effective := runner.withRecoveredEndpoints(desired); effective.Config.Peers[0].Endpoint != wantEndpoint {
 				t.Fatalf("effective endpoint after ordinary sync = %q", effective.Config.Peers[0].Endpoint)
 			}
-			if successful && result.Handshake.IsZero() {
+			if test.successful && result.Handshake.IsZero() {
 				t.Fatal("successful attempt has no recorded handshake")
 			}
 		})

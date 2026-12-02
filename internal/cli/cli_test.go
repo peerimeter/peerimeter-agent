@@ -62,6 +62,37 @@ func TestBackendSelectionErrorsHonorJSONFlag(t *testing.T) {
 	}
 }
 
+func TestHelpAndVersionIgnoreInvalidEngineSelection(t *testing.T) {
+	t.Setenv("PEERIMETER_WG_ENGINE", "invalid")
+	for _, args := range [][]string{
+		{"--help"}, {"help"}, {"version"},
+		{"--debug=false", "help", "status"},
+		{"completion", "bash", "--help"},
+		{"status", "--help"}, {"status", "--help=true"}, {"status", "-h=true"}, {"run", "-h"}, {"wg", "--help"},
+	} {
+		code, out, errOut := invoke(t, args...)
+		if code != 0 || errOut != "" {
+			t.Fatalf("%q returned code=%d stderr=%q", args, code, errOut)
+		}
+		if len(out) == 0 {
+			t.Fatalf("%q produced no output", args)
+		}
+	}
+
+	if code, _, errOut := invoke(t, "status"); code != 2 || !strings.Contains(errOut, "PEERIMETER_WG_ENGINE") {
+		t.Fatalf("backend command with invalid engine returned code=%d stderr=%q", code, errOut)
+	}
+	if code, _, errOut := invoke(t, "run", "--help", "--help=false"); code != 2 || !strings.Contains(errOut, "PEERIMETER_WG_ENGINE") {
+		t.Fatalf("command with final help=false returned code=%d stderr=%q", code, errOut)
+	}
+	if code, _, errOut := invoke(t, "status", "--help", "-h=false"); code != 2 || !strings.Contains(errOut, "PEERIMETER_WG_ENGINE") {
+		t.Fatalf("command with final shorthand help=false returned code=%d stderr=%q", code, errOut)
+	}
+	if code, _, errOut := invoke(t, "run", "--config", "--help"); code != 2 || !strings.Contains(errOut, "PEERIMETER_WG_ENGINE") {
+		t.Fatalf("config value that equals --help returned code=%d stderr=%q", code, errOut)
+	}
+}
+
 func TestRequestedJSONOutputUsesPflagBooleanValuesAndLastFlag(t *testing.T) {
 	for _, test := range []struct {
 		args []string

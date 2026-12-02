@@ -135,7 +135,7 @@ func startDarwin(ctx context.Context, d Desired, sharedSTUNBind bool) (Session, 
 		}
 	}
 	if err := dev.Up(); err != nil {
-		return fail(errors.New("cannot activate embedded WireGuard UDP transport"))
+		return fail(fmt.Errorf("cannot activate embedded WireGuard UDP transport: %w", err))
 	}
 	return s, nil
 }

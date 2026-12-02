@@ -73,7 +73,12 @@ func Execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 func ExecuteWithEnvironment(ctx context.Context, args []string, out, errOut io.Writer, settings config.Environment) int {
 	backend, err := platform.SelectBackend(os.Getenv("PEERIMETER_WG_BACKEND"), os.Getenv("TERMUX_APP__PACKAGE_NAME"))
 	if err == nil {
-		backend, err = platform.SelectEngine(os.Getenv("PEERIMETER_WG_ENGINE"), backend)
+		selectedBackend, engineErr := platform.SelectEngine(os.Getenv("PEERIMETER_WG_ENGINE"), backend)
+		if engineErr != nil && !isHelpOrVersionInvocation(args) {
+			err = engineErr
+		} else if engineErr == nil {
+			backend = selectedBackend
+		}
 	}
 	if err != nil {
 		format := settings.LogFormat
@@ -84,6 +89,29 @@ func ExecuteWithEnvironment(ctx context.Context, args []string, out, errOut io.W
 		return 2
 	}
 	return executeWithEnvironment(executionOptions{ctx: ctx, args: args, out: out, errOut: errOut, backend: backend, settings: settings})
+}
+
+func isHelpOrVersionInvocation(args []string) bool {
+	root := newRootCommand(&application{out: io.Discard, promptOut: io.Discard, in: bytes.NewReader(nil)})
+	root.InitDefaultHelpCmd()
+	root.InitDefaultCompletionCmd()
+	initHelpFlags(root)
+	command, commandArgs, err := root.Find(args)
+	if err != nil {
+		return false
+	}
+	if command.ParseFlags(commandArgs) != nil {
+		return false
+	}
+	helpFlag := command.Flags().Lookup("help")
+	return command.Name() == "help" || command.Name() == "version" || helpFlag != nil && helpFlag.Value.String() == "true"
+}
+
+func initHelpFlags(command *cobra.Command) {
+	command.InitDefaultHelpFlag()
+	for _, child := range command.Commands() {
+		initHelpFlags(child)
+	}
 }
 
 func requestedJSONOutput(args []string) bool {

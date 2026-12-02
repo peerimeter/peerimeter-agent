@@ -39,7 +39,7 @@ func TestSharedValidators(t *testing.T) {
 	}
 }
 func TestValidate(t *testing.T) {
-	for _, os := range []string{"linux", "darwin", "windows"} {
+	for _, os := range []string{"linux", "darwin", "windows", "android"} {
 		if err := Validate(fixture(), os); err != nil {
 			t.Fatalf("%s: %v", os, err)
 		}
@@ -125,7 +125,7 @@ func TestValidate(t *testing.T) {
 	if err := Validate(c, "linux"); err != nil {
 		t.Fatal(err)
 	}
-	for _, os := range []string{"darwin", "windows"} {
+	for _, os := range []string{"darwin", "windows", "android"} {
 		if err := Validate(c, os); err == nil {
 			t.Fatalf("accepted Linux override on %s", os)
 		}

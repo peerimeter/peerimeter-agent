@@ -25,6 +25,8 @@ type androidVPNTestRequest struct {
 	NetworkName     string `json:"network_name"`
 	InterfaceName   string `json:"interface_name"`
 	WireGuardConfig string `json:"wireguard_config"`
+	Engine          string `json:"engine"`
+	MTU             int    `json:"mtu"`
 }
 
 func TestAndroidVPNBackendUsesMockedAppSocket(t *testing.T) {
@@ -82,6 +84,23 @@ func TestAndroidVPNBackendUsesMockedAppSocket(t *testing.T) {
 	}
 }
 
+func TestAndroidUserspaceStartRequestsTunnelMTUFromCompanion(t *testing.T) {
+	listener, err := net.Listen("unix", fmt.Sprintf("@peerimeter-vpn-mtu-test-%d", os.Getpid()))
+	if err != nil {
+		t.Fatalf("listen on mocked Android VPN socket: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	requests := serveMockAndroidVPN(t, listener, 1)
+	backend := androidVPNBackend{userspace: true, socketName: listener.Addr().String()}
+	if _, err := backend.send(context.Background(), "START", androidVPNTestDesired(), "session-test"); err != nil {
+		t.Fatalf("send Android userspace START request: %v", err)
+	}
+	request := receiveAndroidVPNTestRequest(t, requests)
+	if request.Operation != "START" || request.Engine != "userspace" || request.MTU != defaultTunnelMTU {
+		t.Fatalf("userspace START tunnel settings = %+v, want engine=userspace and MTU=%d", request, defaultTunnelMTU)
+	}
+}
+
 func TestSelectBackendDetectsNixOnDroid(t *testing.T) {
 	backend, err := SelectBackend("", "com.termux.nix")
 	if err != nil {
@@ -129,6 +148,57 @@ func TestAndroidVPNRejectedStartDoesNotStopAnotherPendingStart(t *testing.T) {
 	}
 	if len(requests) != 0 {
 		t.Fatal("rejected start triggered STOP and could cancel another pending start")
+	}
+}
+
+func TestAndroidVPNReconcileRestoresPreviousTunnelAfterRestartRejection(t *testing.T) {
+	listener, err := net.Listen("unix", fmt.Sprintf("@peerimeter-vpn-restore-test-%d", os.Getpid()))
+	if err != nil {
+		t.Fatalf("listen on mocked Android VPN socket: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	requests := serveMockAndroidVPNWithStartRejection(t, listener, 4, true, false, "pm-next")
+	backend := androidVPNBackend{socketName: listener.Addr().String()}
+	previous := androidVPNTestDesired()
+	next := cloneDesired(previous)
+	next.InterfaceName = "pm-next"
+	session := &androidVPNSession{
+		backend: backend, desired: previous, generation: 42, sessionID: "previous-session", running: true,
+	}
+	androidVPNSessionState.Lock()
+	androidVPNSessionState.active = session.generation
+	androidVPNSessionState.networkID = previous.Config.Network.ID
+	androidVPNSessionState.Unlock()
+	t.Cleanup(func() {
+		androidVPNSessionState.Lock()
+		androidVPNSessionState.active = 0
+		androidVPNSessionState.networkID = ""
+		androidVPNSessionState.Unlock()
+	})
+
+	if err := session.Reconcile(context.Background(), next); err == nil || !strings.Contains(err.Error(), "restart Android VPN") {
+		t.Fatalf("Reconcile() restart error = %v, want the rejected restart reported", err)
+	}
+	if !session.running || session.desired.InterfaceName != previous.InterfaceName || session.sessionID == "previous-session" {
+		t.Fatalf("session after rejected restart = running %t, interface %q, session ID %q; previous tunnel was not restored", session.running, session.desired.InterfaceName, session.sessionID)
+	}
+	for _, expected := range []struct {
+		operation, interfaceName string
+	}{
+		{operation: "STOP"},
+		{operation: "START", interfaceName: next.InterfaceName},
+		{operation: "START", interfaceName: previous.InterfaceName},
+	} {
+		request := receiveAndroidVPNTestRequest(t, requests)
+		if request.Operation != expected.operation || expected.interfaceName != "" && request.InterfaceName != expected.interfaceName {
+			t.Fatalf("restart recovery request = %+v, want %s for interface %q", request, expected.operation, expected.interfaceName)
+		}
+	}
+	if err := session.Close(context.Background()); err != nil {
+		t.Fatalf("close restored Android VPN session: %v", err)
+	}
+	if request := receiveAndroidVPNTestRequest(t, requests); request.Operation != "STOP" || request.SessionID != session.sessionID {
+		t.Fatalf("restored session cleanup request = %+v, want STOP for session %q", request, session.sessionID)
 	}
 }
 
@@ -248,6 +318,10 @@ func serveMockAndroidVPNWithState(t *testing.T, listener net.Listener, requestCo
 }
 
 func serveMockAndroidVPNWithOptions(t *testing.T, listener net.Listener, requestCount int, startedInitially, rejectStart bool) <-chan androidVPNTestRequest {
+	return serveMockAndroidVPNWithStartRejection(t, listener, requestCount, startedInitially, rejectStart, "")
+}
+
+func serveMockAndroidVPNWithStartRejection(t *testing.T, listener net.Listener, requestCount int, startedInitially, rejectStart bool, rejectedInterface string) <-chan androidVPNTestRequest {
 	t.Helper()
 	requests := make(chan androidVPNTestRequest, requestCount+8)
 	serverErrors := make(chan error, 1)
@@ -264,7 +338,7 @@ func serveMockAndroidVPNWithOptions(t *testing.T, listener net.Listener, request
 				serverErrors <- err
 				return
 			}
-			if err := serveMockAndroidVPNRequest(connection, requests, &started, rejectStart); err != nil {
+			if err := serveMockAndroidVPNRequest(connection, requests, &started, rejectStart, rejectedInterface); err != nil {
 				serverErrors <- err
 				_ = connection.Close()
 				return
@@ -284,7 +358,7 @@ func serveMockAndroidVPNWithOptions(t *testing.T, listener net.Listener, request
 	return requests
 }
 
-func serveMockAndroidVPNRequest(connection net.Conn, requests chan<- androidVPNTestRequest, started *bool, rejectStart bool) error {
+func serveMockAndroidVPNRequest(connection net.Conn, requests chan<- androidVPNTestRequest, started *bool, rejectStart bool, rejectedInterface string) error {
 	line, err := bufio.NewReader(connection).ReadBytes('\n')
 	if err != nil {
 		return fmt.Errorf("read request: %w", err)
@@ -294,7 +368,8 @@ func serveMockAndroidVPNRequest(connection net.Conn, requests chan<- androidVPNT
 		return fmt.Errorf("decode request: %w", err)
 	}
 	requests <- request
-	if request.Operation == "START" && !rejectStart {
+	rejected := request.Operation == "START" && (rejectStart || request.InterfaceName == rejectedInterface && rejectedInterface != "")
+	if request.Operation == "START" && !rejected {
 		*started = true
 	}
 	if request.Operation == "STOP" {
@@ -304,7 +379,7 @@ func serveMockAndroidVPNRequest(connection net.Conn, requests chan<- androidVPNT
 		"version": request.Version, "request_id": request.RequestID, "ok": true,
 		"service_state": "connected",
 	}
-	if request.Operation == "START" && rejectStart {
+	if rejected {
 		response["ok"] = false
 		response["error"] = map[string]string{"code": "start_in_progress", "message": "start already in progress"}
 	}
