@@ -248,3 +248,34 @@ func TestLoadRejectsAndRedactsInvalidInteger(t *testing.T) {
 		t.Fatalf("unsafe or missing decode context: %v", err)
 	}
 }
+
+func TestLoadProvidesSafeYAMLLocation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "invalid.yaml")
+	data := []byte("version: 1\nmode: static\nnetwork:\n  name: Home\ninterface:\n  listen_port: SECRET-VALUE\n")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Load(path)
+	if err == nil || strings.Contains(err.Error(), "SECRET-VALUE") || !strings.Contains(err.Error(), "invalid integer field") {
+		t.Fatalf("unsafe or unhelpful default error: %v", err)
+	}
+	resource, detail, ok := diagnostic.Resource(err)
+	if !ok || resource != path || detail != "YAML line 6, column 16" {
+		t.Fatalf("resource diagnostics = %q, %q, %t", resource, detail, ok)
+	}
+}
+
+func TestLoadProvidesSafeDecodeErrorLocation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "invalid.yaml")
+	if err := os.WriteFile(path, []byte("version: 1\nmode: static\nnetwork: []\nSECRET-VALUE: hidden\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Load(path)
+	if err == nil || strings.Contains(err.Error(), "SECRET-VALUE") || !strings.Contains(err.Error(), "decode static YAML config") {
+		t.Fatalf("unsafe or unhelpful default error: %v", err)
+	}
+	resource, detail, ok := diagnostic.Resource(err)
+	if !ok || resource != path || detail != "YAML line 3" {
+		t.Fatalf("resource diagnostics = %q, %q, %t", resource, detail, ok)
+	}
+}

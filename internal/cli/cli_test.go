@@ -362,6 +362,29 @@ func TestDebugErrorRedaction(t *testing.T) {
 	}
 }
 
+func TestMalformedYAMLDebugShowsSafeLocation(t *testing.T) {
+	t.Setenv("PEERIMETER_LOG_FORMAT", "json")
+	path := filepath.Join(t.TempDir(), "invalid.yaml")
+	if err := os.WriteFile(path, []byte("version: 1\nmode: static\nnetwork: [SECRET-VALUE\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := invoke(t, "validate-config", "--config", path); code != 1 || !strings.Contains(stderr, "static config contains invalid YAML") || strings.Contains(stderr, "resource") {
+		t.Fatalf("default YAML error = %d, %s", code, stderr)
+	}
+	code, _, stderr := invoke(t, "validate-config", "--config", path, "--debug")
+	var entry struct {
+		Message  string `json:"msg"`
+		Resource string `json:"resource"`
+		Detail   string `json:"detail"`
+	}
+	if err := json.Unmarshal([]byte(stderr), &entry); err != nil {
+		t.Fatalf("decode debug YAML error: %v (%s)", err, stderr)
+	}
+	if code != 1 || entry.Message != "static config contains invalid YAML" || entry.Resource != path || entry.Detail != "YAML line 2" || strings.Contains(stderr, "SECRET-VALUE") {
+		t.Fatalf("debug YAML error = %d, %s", code, stderr)
+	}
+}
+
 type rejectBackend struct{}
 
 func (rejectBackend) Start(context.Context, platform.Desired) (platform.Session, error) {
