@@ -368,6 +368,14 @@ func TestMalformedYAMLDebugShowsSafeLocation(t *testing.T) {
 	if err := os.WriteFile(path, []byte("version: 1\nmode: static\nnetwork: [SECRET-VALUE\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	resourcePath, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resourcePath, err = filepath.Abs(resourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if code, _, stderr := invoke(t, "validate-config", "--config", path); code != 1 || !strings.Contains(stderr, "static config contains invalid YAML") || strings.Contains(stderr, "resource") {
 		t.Fatalf("default YAML error = %d, %s", code, stderr)
 	}
@@ -380,7 +388,7 @@ func TestMalformedYAMLDebugShowsSafeLocation(t *testing.T) {
 	if err := json.Unmarshal([]byte(stderr), &entry); err != nil {
 		t.Fatalf("decode debug YAML error: %v (%s)", err, stderr)
 	}
-	if code != 1 || entry.Message != "static config contains invalid YAML" || entry.Resource != path || entry.Detail != "YAML line 2" || strings.Contains(stderr, "SECRET-VALUE") {
+	if code != 1 || entry.Message != "static config contains invalid YAML" || entry.Resource != resourcePath || entry.Detail != "YAML line 2" || strings.Contains(stderr, "SECRET-VALUE") {
 		t.Fatalf("debug YAML error = %d, %s", code, stderr)
 	}
 }
