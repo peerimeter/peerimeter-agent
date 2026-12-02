@@ -350,6 +350,11 @@ file is the network-scoped credential used to authenticate sync requests. The
 YAML file records the network and points to the private key. To refresh
 registration, repeat the same token and any original
 `--node-id` and `--listen-port` values.
+If the service rejects the enrollment token with HTTP 401, get a fresh
+network join token from an administrator and run `join` again. The normal error
+does not include response details; `--debug` adds the sanitized service URL,
+request method, status, or transport failure category without printing the
+token or 401 response body.
 Without `--node-id`, the node ID defaults to the machine hostname; without
 `--listen-port`, the first network gets port 51820 and later networks get the
 next unused port starting at 51820. Rejoining a network preserves its current

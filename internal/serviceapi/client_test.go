@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 )
 
 func TestDecodeJoinToken(t *testing.T) {
@@ -389,11 +391,84 @@ func TestDebugTransportErrorRedactsTokenFromMalformedStatusLine(t *testing.T) {
 	bundle := JoinBundle{APIURL: "http://" + listener.Addr().String(), EnrollmentToken: token}
 	client := newClientWithDebug(bundle, newAPIHTTPClient(bundle.APIURL), true)
 	_, requestErr := client.GetNetwork(context.Background(), "net-a")
-	if requestErr == nil || strings.Contains(requestErr.Error(), token) || !strings.Contains(requestErr.Error(), "[REDACTED]") {
-		t.Fatalf("debug transport error = %v; want redacted status-line error", requestErr)
+	if requestErr == nil || strings.Contains(requestErr.Error(), token) || !strings.Contains(requestErr.Error(), "could not reach Peerimeter Service") {
+		t.Fatalf("debug transport error = %v; want safe actionable transport error", requestErr)
+	}
+	resource, detail, ok := diagnostic.Resource(requestErr)
+	if !ok || !strings.Contains(resource, "/api/v1/networks/net-a") || !strings.Contains(detail, "method=GET") || !strings.Contains(detail, "failure=") {
+		t.Fatalf("debug transport diagnostics = %q, %q, %v", resource, detail, ok)
 	}
 	if err := <-serverErr; err != nil {
 		t.Fatalf("write malformed status line: %v", err)
+	}
+}
+
+func TestUnauthorizedResponseClassifiesRejectedEnrollmentToken(t *testing.T) {
+	const token = "private-enrollment-token"
+	const responseBody = `{"error":"rejected private-enrollment-token"}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, responseBody)
+	}))
+	defer server.Close()
+
+	for _, debug := range []bool{false, true} {
+		client := newClientWithDebug(JoinBundle{APIURL: server.URL, EnrollmentToken: token}, server.Client(), debug)
+		_, err := client.GetNetwork(context.Background(), "mesh-a")
+		if !errors.Is(err, ErrEnrollmentTokenRejected) {
+			t.Fatalf("debug=%v error = %v, want ErrEnrollmentTokenRejected", debug, err)
+		}
+		if strings.Contains(err.Error(), token) || strings.Contains(err.Error(), responseBody) || strings.Contains(err.Error(), "rejected private") {
+			t.Fatalf("debug=%v unauthorized response leaked body or token: %v", debug, err)
+		}
+		if !strings.Contains(err.Error(), "get a fresh join token") {
+			t.Fatalf("debug=%v unauthorized error is not actionable: %v", debug, err)
+		}
+		resource, detail, hasDetails := diagnostic.Resource(err)
+		if debug {
+			if !hasDetails || resource != server.URL+"/api/v1/networks/mesh-a" || detail != "method=GET; status=401; retries=0" {
+				t.Fatalf("debug unauthorized diagnostics = %q, %q, %v", resource, detail, hasDetails)
+			}
+		} else if hasDetails {
+			t.Fatalf("non-debug unauthorized error unexpectedly includes diagnostics: %q, %q", resource, detail)
+		}
+	}
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (transport roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return transport(request)
+}
+
+func TestTransportFailureUsesSanitizedDebugURL(t *testing.T) {
+	const token = "TOKEN-SECRET"
+	const urlUser = "URL-USER"
+	const urlPassword = "URL-PASSWORD"
+	const urlQuery = "URL-QUERY-SECRET"
+	apiURL := "https://" + urlUser + ":" + urlPassword + "@service.example/prefix?token=" + urlQuery + "#fragment"
+	client := newClientWithDebug(
+		JoinBundle{APIURL: apiURL, EnrollmentToken: token},
+		&http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("synthetic transport failure containing " + token)
+		})},
+		true,
+	)
+	_, err := client.GetNetwork(context.Background(), "mesh-a")
+	if err == nil || !strings.Contains(err.Error(), "could not reach Peerimeter Service") {
+		t.Fatalf("transport error = %v; want actionable connection error", err)
+	}
+	for _, secret := range []string{token, urlUser, urlPassword, urlQuery, "fragment"} {
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("transport error leaked %q: %v", secret, err)
+		}
+	}
+	resource, detail, ok := diagnostic.Resource(err)
+	if !ok || resource != "https://service.example/prefix/api/v1/networks/mesh-a" {
+		t.Fatalf("transport resource = %q, %v", resource, ok)
+	}
+	if detail != "method=GET; failure=transport_error; retries=0" {
+		t.Fatalf("transport details = %q", detail)
 	}
 }
 
