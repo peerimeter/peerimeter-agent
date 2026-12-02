@@ -1,4 +1,4 @@
-//go:build !android
+//go:build !android && !linux
 
 package platform
 
@@ -11,7 +11,7 @@ import (
 )
 
 func createAndroidTunnel(int) (tun.Device, error) {
-	return nil, errors.New("Android VPN TUN descriptors are supported only on Android")
+	return nil, errors.New("Android VPN TUN descriptors require a Linux or Android agent build")
 }
 
 func writeAndroidVPNRequest(conn *net.UnixConn, data []byte, _ *int) (int, error) {
