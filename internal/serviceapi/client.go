@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 )
 
 const maxConfigSize = 1 << 20
@@ -26,6 +27,7 @@ const maxServiceAPIRetries = 5
 const serviceAPIRetryBaseDelay = 250 * time.Millisecond
 
 var ErrPublicEndpointConflict = errors.New("public endpoint is already registered by another node in this network")
+var ErrEnrollmentTokenRejected = errors.New("service rejected the enrollment credential; get a fresh join token and run join again")
 
 // JoinBundle is the decoded Base64URL JSON token returned by the service.
 // enrollment_token is scoped to the bundle's network by the service.
@@ -322,7 +324,7 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte) 
 	}
 	res, retries, err := c.doWithRetry(ctx, method, path, body)
 	if err != nil {
-		return nil, c.requestFailure(err, retries)
+		return nil, c.requestFailure(err, method, path, retries)
 	}
 	defer res.Body.Close()
 	if method == http.MethodPut && res.StatusCode == http.StatusNoContent {
@@ -342,7 +344,7 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte) 
 		}
 		return data, nil
 	}
-	return nil, c.responseError(res, retries)
+	return nil, c.responseError(res, method, path, retries)
 }
 
 func (c *Client) doWithRetry(ctx context.Context, method, path string, body []byte) (*http.Response, int, error) {
@@ -412,21 +414,32 @@ func waitForServiceAPIRetry(ctx context.Context, retry int) error {
 	}
 }
 
-func (c *Client) requestFailure(err error, retries int) error {
-	message := "service API request failed"
-	if retries > 0 {
-		message = fmt.Sprintf("%s after %d retries", message, retries)
+func (c *Client) requestFailure(err error, method, path string, retries int) error {
+	message := "could not reach Peerimeter Service; check the service URL and network, then try again"
+	if errors.Is(err, context.Canceled) {
+		message = "service API request was cancelled"
+	} else if errors.Is(err, context.DeadlineExceeded) {
+		message = "Peerimeter Service request timed out; check the service URL and network, then try again"
 	}
-	if c.debug {
-		return fmt.Errorf("%s: %s", message, redactTokenFromText(err.Error(), c.token))
+	requestErr := errors.New(message)
+	if !c.debug {
+		return requestErr
 	}
-	return errors.New(message)
+	detail := fmt.Sprintf("method=%s; failure=%s; retries=%d", method, serviceRequestFailureKind(err), retries)
+	return diagnostic.WithResource(requestErr, c.sanitizedRequestURL(path), detail)
 }
 
-func (c *Client) responseError(response *http.Response, retries int) error {
+func (c *Client) responseError(response *http.Response, method, path string, retries int) error {
 	message := fmt.Sprintf("service API returned HTTP %d", response.StatusCode)
 	if retries > 0 {
 		message += fmt.Sprintf(" after %d retries", retries)
+	}
+	if response.StatusCode == http.StatusUnauthorized {
+		if !c.debug {
+			return ErrEnrollmentTokenRejected
+		}
+		detail := fmt.Sprintf("method=%s; status=%d; retries=%d", method, response.StatusCode, retries)
+		return diagnostic.WithResource(ErrEnrollmentTokenRejected, c.sanitizedRequestURL(path), detail)
 	}
 	if response.StatusCode == http.StatusConflict {
 		data, err := io.ReadAll(io.LimitReader(response.Body, maxConfigSize+1))
@@ -449,6 +462,45 @@ func (c *Client) responseError(response *http.Response, retries int) error {
 		return fmt.Errorf("%s (cannot read response body: %w)", message, err)
 	}
 	return c.responseBodyError(message, data)
+}
+
+func (c *Client) sanitizedRequestURL(path string) string {
+	base, err := url.Parse(c.baseURL)
+	if err != nil {
+		return ""
+	}
+	base.User = nil
+	base.RawQuery = ""
+	base.ForceQuery = false
+	base.Fragment = ""
+	base.RawFragment = ""
+	base.RawPath = ""
+	base.Path = strings.TrimRight(base.Path, "/") + path
+	return base.String()
+}
+
+func serviceRequestFailureKind(err error) string {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, io.EOF):
+		return "unexpected_eof"
+	}
+	var dnsError *net.DNSError
+	if errors.As(err, &dnsError) {
+		return "dns_error"
+	}
+	var networkError net.Error
+	if errors.As(err, &networkError) && (networkError.Timeout() || networkError.Temporary()) {
+		return "temporary_network_error"
+	}
+	var operationError *net.OpError
+	if errors.As(err, &operationError) {
+		return "network_operation_error"
+	}
+	return "transport_error"
 }
 
 func (c *Client) responseBodyError(message string, data []byte) error {
