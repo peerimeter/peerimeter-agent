@@ -46,17 +46,18 @@ type windowsSession struct {
 }
 
 type windowsUserspaceSession struct {
-	mu            sync.Mutex
-	device        *device.Device
-	tunnel        tun.Device
-	bind          *stunbind.Bind
-	luid          winipcfg.LUID
-	name          string
-	desired       Desired
-	routes        map[netip.Prefix]bool
-	pendingRoutes map[netip.Prefix]bool
-	addresses     map[netip.Prefix]bool
-	closed        bool
+	mu                   sync.Mutex
+	device               *device.Device
+	tunnel               tun.Device
+	bind                 *stunbind.Bind
+	luid                 winipcfg.LUID
+	name                 string
+	desired              Desired
+	routes               map[netip.Prefix]bool
+	pendingRoutes        map[netip.Prefix]bool
+	addresses            map[netip.Prefix]bool
+	deviceRecoveryNeeded bool
+	closed               bool
 }
 
 func Userspace() Backend    { return windowsUserspaceBackend{} }
@@ -164,6 +165,11 @@ func (session *windowsUserspaceSession) Reconcile(ctx context.Context, desired D
 		(desired.InterfaceName != "" && desired.InterfaceName != session.name) || desired.PrivateKey == [32]byte{} {
 		return errors.New("network identity or local address changes require an explicit Windows userspace tunnel restart")
 	}
+	if err := restoreWindowsUserspaceDeviceIfNeeded(&session.deviceRecoveryNeeded, func() error {
+		return session.device.IpcSet(userspaceFullIPC(session.desired))
+	}); err != nil {
+		return err
+	}
 	if err := windowsCollisionCheck(desired, session.luid); err != nil {
 		return err
 	}
@@ -193,6 +199,9 @@ func (session *windowsUserspaceSession) Reconcile(ctx context.Context, desired D
 	if update != "" {
 		if err := session.device.IpcSet(update); err != nil {
 			rollback := session.device.IpcSet(rollbackIPC)
+			if rollback != nil {
+				session.deviceRecoveryNeeded = true
+			}
 			return errors.Join(errors.New("update Windows userspace WireGuard configuration"), rollback, session.rollbackRoutes(added))
 		}
 	}
@@ -206,6 +215,7 @@ func (session *windowsUserspaceSession) Reconcile(ctx context.Context, desired D
 			if update != "" {
 				deviceRollback = session.device.IpcSet(rollbackIPC)
 				if deviceRollback != nil {
+					session.deviceRecoveryNeeded = true
 					deviceRollback = fmt.Errorf("restore Windows userspace WireGuard configuration: %w", deviceRollback)
 				}
 			}
@@ -216,6 +226,17 @@ func (session *windowsUserspaceSession) Reconcile(ctx context.Context, desired D
 	session.routes = nextRoutes
 	session.desired = cloneDesired(desired)
 	session.desired.InterfaceName = session.name
+	return nil
+}
+
+func restoreWindowsUserspaceDeviceIfNeeded(recoveryNeeded *bool, restore func() error) error {
+	if !*recoveryNeeded {
+		return nil
+	}
+	if err := restore(); err != nil {
+		return fmt.Errorf("restore Windows userspace WireGuard state after failed rollback: %w", err)
+	}
+	*recoveryNeeded = false
 	return nil
 }
 

@@ -87,3 +87,21 @@ func TestWindowsUserspaceReconcileResolvesPendingRouteOnOwnedAdapter(t *testing.
 		}
 	})
 }
+
+func TestWindowsUserspaceDeviceRecoveryStateSurvivesFailedRestore(t *testing.T) {
+	recoveryNeeded := true
+	restoreErr := errors.New("listen port is still occupied")
+	if err := restoreWindowsUserspaceDeviceIfNeeded(&recoveryNeeded, func() error { return restoreErr }); !errors.Is(err, restoreErr) {
+		t.Fatalf("restore error = %v, want wrapped restore error", err)
+	}
+	if !recoveryNeeded {
+		t.Fatal("failed restore cleared the recovery requirement")
+	}
+
+	if err := restoreWindowsUserspaceDeviceIfNeeded(&recoveryNeeded, func() error { return nil }); err != nil {
+		t.Fatalf("retry restore: %v", err)
+	}
+	if recoveryNeeded {
+		t.Fatal("successful restore did not clear the recovery requirement")
+	}
+}
