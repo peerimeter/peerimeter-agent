@@ -92,6 +92,14 @@ type androidVPNBackend struct {
 	socketName string
 	userspace  bool
 }
+
+func (backend androidVPNBackend) RuntimeDescription() BackendDescription {
+	if backend.userspace {
+		return BackendDescription{Name: "android-vpn-wireguard-go", WireGuardEngine: "userspace", STUNSocket: "shared-wireguard-socket"}
+	}
+	return BackendDescription{Name: "android-vpn-app-gobackend", WireGuardEngine: "userspace", STUNSocket: "unavailable"}
+}
+
 type androidVPNSession struct {
 	mu               sync.Mutex
 	backend          androidVPNBackend
