@@ -30,6 +30,14 @@ type nativeBackend struct{}
 
 type linuxUserspaceBackend struct{}
 
+func (nativeBackend) RuntimeDescription() BackendDescription {
+	return BackendDescription{Name: "linux-kernel", WireGuardEngine: "kernel", STUNSocket: "listen-port-probe"}
+}
+
+func (linuxUserspaceBackend) RuntimeDescription() BackendDescription {
+	return BackendDescription{Name: "linux-wireguard-go", WireGuardEngine: "userspace", STUNSocket: "shared-wireguard-socket"}
+}
+
 type linuxLinks interface {
 	LinkByName(string) (netlink.Link, error)
 	LinkAdd(netlink.Link) error

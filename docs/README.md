@@ -39,6 +39,10 @@ the userspace TUN descriptor protocol. `kernel` is rejected on macOS and
 Android. `PEERIMETER_WG_BACKEND` still selects the Android VPN integration
 (`android-vpn`) versus the native backend.
 
+At tunnel startup, logs identify the selected `backend`, `wireguard_engine`,
+and `stun_socket`. `stun_socket=shared-wireguard-socket` confirms active-socket
+STUN multiplexing is enabled.
+
 Active-socket STUN discovery is available in userspace mode. Linux and Windows
 kernel mode retain the standalone STUN fallback; with port-translating NAT,
 that probe cannot report the external port mapped for the WireGuard socket.

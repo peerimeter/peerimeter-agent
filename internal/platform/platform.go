@@ -68,6 +68,25 @@ type Backend interface {
 	Inspect(context.Context) (Snapshot, error)
 }
 
+// BackendDescription identifies the selected tunnel implementation and its STUN socket behavior.
+type BackendDescription struct {
+	Name            string
+	WireGuardEngine string
+	STUNSocket      string
+}
+
+type backendDescriber interface {
+	RuntimeDescription() BackendDescription
+}
+
+// DescribeBackend returns stable startup-log fields for the selected backend.
+func DescribeBackend(backend Backend) BackendDescription {
+	if describer, ok := backend.(backendDescriber); ok {
+		return describer.RuntimeDescription()
+	}
+	return BackendDescription{Name: "unknown", WireGuardEngine: "unknown", STUNSocket: "unknown"}
+}
+
 // Session applies desired state without resetting unaffected peers. Close must
 // be idempotent and remove only resources owned by this session.
 type Session interface {

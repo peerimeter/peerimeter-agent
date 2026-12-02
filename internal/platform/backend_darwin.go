@@ -32,6 +32,14 @@ import (
 type nativeBackend struct{}
 type darwinUserspaceBackend struct{}
 
+func (nativeBackend) RuntimeDescription() BackendDescription {
+	return BackendDescription{Name: "macos-wireguard-go-default", WireGuardEngine: "userspace", STUNSocket: "listen-port-probe"}
+}
+
+func (darwinUserspaceBackend) RuntimeDescription() BackendDescription {
+	return BackendDescription{Name: "macos-wireguard-go-stun-bind", WireGuardEngine: "userspace", STUNSocket: "shared-wireguard-socket"}
+}
+
 func Userspace() Backend    { return darwinUserspaceBackend{} }
 func KernelSupported() bool { return false }
 

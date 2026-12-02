@@ -59,7 +59,9 @@ probes STUN through the active WireGuard UDP socket. Kernel backends and the
 legacy macOS userspace backend probe the configured listen port separately;
 this briefly stops and restarts the managed tunnel and interrupts traffic.
 STUN is best-effort and does not guarantee that a NAT or firewall accepts peer
-traffic.
+traffic. Startup logs include the selected `backend`, `wireguard_engine`, and
+`stun_socket` fields; `shared-wireguard-socket` means STUN uses the active
+WireGuard UDP socket.
 
 Peer path health comes from the local WireGuard runtime. An idle peer with
 insufficient recent evidence stays `unknown`. See the

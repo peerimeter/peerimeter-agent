@@ -83,7 +83,10 @@ func RunManagedWithBackground(ctx context.Context, options ManagedOptions) (resu
 	if err != nil {
 		return err
 	}
-	slog.Info("native tunnel started", "network_id", desired.Config.Network.ID)
+	backendDescription := platform.DescribeBackend(backend)
+	slog.Info("native tunnel started", "network_id", desired.Config.Network.ID,
+		"backend", backendDescription.Name, "wireguard_engine", backendDescription.WireGuardEngine,
+		"stun_socket", backendDescription.STUNSocket)
 	runner := managedRunner{backend: backend, session: session, desired: desired, currentDesired: desired, reload: reload, replaceConfig: replaceConfig, hostsEnabled: hostsEnabled, hostsFilePath: options.HostsFilePath}
 	defer func() {
 		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
