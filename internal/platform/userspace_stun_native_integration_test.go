@@ -72,7 +72,7 @@ func TestNativeUserspaceSessionProbesSTUNFromWireGuardPort(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	session, err := Userspace().Start(ctx, desired)
+	session, err := startNativeUserspaceSession(ctx, &desired)
 	if err != nil {
 		t.Fatalf("start native userspace tunnel session: %v", err)
 	}
@@ -88,8 +88,8 @@ func TestNativeUserspaceSessionProbesSTUNFromWireGuardPort(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read native userspace tunnel snapshot: %v", err)
 	}
-	if snapshot.ListenPort != listenPort {
-		t.Fatalf("native userspace listen port is %d, want %d", snapshot.ListenPort, listenPort)
+	if snapshot.ListenPort != desired.Config.Interface.ListenPort {
+		t.Fatalf("native userspace listen port is %d, want %d", snapshot.ListenPort, desired.Config.Interface.ListenPort)
 	}
 	prober, ok := session.(MappedEndpointProber)
 	if !ok {
@@ -105,8 +105,8 @@ func TestNativeUserspaceSessionProbesSTUNFromWireGuardPort(t *testing.T) {
 	}
 	select {
 	case source := <-observed:
-		if source.Port() != uint16(listenPort) {
-			t.Fatalf("STUN fixture observed UDP source port %d, want WireGuard listen port %d", source.Port(), listenPort)
+		if source.Port() != uint16(desired.Config.Interface.ListenPort) {
+			t.Fatalf("STUN fixture observed UDP source port %d, want WireGuard listen port %d", source.Port(), desired.Config.Interface.ListenPort)
 		}
 		if mapped != source {
 			t.Fatalf("active session mapped endpoint is %s, fixture observed %s", mapped, source)
@@ -116,6 +116,25 @@ func TestNativeUserspaceSessionProbesSTUNFromWireGuardPort(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("local STUN fixture did not receive a request")
 	}
+}
+
+func startNativeUserspaceSession(ctx context.Context, desired *Desired) (Session, error) {
+	const maxBindAttempts = 3
+	for attempt := 0; attempt < maxBindAttempts; attempt++ {
+		session, err := Userspace().Start(ctx, *desired)
+		if err == nil {
+			return session, nil
+		}
+		if !isIntegrationAddressInUse(err) || attempt == maxBindAttempts-1 {
+			return nil, err
+		}
+		port, err := availableIntegrationUDPPort()
+		if err != nil {
+			return nil, fmt.Errorf("select a replacement WireGuard UDP port after a bind collision: %w", err)
+		}
+		desired.Config.Interface.ListenPort = port
+	}
+	return nil, errors.New("native userspace tunnel did not start")
 }
 
 func availableIntegrationUDPPort() (int, error) {

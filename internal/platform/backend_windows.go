@@ -46,16 +46,17 @@ type windowsSession struct {
 }
 
 type windowsUserspaceSession struct {
-	mu        sync.Mutex
-	device    *device.Device
-	tunnel    tun.Device
-	bind      *stunbind.Bind
-	luid      winipcfg.LUID
-	name      string
-	desired   Desired
-	routes    map[netip.Prefix]bool
-	addresses map[netip.Prefix]bool
-	closed    bool
+	mu            sync.Mutex
+	device        *device.Device
+	tunnel        tun.Device
+	bind          *stunbind.Bind
+	luid          winipcfg.LUID
+	name          string
+	desired       Desired
+	routes        map[netip.Prefix]bool
+	pendingRoutes map[netip.Prefix]bool
+	addresses     map[netip.Prefix]bool
+	closed        bool
 }
 
 func Userspace() Backend    { return windowsUserspaceBackend{} }
@@ -107,7 +108,7 @@ func (windowsUserspaceBackend) Start(ctx context.Context, desired Desired) (Sess
 	luid := winipcfg.LUID(luidSource.LUID())
 	session := &windowsUserspaceSession{
 		tunnel: tunnel, luid: luid, name: name, desired: Desired{Config: config.Config{Network: desired.Config.Network}, InterfaceName: name},
-		routes: make(map[netip.Prefix]bool), addresses: make(map[netip.Prefix]bool),
+		routes: make(map[netip.Prefix]bool), pendingRoutes: make(map[netip.Prefix]bool), addresses: make(map[netip.Prefix]bool),
 	}
 	cleanup := func(cause error) (Session, error) {
 		return nil, errors.Join(cause, session.closeLocked())
@@ -138,8 +139,8 @@ func (windowsUserspaceBackend) Start(ctx context.Context, desired Desired) (Sess
 	if err := session.device.IpcSet(userspaceIPC(session.desired, desired)); err != nil {
 		return cleanup(errors.New("configure Windows userspace WireGuard device"))
 	}
-	if err := session.device.Up(); err != nil {
-		return cleanup(fmt.Errorf("activate Windows userspace WireGuard device: %w", err))
+	if err := finishWindowsUserspaceStart(ctx, session.device.Up, session.closeLocked); err != nil {
+		return nil, fmt.Errorf("activate Windows userspace WireGuard device: %w", err)
 	}
 	session.desired = cloneDesired(desired)
 	session.desired.InterfaceName = name
@@ -165,6 +166,9 @@ func (session *windowsUserspaceSession) Reconcile(ctx context.Context, desired D
 	}
 	if err := windowsCollisionCheck(desired, session.luid); err != nil {
 		return err
+	}
+	if err := session.resolvePendingRoutes(); err != nil {
+		return fmt.Errorf("resolve Windows Wintun route state after rollback: %w", err)
 	}
 	nextRoutes := windowsRoutes(desired)
 	var added []netip.Prefix
@@ -220,9 +224,64 @@ func (session *windowsUserspaceSession) rollbackRoutes(routes []netip.Prefix) er
 	for _, route := range routes {
 		if err := session.luid.DeleteRoute(route, windowsNextHop(route)); err != nil {
 			failures = append(failures, fmt.Errorf("roll back Windows Wintun route: %w", err))
+			if session.pendingRoutes == nil {
+				session.pendingRoutes = make(map[netip.Prefix]bool)
+			}
+			session.pendingRoutes[route] = true
 		}
 	}
 	return errors.Join(failures...)
+}
+
+func (session *windowsUserspaceSession) resolvePendingRoutes() error {
+	return resolveWindowsPendingRoutes(session.pendingRoutes, session.routes, func(route netip.Prefix) (bool, error) {
+		return windowsRouteExists(session.luid, route)
+	})
+}
+
+func resolveWindowsPendingRoutes(pending, installed map[netip.Prefix]bool, exists func(netip.Prefix) (bool, error)) error {
+	for route := range pending {
+		present, err := exists(route)
+		if err != nil {
+			return fmt.Errorf("inspect route %s on owned adapter: %w", route, err)
+		}
+		if present {
+			installed[route] = true
+		} else {
+			delete(installed, route)
+		}
+		delete(pending, route)
+	}
+	return nil
+}
+
+func windowsRouteExists(luid winipcfg.LUID, destination netip.Prefix) (bool, error) {
+	family := winipcfg.AddressFamily(windows.AF_INET6)
+	if destination.Addr().Is4() {
+		family = winipcfg.AddressFamily(windows.AF_INET)
+	}
+	routes, err := winipcfg.GetIPForwardTable2(family)
+	if err != nil {
+		return false, err
+	}
+	wantedNextHop := windowsNextHop(destination)
+	for _, route := range routes {
+		if route.InterfaceLUID != luid || route.DestinationPrefix.Prefix() != destination || route.NextHop.Addr() != wantedNextHop {
+			continue
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+func finishWindowsUserspaceStart(ctx context.Context, start, cleanup func() error) error {
+	if err := start(); err != nil {
+		return errors.Join(err, cleanup())
+	}
+	if err := ctx.Err(); err != nil {
+		return errors.Join(err, cleanup())
+	}
+	return nil
 }
 
 func (session *windowsUserspaceSession) restoreRoutes(routes []netip.Prefix) error {
@@ -295,6 +354,14 @@ func (session *windowsUserspaceSession) closeLocked() error {
 		session.device = nil
 	} else if session.tunnel != nil {
 		_ = session.tunnel.Close()
+	}
+	if err := session.resolvePendingRoutes(); err != nil {
+		problems = append(problems, fmt.Errorf("resolve pending Windows Wintun route cleanup: %w", err))
+	}
+	for route := range session.pendingRoutes {
+		if err := session.luid.DeleteRoute(route, windowsNextHop(route)); err != nil && !isMissingWindowsDevice(err) {
+			problems = append(problems, fmt.Errorf("remove pending Windows Wintun route: %w", err))
+		}
 	}
 	for route := range session.routes {
 		if err := session.luid.DeleteRoute(route, windowsNextHop(route)); err != nil && !isMissingWindowsDevice(err) {

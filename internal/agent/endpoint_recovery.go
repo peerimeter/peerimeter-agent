@@ -128,9 +128,14 @@ func (runner *managedRunner) preserveLiveEndpointsLocked(ctx context.Context) (p
 		runner.recovered = make(map[string]recoveredEndpoint)
 	}
 	for _, peer := range desired.Config.Peers {
-		if peer.Endpoint != configured[peer.PublicKey] {
-			runner.recovered[peer.PublicKey] = recoveredEndpoint{configured: configured[peer.PublicKey], verified: peer.Endpoint}
+		configuredEndpoint := configured[peer.PublicKey]
+		if peer.Endpoint == configuredEndpoint {
+			if recovered, ok := runner.recovered[peer.PublicKey]; ok && recovered.configured == configuredEndpoint {
+				delete(runner.recovered, peer.PublicKey)
+			}
+			continue
 		}
+		runner.recovered[peer.PublicKey] = recoveredEndpoint{configured: configuredEndpoint, verified: peer.Endpoint}
 	}
 	return desired, nil
 }
@@ -211,7 +216,7 @@ func (runner *managedRunner) Recover(ctx context.Context, offers []RecoveryPeer)
 			}
 		}
 		snapshot, snapshotErr := runner.Snapshot(ctx)
-		if snapshotErr == nil && snapshot.State == "running" {
+		if snapshotErr == nil && (snapshot.State == "running" || snapshot.State == "connected") {
 			now := time.Now()
 			for _, peer := range snapshot.Peers {
 				probe, ok := probes[peer.PublicKey]

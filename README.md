@@ -17,6 +17,12 @@ peer health warnings.
 `PEERIMETER_ALLOW_INSECURE_DIRS=1` skips strict installation-directory
 ownership, permission and ACL checks for constrained environments; it is off by
 default. Symbolic-link checks and private key file checks remain enabled.
+`PEERIMETER_WG_ENGINE=auto|kernel|userspace` defaults to `auto`: Linux and
+Windows use kernel WireGuard, while macOS and Android retain their current
+userspace backends. `userspace` enables the embedded WireGuard engine and
+active-socket STUN; Android also requires the updated companion app and
+`PEERIMETER_WG_BACKEND=android-vpn`. `kernel` is unavailable on macOS and
+Android. See the [platform details](docs/README.md).
 
 | Command | Description |
 | --- | --- |

@@ -76,7 +76,8 @@ func userspaceFullIPC(desired Desired) string {
 
 func userspaceRollbackIPC(device *device.Device, previous, attempted Desired) (string, error) {
 	rollback := cloneDesired(previous)
-	if previous.Config.Interface.ListenPort != attempted.Config.Interface.ListenPort {
+	portChanged := previous.Config.Interface.ListenPort != attempted.Config.Interface.ListenPort
+	if portChanged {
 		raw, err := device.IpcGet()
 		if err != nil {
 			return "", errors.New("cannot read active WireGuard listen port for rollback")
@@ -87,7 +88,15 @@ func userspaceRollbackIPC(device *device.Device, previous, attempted Desired) (s
 		}
 		rollback.Config.Interface.ListenPort = listenPort
 	}
-	return userspaceIPC(attempted, rollback), nil
+	return userspaceRollbackIPCMessage(attempted, rollback, portChanged), nil
+}
+
+func userspaceRollbackIPCMessage(attempted, rollback Desired, portChanged bool) string {
+	rollbackIPC := userspaceIPC(attempted, rollback)
+	if portChanged && rollback.Config.Interface.ListenPort == attempted.Config.Interface.ListenPort {
+		rollbackIPC = "listen_port=" + strconv.Itoa(rollback.Config.Interface.ListenPort) + "\n" + rollbackIPC
+	}
+	return rollbackIPC
 }
 
 func userspacePublicState(raw string) ([]PeerState, error) {

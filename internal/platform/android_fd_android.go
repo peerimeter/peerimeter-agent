@@ -5,7 +5,6 @@ package platform
 import (
 	"errors"
 	"net"
-	"os"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -13,8 +12,25 @@ import (
 )
 
 func createAndroidTunnel(fd int) (tun.Device, error) {
-	file := os.NewFile(uintptr(fd), "peerimeter-vpn-tun")
-	return tun.CreateTUNFromFile(file, defaultTunnelMTU)
+	ownedFD, err := unix.Dup(fd)
+	if err != nil {
+		closeAndroidVPNFD(fd)
+		return nil, err
+	}
+	if err := unix.SetNonblock(ownedFD, true); err != nil {
+		closeAndroidVPNFD(ownedFD)
+		closeAndroidVPNFD(fd)
+		return nil, err
+	}
+	tunnel, _, err := tun.CreateUnmonitoredTUNFromFD(ownedFD)
+	closeAndroidVPNFD(fd)
+	if err != nil {
+		// wireguard-go wraps ownedFD in os.File before its later setup checks;
+		// its finalizer owns cleanup on error, so raw-closing it here could
+		// close a different resource if the descriptor number is reused.
+		return nil, err
+	}
+	return tunnel, nil
 }
 
 func writeAndroidVPNRequest(conn *net.UnixConn, data []byte, fd *int) (int, error) {

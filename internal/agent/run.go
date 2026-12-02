@@ -149,6 +149,12 @@ func RunManagedWithBackground(ctx context.Context, options ManagedOptions) (resu
 	return nil
 }
 
+const (
+	restartStartReserve    = 2 * time.Second
+	restartFallbackReserve = 2 * time.Second
+	maxRestartConfigReload = 3 * time.Second
+)
+
 type managedRunner struct {
 	backend             platform.Backend
 	session             platform.Session
@@ -183,15 +189,121 @@ func (runner *managedRunner) ensureSessionLocked(ctx context.Context) error {
 	if runner.backend == nil {
 		return errors.New("managed WireGuard backend is unavailable")
 	}
-	startCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	desired := runner.currentDesired
+	var reloadErr error
+	reloaded := false
+	if runner.reload != nil {
+		reloadCtx, cancelReload, canReload := restartConfigReloadContext(ctx)
+		var loaded platform.Desired
+		var err error
+		if canReload {
+			loaded, err = runner.reload(reloadCtx)
+		} else {
+			err = context.DeadlineExceeded
+		}
+		cancelReload()
+		if err != nil {
+			reloadErr = err
+		} else if err := runner.validateReloadedDesired(loaded); err != nil {
+			reloadErr = err
+		} else {
+			desired = loaded
+			reloaded = true
+		}
+	}
+	candidateDiffers := reloaded && !reflect.DeepEqual(
+		runner.withRecoveredEndpoints(desired),
+		runner.withRecoveredEndpoints(runner.currentDesired),
+	)
+	if err := ctx.Err(); err != nil {
+		return errors.Join(reloadErr, err)
+	}
+	startCtx, cancel, canStartReloaded := restartCandidateContext(ctx, candidateDiffers)
 	defer cancel()
-	session, err := runner.backend.Start(startCtx, runner.withRecoveredEndpoints(runner.currentDesired))
-	if err != nil {
-		return err
+	if reloaded && !canStartReloaded {
+		reloadErr = errors.Join(reloadErr, context.DeadlineExceeded)
+		desired = runner.currentDesired
+		reloaded = false
+		startCtx, cancel, _ = restartCandidateContext(ctx, false)
+		defer cancel()
+	}
+	session, startErr := runner.backend.Start(startCtx, runner.withRecoveredEndpoints(desired))
+	if startErr != nil && candidateDiffers && ctx.Err() == nil {
+		fallbackCtx, cancelFallback := context.WithTimeout(ctx, 15*time.Second)
+		fallback, fallbackErr := runner.backend.Start(fallbackCtx, runner.withRecoveredEndpoints(runner.currentDesired))
+		cancelFallback()
+		if fallbackErr != nil {
+			return errors.Join(reloadErr, startErr, fallbackErr)
+		}
+		session = fallback
+		desired = runner.currentDesired
+		reloadErr = errors.Join(reloadErr, startErr)
+		reloaded = false
+	} else if startErr != nil {
+		return errors.Join(reloadErr, startErr)
 	}
 	runner.session = session
 	runner.sessionNeedsRestart = false
+	if reloaded && reloadErr == nil {
+		runner.updateDesiredAfterRestart(desired)
+	}
+	return reloadErr
+}
+
+func restartCandidateContext(ctx context.Context, reserveFallback bool) (context.Context, context.CancelFunc, bool) {
+	startTimeout := 15 * time.Second
+	if reserveFallback {
+		if deadline, ok := ctx.Deadline(); ok {
+			remaining := time.Until(deadline) - restartFallbackReserve
+			if remaining <= 0 {
+				startCtx, cancel := context.WithCancel(ctx)
+				return startCtx, cancel, false
+			}
+			if remaining < startTimeout {
+				startTimeout = remaining
+			}
+		}
+	}
+	startCtx, cancel := context.WithTimeout(ctx, startTimeout)
+	return startCtx, cancel, true
+}
+
+func restartConfigReloadContext(ctx context.Context) (context.Context, context.CancelFunc, bool) {
+	reloadTimeout := maxRestartConfigReload
+	if deadline, ok := ctx.Deadline(); ok {
+		remaining := time.Until(deadline) - restartStartReserve - restartFallbackReserve
+		if remaining <= 0 {
+			reloadCtx, cancel := context.WithCancel(ctx)
+			return reloadCtx, cancel, false
+		}
+		if remaining < reloadTimeout {
+			reloadTimeout = remaining
+		}
+	}
+	reloadCtx, cancel := context.WithTimeout(ctx, reloadTimeout)
+	return reloadCtx, cancel, true
+}
+
+func (runner *managedRunner) validateReloadedDesired(next platform.Desired) error {
+	if next.Config.Network.ID != runner.desired.Config.Network.ID || next.InterfaceName != runner.desired.InterfaceName {
+		return errors.New("reload cannot change the local network identity or interface")
+	}
+	if next.PrivateKey != runner.desired.PrivateKey {
+		return errors.New("reload cannot change the local WireGuard key")
+	}
 	return nil
+}
+
+func (runner *managedRunner) updateDesiredAfterRestart(next platform.Desired) {
+	if runner.currentDesired.Config.Interface.ListenPort != next.Config.Interface.ListenPort {
+		runner.peerHealth.peers = nil
+	} else {
+		previous := runner.withRecoveredEndpoints(runner.currentDesired)
+		effective := runner.withRecoveredEndpoints(next)
+		runner.peerHealth.invalidateChangedEndpoints(previous.Config.Peers, effective.Config.Peers)
+	}
+	runner.currentDesired = next
+	runner.pruneRecovery(next.Config.Peers)
 }
 
 func (runner *managedRunner) reconcile(ctx context.Context) error {
@@ -211,11 +323,8 @@ func (runner *managedRunner) reconcileLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if next.Config.Network.ID != runner.desired.Config.Network.ID || next.InterfaceName != runner.desired.InterfaceName {
-		return errors.New("reload cannot change the local network identity or interface")
-	}
-	if next.PrivateKey != runner.desired.PrivateKey {
-		return errors.New("reload cannot change the local WireGuard key")
+	if err := runner.validateReloadedDesired(next); err != nil {
+		return err
 	}
 	if runner.currentDesired.Config.Interface.ListenPort != next.Config.Interface.ListenPort {
 		runner.peerHealth.peers = nil
