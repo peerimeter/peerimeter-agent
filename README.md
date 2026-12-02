@@ -54,10 +54,12 @@ backoff after the initial request; endpoint conflicts use the port retry instead
 
 For enrolled networks, the daemon checks the public IP about every five minutes
 and schedules an endpoint refresh at startup, after an IP or underlay change, or
-when a peer path degrades. Userspace WireGuard probes STUN through its active
-UDP socket. Kernel WireGuard briefly stops and restarts the managed tunnel to
-probe the configured listen port; this interrupts traffic. STUN is best-effort
-and does not guarantee that a NAT or firewall accepts peer traffic.
+when a peer path degrades. Only explicit `PEERIMETER_WG_ENGINE=userspace` mode
+probes STUN through the active WireGuard UDP socket. Kernel backends and the
+legacy macOS userspace backend probe the configured listen port separately;
+this briefly stops and restarts the managed tunnel and interrupts traffic.
+STUN is best-effort and does not guarantee that a NAT or firewall accepts peer
+traffic.
 
 Peer path health comes from the local WireGuard runtime. An idle peer with
 insufficient recent evidence stays `unknown`. See the
