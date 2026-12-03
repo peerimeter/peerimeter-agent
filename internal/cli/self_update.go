@@ -15,6 +15,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"github.com/peerimeter/peerimeter-agent/internal/installstate"
 	"github.com/peerimeter/peerimeter-agent/internal/local"
@@ -518,14 +519,43 @@ func replaceInstalledFiles(progress *selfUpdateProgress, installDir string, snap
 	return inventory, applied, nil
 }
 
+func networkProfileSubdirs(baseDir string) ([]string, error) {
+	if baseDir == "" {
+		return nil, nil
+	}
+	networksDir := filepath.Join(baseDir, "networks")
+	entries, err := os.ReadDir(networksDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	dirs := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() && config.ValidIdentifier(entry.Name()) {
+			dirs = append(dirs, filepath.Join(networksDir, entry.Name()))
+		}
+	}
+	return dirs, nil
+}
+
 func waitForProfileStopped(parent context.Context, profile installstate.Profile) error {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
+		dirs := []string{profile.StateDir, profile.RuntimeDir}
+		for _, base := range []string{profile.StateDir, profile.RuntimeDir} {
+			subdirs, err := networkProfileSubdirs(base)
+			if err != nil {
+				return fmt.Errorf("cannot inspect stopped agent profile: %w", err)
+			}
+			dirs = append(dirs, subdirs...)
+		}
 		busy := false
-		for _, dir := range []string{profile.StateDir, profile.RuntimeDir} {
+		for _, dir := range dirs {
 			guard, err := local.TryAcquireExisting(dir)
 			if errors.Is(err, local.ErrBusy) {
 				busy = true
@@ -705,13 +735,29 @@ func restartManagedServiceAfterFailure(profile *installstate.Profile, cause erro
 	return restartServiceAfterFailure(profile, cause, service.Manage, waitForService)
 }
 
+func serviceRuntimeReady(ctx context.Context, runtimeDir string) bool {
+	if local.Request(ctx, runtimeDir, "status", io.Discard) == nil {
+		return true
+	}
+	subdirs, err := networkProfileSubdirs(runtimeDir)
+	if err != nil {
+		return false
+	}
+	for _, dir := range subdirs {
+		if local.Request(ctx, dir, "status", io.Discard) == nil {
+			return true
+		}
+	}
+	return false
+}
+
 func waitForService(parent context.Context, runtimeDir string) error {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		if err := local.Request(ctx, runtimeDir, "status", io.Discard); err == nil {
+		if serviceRuntimeReady(ctx, runtimeDir) {
 			return nil
 		}
 		select {

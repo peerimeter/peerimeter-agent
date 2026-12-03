@@ -19,6 +19,7 @@ import (
 	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"github.com/peerimeter/peerimeter-agent/internal/installstate"
 	"github.com/peerimeter/peerimeter-agent/internal/local"
+	"github.com/peerimeter/peerimeter-agent/internal/platform"
 	"github.com/peerimeter/peerimeter-agent/internal/selfupdate"
 	"github.com/peerimeter/peerimeter-agent/internal/service"
 )
@@ -918,6 +919,33 @@ func TestSelfUpdateStopsManagedServiceBeforeCheckingSharedRuntimeProfile(t *test
 		t.Fatalf("service actions = %v, want [stop start]", actions)
 	}
 	assertSelfUpdateFiles(t, f, f.files)
+}
+
+func TestWaitForServiceDetectsNetworkSubdirRuntime(t *testing.T) {
+	baseRuntime, err := os.MkdirTemp("", "pma-wait-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(baseRuntime) })
+	networkRuntime := filepath.Join(baseRuntime, "networks", "net-1")
+	if err := os.MkdirAll(networkRuntime, 0700); err != nil {
+		t.Fatal(err)
+	}
+	closeServer, err := local.Serve(context.Background(), networkRuntime, local.Operations{
+		Snapshot: func(context.Context) (platform.Snapshot, error) {
+			return platform.Snapshot{}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeServer()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := waitForService(ctx, baseRuntime); err != nil {
+		t.Fatalf("waitForService() error = %v, want nil for network subdir runtime", err)
+	}
 }
 
 func assertSelfUpdateFiles(t *testing.T, f selfUpdateFixture, want map[string][]byte) {
