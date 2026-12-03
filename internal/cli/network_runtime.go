@@ -79,7 +79,13 @@ func networkRuntimeLayouts(ctx context.Context, layout paths.Layout, requestedID
 func controlNetworkLayout(ctx context.Context, layout paths.Layout, networkID string) (paths.Layout, error) {
 	profile := networkLayout(layout, networkID)
 	if _, err := os.Stat(profile.RuntimeDir); err == nil {
-		return profile, nil
+		identity, identityErr := local.GetIdentity(ctx, profile.RuntimeDir)
+		if identityErr == nil && identity.NetworkID == networkID {
+			return profile, nil
+		}
+		if ctx.Err() != nil {
+			return paths.Layout{}, ctx.Err()
+		}
 	} else if !os.IsNotExist(err) {
 		return paths.Layout{}, errors.New("cannot inspect network runtime profile")
 	}

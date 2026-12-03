@@ -268,7 +268,10 @@ func lockInventory(path string) (*os.File, error) {
 	}
 	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		f.Close()
-		return nil, errors.New("another installation inventory operation is running")
+		if err == unix.EWOULDBLOCK || err == unix.EAGAIN {
+			return nil, fmt.Errorf("%w: another installation inventory operation is running", ErrLockBusy)
+		}
+		return nil, err
 	}
 	return f, nil
 }

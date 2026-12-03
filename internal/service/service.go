@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"github.com/peerimeter/peerimeter-agent/internal/installstate"
 	"github.com/peerimeter/peerimeter-agent/internal/keycheck"
 	"github.com/peerimeter/peerimeter-agent/internal/local"
@@ -18,7 +19,10 @@ import (
 	"github.com/peerimeter/peerimeter-agent/internal/secret"
 )
 
-type Config struct{ ConfigPath, ConfigDirectory, StateDirectory, RuntimeDirectory, Operator string }
+type Config struct {
+	ConfigPath, ConfigDirectory, StateDirectory, RuntimeDirectory, Operator string
+	DirectoryMode                                                           bool
+}
 
 type Status struct {
 	Installed bool `json:"service_installed"`
@@ -35,7 +39,7 @@ func normalized(cfg Config) (Config, error) {
 		return cfg, err
 	}
 	cfg.ConfigDirectory, cfg.StateDirectory, cfg.RuntimeDirectory = layout.ConfigDir, layout.StateDir, layout.RuntimeDir
-	if cfg.ConfigPath == "" {
+	if cfg.ConfigPath == "" && !cfg.DirectoryMode {
 		cfg.ConfigPath = filepath.Join(cfg.ConfigDirectory, "service.yaml")
 	}
 	return cfg, nil
@@ -54,8 +58,21 @@ func Manage(action string, cfg Config) error {
 		if err := local.ValidateOperator(cfg.Operator); err != nil {
 			return err
 		}
+		if cfg.DirectoryMode {
+			if cfg.ConfigPath != "" {
+				return errors.New("--config cannot be combined with configuration-directory service mode")
+			}
+			if runtime.GOOS == "windows" {
+				return errors.New("configuration-directory service installation is not supported on Windows")
+			}
+			if err := validateDirectoryConfigurations(cfg); err != nil {
+				return err
+			}
+		}
 		if !filepath.IsAbs(cfg.ConfigPath) || strings.ContainsAny(cfg.ConfigPath, "\x00\r\n") {
-			return errors.New("service configuration path must be absolute without control characters")
+			if !cfg.DirectoryMode || cfg.ConfigPath != "" {
+				return errors.New("service configuration path must be absolute without control characters")
+			}
 		}
 		for _, path := range []string{cfg.ConfigDirectory, cfg.StateDirectory, cfg.RuntimeDirectory} {
 			if err := nativeValidateStatePath(path); err != nil {
@@ -68,6 +85,49 @@ func Manage(action string, cfg Config) error {
 	default:
 		return errors.New("service action must be install, start, stop or uninstall")
 	}
+}
+
+func validateDirectoryConfigurations(cfg Config) error {
+	if err := installstate.CheckDirectory(cfg.ConfigDirectory); err != nil {
+		return fmt.Errorf("service configuration directory is not protected: %w", err)
+	}
+	if err := nativeRequireRootOwned(cfg.ConfigDirectory); err != nil {
+		return errors.New("service configuration directory must be owned by root")
+	}
+	entries, err := os.ReadDir(cfg.ConfigDirectory)
+	if err != nil {
+		return diagnostic.WithResource(errors.New("cannot read service configuration directory"), cfg.ConfigDirectory, err.Error())
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".yaml" {
+			continue
+		}
+		path := filepath.Join(cfg.ConfigDirectory, entry.Name())
+		if err := installstate.CheckPrivateFile(path); err != nil {
+			return fmt.Errorf("service configuration %q is not protected: %w", entry.Name(), err)
+		}
+		if err := nativeRequireRootOwned(path); err != nil {
+			return fmt.Errorf("service configuration %q must be owned by root", entry.Name())
+		}
+		loaded, err := config.Load(path)
+		if err != nil {
+			return fmt.Errorf("cannot load service configuration %q: %w", entry.Name(), err)
+		}
+		keyPath := loaded.Interface.PrivateKeyFile
+		if filepath.Dir(keyPath) != filepath.Clean(cfg.ConfigDirectory) {
+			return fmt.Errorf("service key for %q must be in the configuration directory", entry.Name())
+		}
+		if err := installstate.CheckPrivateFile(keyPath); err != nil {
+			return fmt.Errorf("service key for %q is not protected: %w", entry.Name(), err)
+		}
+		if err := nativeRequireRootOwned(keyPath); err != nil {
+			return fmt.Errorf("service key for %q must be owned by root", entry.Name())
+		}
+		if _, err := keycheck.LoadAndVerifyInterfaceKey(loaded); err != nil {
+			return fmt.Errorf("service key for %q is invalid: %w", entry.Name(), err)
+		}
+	}
+	return nil
 }
 func currentExecutable() string {
 	path, err := os.Executable()
@@ -221,6 +281,11 @@ func install(cfg Config, register func(Config) error, secure func(...string) err
 	if err := startup.Check(); err != nil {
 		return err
 	}
+	if cfg.DirectoryMode {
+		if err := validateDirectoryConfigurations(cfg); err != nil {
+			return err
+		}
+	}
 	// Record planned paths while removal is still excluded by the startup
 	// lease. Service ownership is claimed only after native registration succeeds.
 	if err := startup.RegisterProfile(installstate.Profile{ConfigDir: snapshotDirectory(cfg), StateDir: cfg.StateDirectory, RuntimeDir: serviceRuntime(cfg), Service: false}); err != nil {
@@ -228,12 +293,15 @@ func install(cfg Config, register func(Config) error, secure func(...string) err
 	}
 	// Provision and claim configuration while the startup lease still excludes
 	// removal. Intent alone must never authorize deleting another profile's keys.
-	created, err := provision(&cfg, secure)
-	if err != nil {
-		return err
-	}
-	if err := startup.RegisterProfile(installstate.Profile{ConfigDir: snapshotDirectory(cfg), StateDir: cfg.StateDirectory, RuntimeDir: serviceRuntime(cfg), ClaimConfig: true}); err != nil {
-		return rollbackIfCreated(err, created, cfg)
+	created := false
+	if !cfg.DirectoryMode {
+		created, err = provision(&cfg, secure)
+		if err != nil {
+			return err
+		}
+		if err := startup.RegisterProfile(installstate.Profile{ConfigDir: snapshotDirectory(cfg), StateDir: cfg.StateDirectory, RuntimeDir: serviceRuntime(cfg), ClaimConfig: true}); err != nil {
+			return rollbackIfCreated(err, created, cfg)
+		}
 	}
 	// Native registration obtains its own registry lock. Retain persistent state
 	// ownership while releasing the short lease before that separate operation.

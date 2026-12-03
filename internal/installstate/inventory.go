@@ -30,21 +30,24 @@ const MarkerFilename = ".profile"
 const RuntimeMarkerFilename = ".runtime"
 const MaxInventorySize = 1 << 20
 
+var ErrLockBusy = errors.New("installation lock is busy")
+
 type File struct {
 	Name   string `json:"name" yaml:"name"`
 	Dir    string `json:"dir,omitempty" yaml:"dir,omitempty"`
 	SHA256 string `json:"sha256" yaml:"sha256"`
 }
 type Profile struct {
-	ID           string `json:"id,omitempty" yaml:"id,omitempty"`
-	ConfigDir    string `json:"config_dir,omitempty" yaml:"config_dir,omitempty"`
-	StateDir     string `json:"state_dir" yaml:"state_dir"`
-	RuntimeDir   string `json:"runtime_dir" yaml:"runtime_dir"`
-	Service      bool   `json:"service,omitempty" yaml:"service,omitempty"`
-	RuntimeOwned bool   `json:"runtime_owned,omitempty" yaml:"runtime_owned,omitempty"`
-	ConfigOwned  bool   `json:"config_owned,omitempty" yaml:"config_owned,omitempty"`
-	ClaimConfig  bool   `json:"-" yaml:"-"`
-	ClaimRuntime bool   `json:"-" yaml:"-"`
+	ID              string `json:"id,omitempty" yaml:"id,omitempty"`
+	ConfigDir       string `json:"config_dir,omitempty" yaml:"config_dir,omitempty"`
+	StateDir        string `json:"state_dir" yaml:"state_dir"`
+	RuntimeDir      string `json:"runtime_dir" yaml:"runtime_dir"`
+	Service         bool   `json:"service,omitempty" yaml:"service,omitempty"`
+	RuntimeOwned    bool   `json:"runtime_owned,omitempty" yaml:"runtime_owned,omitempty"`
+	ConfigOwned     bool   `json:"config_owned,omitempty" yaml:"config_owned,omitempty"`
+	ClaimConfig     bool   `json:"-" yaml:"-"`
+	ClaimRuntime    bool   `json:"-" yaml:"-"`
+	DropConfigClaim bool   `json:"-" yaml:"-"`
 }
 type Inventory struct {
 	Version                 int       `json:"version" yaml:"version"`
@@ -926,6 +929,18 @@ func registerProfileLocked(dir string, p Profile) error {
 		p, err = mergeExistingProfile(inv.Profiles[found], p)
 		if err != nil {
 			return err
+		}
+		if p.DropConfigClaim {
+			owned, err := VerifyConfig(inv, p)
+			if err != nil {
+				return err
+			}
+			if owned {
+				if err := os.Remove(filepath.Join(p.ConfigDir, ConfigMarkerFilename)); err != nil && !os.IsNotExist(err) {
+					return err
+				}
+			}
+			p.ConfigOwned = false
 		}
 	}
 	if found < 0 {

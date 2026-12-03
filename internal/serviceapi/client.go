@@ -4,6 +4,7 @@ package serviceapi
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
+	"github.com/peerimeter/peerimeter-agent/internal/revocation"
 )
 
 const maxConfigSize = 1 << 20
@@ -28,6 +30,8 @@ const serviceAPIRetryBaseDelay = 250 * time.Millisecond
 
 var ErrPublicEndpointConflict = errors.New("public endpoint is already registered by another node in this network")
 var ErrEnrollmentTokenRejected = errors.New("service rejected the enrollment credential; get a fresh join token and run join again")
+var ErrSelfUnregistrationUnavailable = errors.New("service cannot verify this node's self-unregistration key; an administrator must remove the old node before rejoining")
+var ErrRevocationKeyConflict = errors.New("the existing node registration has no self-unregistration key; an administrator must remove the old node before rejoining")
 
 // JoinBundle is the decoded Base64URL JSON token returned by the service.
 // enrollment_token is scoped to the bundle's network by the service.
@@ -54,6 +58,7 @@ type NodeRegistration struct {
 	Version           int                `json:"version"`
 	AgentCLIVersion   string             `json:"agent_cli_version,omitempty"`
 	PublicKey         string             `json:"public_key"`
+	RevocationKey     string             `json:"revocation_key,omitempty"`
 	ListenPort        int                `json:"listen_port"`
 	PrimaryInterface  string             `json:"primary_interface"`
 	LocalAddresses    []string           `json:"local_addresses"`
@@ -274,10 +279,39 @@ func (c *Client) RegisterNode(ctx context.Context, networkID, nodeID string, reg
 	return result, nil
 }
 
+func (c *Client) UnregisterNode(ctx context.Context, networkID, nodeID string, privateKey ed25519.PrivateKey) error {
+	if !config.ValidIdentifier(networkID) || !config.ValidIdentifier(nodeID) || len(privateKey) != ed25519.PrivateKeySize {
+		return errors.New("self-unregistration request is invalid")
+	}
+	message, err := revocation.Message(networkID, nodeID)
+	if err != nil {
+		return err
+	}
+	body, err := json.Marshal(struct {
+		Version   int    `json:"version"`
+		Signature string `json:"signature"`
+	}{Version: 1, Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(privateKey, message))})
+	if err != nil {
+		return errors.New("could not encode self-unregistration proof")
+	}
+	path := "/api/v1/networks/" + url.PathEscape(networkID) + "/nodes/" + url.PathEscape(nodeID) + "/registration"
+	_, err = c.request(ctx, http.MethodDelete, path, body)
+	if err != nil {
+		return fmt.Errorf("cannot unregister node from service: %w", err)
+	}
+	return nil
+}
+
 func validNodeRegistration(registration NodeRegistration) bool {
 	key, err := base64.StdEncoding.Strict().DecodeString(registration.PublicKey)
 	if registration.Version != 1 || err != nil || !validRegistrationPublicKey(registration.PublicKey, key) {
 		return false
+	}
+	if registration.RevocationKey != "" {
+		revocationPublicKey, decodeErr := base64.StdEncoding.Strict().DecodeString(registration.RevocationKey)
+		if decodeErr != nil || len(revocationPublicKey) != ed25519.PublicKeySize || config.IsAllZeroKey(revocationPublicKey) || base64.StdEncoding.EncodeToString(revocationPublicKey) != registration.RevocationKey {
+			return false
+		}
 	}
 	if registration.ListenPort < 1 || registration.ListenPort > 65535 {
 		return false
@@ -328,6 +362,9 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte) 
 	}
 	defer res.Body.Close()
 	if method == http.MethodPut && res.StatusCode == http.StatusNoContent {
+		return nil, nil
+	}
+	if method == http.MethodDelete && res.StatusCode == http.StatusNoContent {
 		return nil, nil
 	}
 	if method == http.MethodPut && res.StatusCode == http.StatusOK {
@@ -452,7 +489,16 @@ func (c *Client) responseError(response *http.Response, method, path string, ret
 			}
 			return ErrPublicEndpointConflict
 		}
+		if err == nil && method == http.MethodDelete && json.Unmarshal(data, &problem) == nil && problem.Code == "self_unregistration_unavailable" {
+			return ErrSelfUnregistrationUnavailable
+		}
+		if err == nil && method == http.MethodPut && json.Unmarshal(data, &problem) == nil && problem.Code == "revocation_key_conflict" {
+			return ErrRevocationKeyConflict
+		}
 		response.Body = io.NopCloser(bytes.NewReader(data))
+	}
+	if response.StatusCode == http.StatusNotFound && method == http.MethodDelete {
+		return ErrSelfUnregistrationUnavailable
 	}
 	if !c.debug {
 		return errors.New(message)

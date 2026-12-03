@@ -30,12 +30,20 @@ func linuxSystemdQuote(value string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(strconv.Quote(value), "$", "$$"), "%", "%%")
 }
 func linuxServiceUnit(executable string, cfg Config) ([]byte, error) {
-	for _, path := range []string{executable, cfg.ConfigPath, cfg.StateDirectory, serviceRuntime(cfg)} {
+	paths := []string{executable, cfg.StateDirectory, serviceRuntime(cfg), snapshotDirectory(cfg)}
+	if cfg.ConfigPath != "" {
+		paths = append(paths, cfg.ConfigPath)
+	}
+	for _, path := range paths {
 		if !filepath.IsAbs(path) || strings.ContainsAny(path, "\x00\r\n") {
 			return nil, errors.New("systemd service paths must be absolute and contain no newlines or NUL")
 		}
 	}
-	args := []string{linuxSystemdQuote(executable), "daemon", "--config", linuxSystemdQuote(cfg.ConfigPath), "--state-dir", linuxSystemdQuote(cfg.StateDirectory), "--runtime-dir", linuxSystemdQuote(serviceRuntime(cfg)), "--config-dir", linuxSystemdQuote(snapshotDirectory(cfg))}
+	args := []string{linuxSystemdQuote(executable), "daemon"}
+	if cfg.ConfigPath != "" {
+		args = append(args, "--config", linuxSystemdQuote(cfg.ConfigPath))
+	}
+	args = append(args, "--state-dir", linuxSystemdQuote(cfg.StateDirectory), "--runtime-dir", linuxSystemdQuote(serviceRuntime(cfg)), "--config-dir", linuxSystemdQuote(snapshotDirectory(cfg)))
 	if cfg.Operator != "" {
 		if len(cfg.Operator) > 256 || strings.TrimSpace(cfg.Operator) != cfg.Operator || strings.ContainsAny(cfg.Operator, "\x00\r\n") {
 			return nil, errors.New("invalid systemd local operator identity")
@@ -235,6 +243,12 @@ func verifyLinuxServiceUnitOwnership(data []byte, expectedExe string, cfg Config
 	prefixes := []string{
 		"ExecStart=" + linuxSystemdQuote(expectedExe) + " daemon --config " + linuxSystemdQuote(expectedConfig) + " --state-dir " + linuxSystemdQuote(cfg.StateDirectory),
 		"ExecStart=" + linuxSystemdQuote(expectedExe) + " run --config " + linuxSystemdQuote(expectedConfig) + " --state-dir " + linuxSystemdQuote(cfg.StateDirectory),
+	}
+	if equalServicePath(expectedConfig, filepath.Join(snapshotDirectory(cfg), "service.yaml")) {
+		prefixes = append(prefixes,
+			"ExecStart="+linuxSystemdQuote(expectedExe)+" daemon --state-dir "+linuxSystemdQuote(cfg.StateDirectory),
+			"ExecStart="+linuxSystemdQuote(expectedExe)+" run --state-dir "+linuxSystemdQuote(cfg.StateDirectory),
+		)
 	}
 	found := false
 	for _, line := range strings.Split(string(data), "\n") {

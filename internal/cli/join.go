@@ -15,9 +15,9 @@ import (
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/discovery"
-	"github.com/peerimeter/peerimeter-agent/internal/installstate"
 	"github.com/peerimeter/peerimeter-agent/internal/local"
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
+	"github.com/peerimeter/peerimeter-agent/internal/revocation"
 	"github.com/peerimeter/peerimeter-agent/internal/secret"
 	"github.com/peerimeter/peerimeter-agent/internal/serviceapi"
 	"github.com/peerimeter/peerimeter-agent/internal/stunprobe"
@@ -53,6 +53,7 @@ type managedNetworkMetadata struct {
 	NetworkID         string `json:"network_id" yaml:"network_id"`
 	NodeID            string `json:"node_id" yaml:"node_id"`
 	AllowInsecureHTTP bool   `json:"allow_insecure_http,omitempty" yaml:"allow_insecure_http,omitempty"`
+	Unregistered      bool   `json:"unregistered,omitempty" yaml:"unregistered,omitempty"`
 }
 
 func defaultNodeID(hostname string) (string, error) {
@@ -170,11 +171,7 @@ func runJoin(ctx context.Context, app *application, opts joinOptions) error {
 	if err := local.ValidateOperator(opts.operator); err != nil {
 		return err
 	}
-	managedStateDir := filepath.Join(layout.StateDir, "managed")
-	if err := local.PrepareDirectory(managedStateDir); err != nil {
-		return err
-	}
-	joinLock, err := installstate.LockNamed(managedStateDir, ".join.lock", false)
+	joinLock, err := acquireJoinLock(ctx, layout.StateDir)
 	if err != nil {
 		return fmt.Errorf("cannot serialize network enrollment: %w", err)
 	}
@@ -196,6 +193,39 @@ func runJoin(ctx context.Context, app *application, opts joinOptions) error {
 	if err != nil {
 		return err
 	}
+	metadataPath := filepath.Join(layout.StateDir, "managed", networkID+".yaml")
+	previousMetadata, previousMetadataErr := readManagedNetworkMetadata(layout.StateDir, networkID)
+	if previousMetadataErr == nil && !previousMetadata.Unregistered && previousMetadata.NodeID != nodeID {
+		return errors.New("this network is already joined with a different node ID; leave it before changing the ID")
+	}
+	if previousMetadataErr != nil {
+		if _, statErr := os.Lstat(metadataPath); statErr == nil {
+			return errors.New("existing managed network metadata is not readable safely")
+		} else if !os.IsNotExist(statErr) {
+			return errors.New("cannot inspect existing managed network metadata")
+		}
+	}
+	revocationKeyPath := filepath.Join(layout.StateDir, "managed", networkID+".revoke")
+	if previousMetadataErr == nil && previousMetadata.Unregistered {
+		if err := removeManagedFile(revocationKeyPath); err != nil {
+			return err
+		}
+		previousMetadata.NodeID = nodeID
+		previousMetadata.APIURL = bundle.APIURL
+		previousMetadata.AllowInsecureHTTP = opts.allowInsecureHTTP
+		previousMetadata.Unregistered = false
+		if err := saveManagedNetworkMetadata(layout.StateDir, previousMetadata); err != nil {
+			return err
+		}
+	}
+	revocationPrivateKey, err := revocation.LoadOrCreatePrivateKey(revocationKeyPath)
+	if err != nil {
+		return err
+	}
+	revocationKey, err := revocation.PublicKey(revocationPrivateKey)
+	if err != nil {
+		return err
+	}
 	underlay, err := discovery.PrimaryUnderlay(ctx)
 	if err != nil {
 		return err
@@ -208,8 +238,17 @@ func runJoin(ctx context.Context, app *application, opts joinOptions) error {
 		fmt.Fprintln(os.Stderr, "STUN endpoint discovery unavailable; joining with LAN candidates only")
 	}
 	registration := serviceapi.NodeRegistration{
-		Version: 1, AgentCLIVersion: Version, PublicKey: publicText, ListenPort: opts.listenPort, PrimaryInterface: underlay.Name,
+		Version: 1, AgentCLIVersion: Version, PublicKey: publicText, RevocationKey: revocationKey, ListenPort: opts.listenPort, PrimaryInterface: underlay.Name,
 		LocalAddresses: underlay.Addresses, PublicEndpoint: publicEndpoint,
+	}
+	tokenPath := filepath.Join(layout.StateDir, "managed", networkID+".token")
+	_, tokenStatErr := os.Lstat(tokenPath)
+	if tokenStatErr != nil && !os.IsNotExist(tokenStatErr) {
+		return errors.New("cannot inspect saved managed service credential")
+	}
+	tokenWasPresent := tokenStatErr == nil
+	if err := saveManagedToken(tokenPath, bundle.EnrollmentToken); err != nil {
+		return err
 	}
 	registered, err := client.RegisterNode(ctx, networkID, nodeID, registration)
 	if errors.Is(err, serviceapi.ErrPublicEndpointConflict) {
@@ -232,7 +271,15 @@ func runJoin(ctx context.Context, app *application, opts joinOptions) error {
 		}
 	}
 	if err != nil {
+		if isDefinitiveRegistrationFailure(err) && !tokenWasPresent {
+			_ = removeManagedFile(tokenPath)
+		}
 		return err
+	}
+	if err := saveManagedNetworkMetadata(layout.StateDir, managedNetworkMetadata{
+		Version: 1, APIURL: bundle.APIURL, NetworkID: networkID, NodeID: nodeID, AllowInsecureHTTP: opts.allowInsecureHTTP,
+	}); err != nil {
+		return fmt.Errorf("node was registered but managed enrollment metadata could not be saved: %w", err)
 	}
 	address, err := netip.ParseAddr(registered.TunnelAddress)
 	prefix, prefixErr := netip.ParsePrefix(network.CIDR)
@@ -251,6 +298,12 @@ func runJoin(ctx context.Context, app *application, opts joinOptions) error {
 		return err
 	}
 	return nil
+}
+
+func isDefinitiveRegistrationFailure(err error) bool {
+	return errors.Is(err, serviceapi.ErrEnrollmentTokenRejected) ||
+		errors.Is(err, serviceapi.ErrPublicEndpointConflict) ||
+		errors.Is(err, serviceapi.ErrRevocationKeyConflict)
 }
 
 func resolveOrAllocateJoinPort(opts joinOptions, layout paths.Layout, networkID string) (int, error) {
