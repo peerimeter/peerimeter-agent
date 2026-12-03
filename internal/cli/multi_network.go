@@ -470,6 +470,8 @@ func runDynamicManagedConfigs(options managedConfigsRunOptions) error {
 		if err != nil {
 			return fmt.Errorf("serialize daemon network startup: %w", err)
 		}
+		options.reloadMu.Lock()
+		defer options.reloadMu.Unlock()
 		if item.captured {
 			if err := config.Validate(item.config, runtime.GOOS); err != nil {
 				_ = lock.Close()
@@ -530,6 +532,7 @@ func runDynamicManagedConfigs(options managedConfigsRunOptions) error {
 			stop()
 			return fmt.Errorf("release daemon network startup lock: %w", err)
 		}
+		publishActiveConfigs()
 		return nil
 	}
 	for _, item := range options.configs {
