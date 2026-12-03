@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -23,9 +24,23 @@ const darwinServicePlist = "/Library/LaunchDaemons/" + darwinServiceLabel + ".pl
 func Dispatch(context.Context, func(context.Context) error) (bool, error) { return false, nil }
 func nativeSecureFiles(paths ...string) error                             { return nil }
 
-// IsNativeServiceProcess detects a launchd-managed process, including older plists.
+// IsNativeServiceProcess detects this launchd job, including older plists.
 func IsNativeServiceProcess() bool {
-	return os.Getenv("PEERIMETER_SERVICE_MODE") == "1" || os.Getppid() == 1
+	if os.Getenv("PEERIMETER_SERVICE_MODE") == "1" {
+		return true
+	}
+	output, err := exec.Command("/bin/launchctl", "print", "system/"+darwinServiceLabel).Output()
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(output), "\n") {
+		key, value, found := strings.Cut(strings.TrimSpace(line), "=")
+		if found && strings.TrimSpace(key) == "pid" {
+			pid, err := strconv.Atoi(strings.TrimSpace(value))
+			return err == nil && pid == os.Getpid()
+		}
+	}
+	return false
 }
 
 func darwinPlist(executable string, cfg Config) ([]byte, error) {

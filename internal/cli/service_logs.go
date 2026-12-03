@@ -38,7 +38,7 @@ func showServiceLogs(ctx context.Context, path string, lines int, follow bool, o
 	if path == "" {
 		return errors.New("cannot determine service log directory")
 	}
-	file, err := os.Open(path)
+	file, err := openServiceLog(path)
 	if os.IsNotExist(err) {
 		return diagnostic.WithResource(errors.New("no service logs found; start the service first"), path, err.Error())
 	}
@@ -104,6 +104,9 @@ type serviceLogFollower struct {
 func (follower *serviceLogFollower) writeNewData(path string, out io.Writer) error {
 	currentInfo, err := os.Stat(path)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
 		return diagnostic.WithResource(errors.New("cannot inspect service logs"), path, err.Error())
 	}
 	previousInfo, err := follower.file.Stat()
@@ -120,8 +123,11 @@ func (follower *serviceLogFollower) writeNewData(path string, out io.Writer) err
 	if os.SameFile(previousInfo, currentInfo) {
 		return nil
 	}
-	currentFile, err := os.Open(path)
+	currentFile, err := openServiceLog(path)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
 		return diagnostic.WithResource(errors.New("cannot reopen service logs"), path, err.Error())
 	}
 	if err := follower.file.Close(); err != nil {

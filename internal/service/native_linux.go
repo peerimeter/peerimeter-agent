@@ -24,8 +24,32 @@ const linuxServiceMarker = "# Managed by peerimeter-agent; do not replace with a
 func Dispatch(context.Context, func(context.Context) error) (bool, error) { return false, nil }
 func nativeSecureFiles(...string) error                                   { return nil }
 
-// IsNativeServiceProcess detects a systemd-managed process, including older units.
-func IsNativeServiceProcess() bool { return os.Getenv("INVOCATION_ID") != "" }
+// IsNativeServiceProcess detects this systemd unit, including older registrations.
+func IsNativeServiceProcess() bool {
+	if os.Getenv("PEERIMETER_SERVICE_MODE") == "1" {
+		return true
+	}
+	data, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		return false
+	}
+	return isPeerimeterSystemdCgroup(data)
+}
+
+func isPeerimeterSystemdCgroup(data []byte) bool {
+	for _, line := range strings.Split(string(data), "\n") {
+		parts := strings.SplitN(line, ":", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		for _, component := range strings.Split(parts[2], "/") {
+			if component == linuxServiceName {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func linuxSystemdQuote(value string) string {
 	// ExecStart uses systemd's own C-style quoting, environment expansion and
