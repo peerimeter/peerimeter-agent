@@ -10,6 +10,9 @@ import (
 // LogFormatEnv names the process variable that selects diagnostic log format.
 const LogFormatEnv = "PEERIMETER_LOG_FORMAT"
 
+// LogFormatAliasEnv is the unprefixed fallback for LogFormatEnv.
+const LogFormatAliasEnv = "LOG_FORMAT"
+
 // AllowInsecureDirsEnv names the process variable that disables strict
 // directory ownership, permission, and ACL checks on installation directories.
 const AllowInsecureDirsEnv = "PEERIMETER_ALLOW_INSECURE_DIRS"
@@ -27,6 +30,11 @@ func LoadEnvironment() (Environment, error) {
 		key, value, ok := strings.Cut(entry, "=")
 		if ok {
 			values[key] = value
+		}
+	}
+	if strings.TrimSpace(values[LogFormatEnv]) == "" {
+		if fallback := strings.TrimSpace(values[LogFormatAliasEnv]); fallback != "" {
+			values[LogFormatEnv] = fallback
 		}
 	}
 	if value, ok := values[AllowInsecureDirsEnv]; ok {

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 
+	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/logging"
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
 	"github.com/spf13/cobra"
@@ -27,7 +28,11 @@ func withJSONStderrLogger(enabled bool) (func(), error) {
 }
 
 func withDaemonLogger(jsonOutput bool, out io.Writer) (func(), error) {
-	format := os.Getenv(logging.FormatEnv)
+	settings, err := config.LoadEnvironment()
+	if err != nil {
+		return nil, err
+	}
+	format := settings.LogFormat
 	if jsonOutput {
 		format = "json"
 	}
