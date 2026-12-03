@@ -194,5 +194,21 @@ for reference_path in "$install_dir/.install.ref" "$install_dir/.peerimeter-agen
   [ ! -e "$reference_path" ] && [ ! -L "$reference_path" ] || { [ -f "$reference_path" ] && [ ! -L "$reference_path" ]; } || { echo 'Installation reference is invalid.' >&2; exit 1; }
 done
 completed=1
+service_restarted=0
+service_status=$("$install_dir/peerimeter-agent" service status --json 2>/dev/null || true)
+case "$service_status" in
+  *'"service_installed":true'*'"service_running":true'*|*'"service_running":true'*'"service_installed":true'*)
+    if [ "$(id -u)" -eq 0 ]; then
+      progress 'Restarting running Peerimeter Agent service.'
+      "$install_dir/peerimeter-agent" service stop >/dev/null
+      "$install_dir/peerimeter-agent" service start >/dev/null
+      service_restarted=1
+    fi
+    ;;
+esac
 printf 'Installation directories:\n  Install: %s\n  Documentation: %s\n  State: %s\n  Locks: %s\n' "$install_dir" "$doc_dir" "$data_dir" "$lock_dir"
-printf 'Installed Peerimeter Agent %s to %s/peerimeter-agent (%s/%s). Config and services are managed separately.\n' "$installed_version" "$install_dir" "$os" "$arch"
+if [ "$service_restarted" -eq 1 ]; then
+  printf 'Installed Peerimeter Agent %s to %s/peerimeter-agent (%s/%s) and restarted the running service.\n' "$installed_version" "$install_dir" "$os" "$arch"
+else
+  printf 'Installed Peerimeter Agent %s to %s/peerimeter-agent (%s/%s). Config and services are managed separately.\n' "$installed_version" "$install_dir" "$os" "$arch"
+fi

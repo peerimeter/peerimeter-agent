@@ -175,6 +175,24 @@ try {
     Set-InstallerACL $DataDir $true
     Set-InstallerACL $LockDir $true
     $packageFiles = @(@{Name='peerimeter-agent.exe';Dir=$InstallDir;Source='peerimeter-agent.exe'},@{Name='pma.cmd';Dir=$InstallDir;Source='pma.cmd'},@{Name='wireguard.dll';Dir=$InstallDir;Source='wireguard.dll'},@{Name='wintun.dll';Dir=$InstallDir;Source='wintun.dll'},@{Name='peerimeter-agent.NOTICES.txt';Dir=$DocDir;Source='peerimeter-agent.NOTICES.txt'})
+    $restartService = $false
+    $existingExe = Join-Path $InstallDir 'peerimeter-agent.exe'
+    if ((Test-Path -LiteralPath $existingExe) -and -not ((Get-Item -LiteralPath $existingExe -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        try {
+            $statusOutput = & $existingExe service status --json 2>$null
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($statusOutput)) {
+                $svcStatus = $statusOutput | ConvertFrom-Json
+                if ($svcStatus.service_installed -and $svcStatus.service_running) {
+                    Write-InstallerProgress 'Stopping running Peerimeter Agent service.'
+                    & $existingExe service stop | Out-Null
+                    if ($LASTEXITCODE -ne 0) { throw 'Could not stop running Peerimeter Agent service before upgrade' }
+                    $restartService = $true
+                }
+            }
+        } catch {
+            if ($_.Exception.Message -eq 'Could not stop running Peerimeter Agent service before upgrade') { throw }
+        }
+    }
     $moved = @(); $installed = @(); $staged = @()
     try {
         # Stage and protect the complete package before replacing any old file.
@@ -226,16 +244,28 @@ try {
             try { Move-Item -LiteralPath $moved[$i][0] -Destination $moved[$i][1] } catch { $rollbackErrors += $_ }
         }
         if ($rollbackErrors.Count) { throw "Installation failed and rollback was incomplete; preserve .old files for recovery: $failure" }
+        if ($restartService -and (Test-Path -LiteralPath $existingExe)) {
+            try { & $existingExe service start | Out-Null } catch {}
+        }
         throw $failure
     } finally {
         foreach ($path in $staged) { if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force } }
     }
     foreach ($pair in $moved) { Remove-Item -LiteralPath $pair[0] -Force }
+    if ($restartService) {
+        Write-InstallerProgress 'Starting Peerimeter Agent service.'
+        & (Join-Path $InstallDir 'peerimeter-agent.exe') service start | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Could not start Peerimeter Agent service after upgrade' }
+    }
     Add-MachinePath $InstallDir
     Write-Output 'Installation directories:'
     Write-Output "  Install: $InstallDir"
     Write-Output "  Documentation: $DocDir"
     Write-Output "  State: $DataDir"
     Write-Output "  Locks: $LockDir"
-    Write-Output "Installed Peerimeter Agent $installedVersion to $InstallDir (windows/$arch). Config and services are managed separately."
+    if ($restartService) {
+        Write-Output "Installed Peerimeter Agent $installedVersion to $InstallDir (windows/$arch) and restarted the running service."
+    } else {
+        Write-Output "Installed Peerimeter Agent $installedVersion to $InstallDir (windows/$arch). Config and services are managed separately."
+    }
 } finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }

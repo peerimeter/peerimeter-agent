@@ -89,6 +89,7 @@ func runDaemon(cmd *cobra.Command, app *application, opts daemonOptions) error {
 		return err
 	}
 	defer restoreLogger()
+	slog.Info("starting peerimeter agent", "command", cmd.Name(), "version", Version)
 	disableHosts := !opts.manageHosts
 	canRecover := platform.SupportsEndpointRecovery(app.backend)
 	if opts.path != "" {
