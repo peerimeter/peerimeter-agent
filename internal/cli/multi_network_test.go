@@ -71,13 +71,39 @@ func TestNetworkProfilesHaveDistinctStateAndRuntime(t *testing.T) {
 func TestValidateNetworkConflictsRejectsDuplicatePortsAndRoutes(t *testing.T) {
 	a := managedConfig{networkID: "network-a", config: config.Config{Network: config.Network{ID: "network-a", Name: "first"}, Interface: config.Interface{ListenPort: 51820}, Peers: []config.Peer{{AllowedIPs: []string{"10.80.0.2/32"}}}}}
 	b := managedConfig{networkID: "network-b", config: config.Config{Network: config.Network{ID: "network-b", Name: "second"}, Interface: config.Interface{ListenPort: 51820}, Peers: []config.Peer{{AllowedIPs: []string{"10.80.0.3/32"}}}}}
-	if err := validateNetworkConflicts([]managedConfig{a, b}); err == nil {
+	if err := validateNetworkConflicts([]managedConfig{a, b}, paths.Layout{}); err == nil {
 		t.Fatal("duplicate listen ports were accepted")
 	}
 	b.config.Interface.ListenPort++
 	b.config.Peers[0].AllowedIPs = []string{"10.80.0.2/32"}
-	if err := validateNetworkConflicts([]managedConfig{a, b}); err == nil {
+	if err := validateNetworkConflicts([]managedConfig{a, b}, paths.Layout{}); err == nil {
 		t.Fatal("overlapping peer routes were accepted")
+	}
+}
+
+func TestValidateNetworkConflictsUsesPersistedInterfaceName(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux interface names are platform-specific")
+	}
+	layout := paths.Layout{StateDir: t.TempDir()}
+	stateLayout := networkLayout(layout, "network-a")
+	guard, err := local.Acquire(stateLayout.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := guard.InterfaceChoice("network-a", "old display name", "shared-name"); err != nil {
+		_ = guard.Close()
+		t.Fatal(err)
+	}
+	if err := guard.Close(); err != nil {
+		t.Fatal(err)
+	}
+	configs := []managedConfig{
+		{networkID: "network-a", profileScoped: true, config: config.Config{Network: config.Network{ID: "network-a", Name: "old display name"}, Interface: config.Interface{ListenPort: 51820}}},
+		{networkID: "network-b", profileScoped: true, config: config.Config{Network: config.Network{ID: "network-b", Name: "shared-name"}, Interface: config.Interface{ListenPort: 51821}}},
+	}
+	if err := validateNetworkConflicts(configs, layout); err == nil || !strings.Contains(err.Error(), `use the same Linux interface name "shared-name"`) {
+		t.Fatalf("validateNetworkConflicts() error = %v; want persisted interface-name conflict", err)
 	}
 }
 

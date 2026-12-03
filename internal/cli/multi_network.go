@@ -33,6 +33,7 @@ import (
 type managedConfig struct {
 	networkID     string
 	path          string
+	interfaceName string
 	modTime       time.Time
 	revision      [32]byte
 	config        config.Config
@@ -246,7 +247,7 @@ func runManagedConfigs(options managedConfigsRunOptions) error {
 	if override != "" && len(configs) > 1 {
 		return errors.New("--interface requires selecting one network with --network")
 	}
-	if err := validateNetworkConflicts(configs); err != nil {
+	if err := validateNetworkConflicts(configs, layout); err != nil {
 		return err
 	}
 	if err := local.ValidateOperator(operator); err != nil {
@@ -298,7 +299,7 @@ func runManagedConfigs(options managedConfigsRunOptions) error {
 		if err := validateManagedConfigKeys(configs); err != nil {
 			return err
 		}
-		if err := validateNetworkConflicts(configs); err != nil {
+		if err := validateNetworkConflicts(configs, layout); err != nil {
 			return err
 		}
 	}
@@ -333,7 +334,7 @@ func runManagedConfigs(options managedConfigsRunOptions) error {
 					}
 					candidate = append(candidate, current)
 				}
-				return validateNetworkConflicts(candidate)
+				return validateNetworkConflicts(candidate, layout)
 			}
 			err := staticCommandWithBackground(staticCommandOptions{ctx: runCtx, commandName: commandName, path: item.path, loadedConfig: &item.config, override: override, layout: profileLayout, operator: operator, out: out, backend: backend, disableHosts: disableHosts, hostsFilePath: hostsFilePath, background: periodic, onReady: func() { ready <- struct{}{} }, validateReload: validateReload,
 				onConfigApplied: item.runtimeState.setConfig, beforeReload: options.reloadMu.Lock, afterReload: options.reloadMu.Unlock})
@@ -503,10 +504,11 @@ func runDynamicManagedConfigs(options managedConfigsRunOptions) error {
 			validationConfigs = append(validationConfigs, active)
 		}
 		validationConfigs = append(validationConfigs, item)
-		if err := validateNetworkConflicts(validationConfigs); err != nil {
+		if err := validateNetworkConflicts(validationConfigs, options.layout); err != nil {
 			_ = lock.Close()
 			return err
 		}
+		item.interfaceName = validationConfigs[len(validationConfigs)-1].interfaceName
 		workerCtx, stop := context.WithCancel(ctx)
 		done := make(chan error, 1)
 		ready := make(chan struct{})
@@ -608,7 +610,7 @@ func runDynamicManagedConfigs(options managedConfigsRunOptions) error {
 				slog.Warn("daemon configuration scan failed; current networks remain active", "error", err)
 				continue
 			}
-			if err := reconcileManagedWorkers(next, workers, stopped, start); err != nil {
+			if err := reconcileManagedWorkers(next, workers, stopped, options.layout, start); err != nil {
 				return stopManagedWorkers(workers, err)
 			}
 			publishActiveConfigs()
@@ -717,7 +719,7 @@ func runManagedConfigWorker(ctx context.Context, options managedConfigsRunOption
 		if !found {
 			return errors.New("cannot validate reload because this network configuration is missing")
 		}
-		return validateNetworkConflicts(configs)
+		return validateNetworkConflicts(configs, options.layout)
 	}
 	return staticCommandWithBackground(staticCommandOptions{
 		ctx: ctx, commandName: options.commandName, path: item.path, loadedConfig: &item.config, override: options.override,
@@ -757,7 +759,7 @@ func sameManagedConfigRevision(left, right managedConfig) bool {
 	return left.path == right.path && left.modTime.Equal(right.modTime) && left.revision == right.revision
 }
 
-func reconcileManagedWorkers(configs []managedConfig, workers map[string]managedConfigWorker, stopped map[string]managedConfig, start func(managedConfig) error) error {
+func reconcileManagedWorkers(configs []managedConfig, workers map[string]managedConfigWorker, stopped map[string]managedConfig, layout paths.Layout, start func(managedConfig) error) error {
 	selected := make(map[string]managedConfig, len(configs))
 	for index, item := range configs {
 		if worker, active := workers[item.networkID]; active && (item.path != worker.item.path || item.profileScoped != worker.item.profileScoped) {
@@ -782,7 +784,7 @@ func reconcileManagedWorkers(configs []managedConfig, workers map[string]managed
 					validation = append(validation, activeConfig)
 				}
 				validation = append(validation, candidate)
-				err = validateNetworkConflicts(validation)
+				err = validateNetworkConflicts(validation, layout)
 			}
 			if err != nil {
 				slog.Warn("daemon kept the active network because its replacement configuration is invalid", "network_id", item.networkID, "error", err)
@@ -872,16 +874,33 @@ func stopManagedWorkers(workers map[string]managedConfigWorker, cause error) err
 	return errors.Join(cause, errors.Join(failures...))
 }
 
-func validateNetworkConflicts(configs []managedConfig) error {
+func validateNetworkConflicts(configs []managedConfig, layout paths.Layout) error {
 	prepared := make([]preparedNetworkConfig, 0, len(configs))
-	for _, managed := range configs {
+	for index := range configs {
+		managed := configs[index]
 		item := preparedNetworkConfig{managed: managed, prefixes: networkPrefixes(managed.config)}
 		if runtime.GOOS == "linux" {
-			name, err := ifname.Resolve(managed.networkID, managed.config.Network.Name, managed.config.Interface.Name)
-			if err != nil {
-				return fmt.Errorf("network %q interface: %w", managed.networkID, err)
+			name := managed.interfaceName
+			if name == "" {
+				stateLayout := layout
+				if managed.profileScoped {
+					stateLayout = networkLayout(layout, managed.networkID)
+				}
+				var exists bool
+				var err error
+				name, exists, err = local.ReadInterfaceChoice(stateLayout.StateDir, managed.networkID)
+				if err != nil {
+					return fmt.Errorf("network %q interface: %w", managed.networkID, err)
+				}
+				if !exists {
+					name, err = ifname.Resolve(managed.networkID, managed.config.Network.Name, managed.config.Interface.Name)
+					if err != nil {
+						return fmt.Errorf("network %q interface: %w", managed.networkID, err)
+					}
+				}
 			}
 			item.interfaceName = name
+			configs[index].interfaceName = name
 		}
 		prepared = append(prepared, item)
 	}

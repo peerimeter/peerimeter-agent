@@ -53,6 +53,11 @@ type Guard struct {
 	dir string
 }
 
+type interfaceChoiceState struct {
+	NetworkID     string `yaml:"network_id"`
+	InterfaceName string `yaml:"interface_name"`
+}
+
 func Acquire(dir string) (*Guard, error) {
 	return acquire(dir, prepareStateDirectory, true)
 }
@@ -100,35 +105,42 @@ func (g *Guard) Close() error {
 // PrepareDirectory validates or creates an owner-controlled agent directory.
 func PrepareDirectory(dir string) error { return prepareDirectory(dir) }
 
+// ReadInterfaceChoice returns a persisted Linux name without creating state.
+func ReadInterfaceChoice(dir, id string) (string, bool, error) {
+	path := filepath.Join(dir, "network.yaml")
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("cannot read persisted local interface selection %s: %w", path, err)
+	}
+	var choice interfaceChoiceState
+	dec := yaml.NewDecoder(strings.NewReader(string(data)))
+	dec.KnownFields(true)
+	if dec.Decode(&choice) != nil || choice.NetworkID != id || ifname.Validate(choice.InterfaceName) != nil {
+		return "", false, errors.New("state directory is associated with another or invalid network")
+	}
+	return choice.InterfaceName, true, nil
+}
+
 // InterfaceChoice persists the local Linux name independently of display names.
 func (g *Guard) InterfaceChoice(id, display, override string) (string, error) {
-	path := filepath.Join(g.dir, "network.yaml")
-	var old struct {
-		NetworkID     string `yaml:"network_id"`
-		InterfaceName string `yaml:"interface_name"`
+	oldName, exists, err := ReadInterfaceChoice(g.dir, id)
+	if err != nil {
+		return "", err
 	}
-	data, err := os.ReadFile(path)
-	if err == nil {
-		dec := yaml.NewDecoder(strings.NewReader(string(data)))
-		dec.KnownFields(true)
-		if dec.Decode(&old) != nil || old.NetworkID != id || ifname.Validate(old.InterfaceName) != nil {
-			return "", errors.New("state directory is associated with another or invalid network")
-		}
-		if override != "" && override != old.InterfaceName {
+	if exists {
+		if override != "" && override != oldName {
 			return "", errors.New("persisted interface selection differs from override; explicit safe migration is required")
 		}
-		return old.InterfaceName, nil
-	}
-	if !os.IsNotExist(err) {
-		return "", fmt.Errorf("cannot read persisted local interface selection %s: %w", path, err)
+		return oldName, nil
 	}
 	name, err := ifname.Resolve(id, display, override)
 	if err != nil {
 		return "", err
 	}
-	old.NetworkID = id
-	old.InterfaceName = name
-	if err := persistInterfaceChoice(path, old); err != nil {
+	if err := persistInterfaceChoice(filepath.Join(g.dir, "network.yaml"), interfaceChoiceState{NetworkID: id, InterfaceName: name}); err != nil {
 		return "", err
 	}
 	return name, nil
