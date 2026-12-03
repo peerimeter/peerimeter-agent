@@ -7,14 +7,17 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/peerimeter/peerimeter-agent/internal/agent"
 	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/local"
+	"github.com/peerimeter/peerimeter-agent/internal/logging"
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
 	"github.com/peerimeter/peerimeter-agent/internal/platform"
+	"github.com/peerimeter/peerimeter-agent/internal/service"
 	"github.com/spf13/cobra"
 )
 
@@ -27,13 +30,14 @@ type daemonOptions struct {
 	healthGrace                         time.Duration
 	debug                               bool
 	manageHosts                         bool
+	serviceMode                         bool
 	hostsFilePath                       string
 	paths                               paths.Options
 }
 
 func newDaemonCommand(app *application) *cobra.Command {
 	var path, override, operator, networkID, hostsFilePath string
-	var manageHosts bool
+	var manageHosts, serviceMode bool
 	var interval, healthGrace time.Duration
 	var options paths.Options
 	cmd := &cobra.Command{
@@ -42,7 +46,7 @@ func newDaemonCommand(app *application) *cobra.Command {
 		Long:  "Without --config, load every YAML network from config-dir and run each in its own local runtime. Refresh joined networks at startup and periodically, and watch config-dir for networks added or removed while the daemon is running. Sync failures are logged and retried at the next interval.",
 		Args:  noArguments,
 		RunE: app.handle(func(cmd *cobra.Command) error {
-			return runDaemon(cmd, app, daemonOptions{path: path, override: override, operator: operator, networkID: networkID, interval: interval, healthGrace: healthGrace, debug: app.debug, manageHosts: manageHosts, hostsFilePath: hostsFilePath, paths: options})
+			return runDaemon(cmd, app, daemonOptions{path: path, override: override, operator: operator, networkID: networkID, interval: interval, healthGrace: healthGrace, debug: app.debug, manageHosts: manageHosts, serviceMode: serviceMode, hostsFilePath: hostsFilePath, paths: options})
 		}),
 	}
 	cmd.Flags().StringVar(&path, "config", "", "Direct static YAML path (overrides installed config-dir/service.yaml)")
@@ -52,6 +56,8 @@ func newDaemonCommand(app *application) *cobra.Command {
 	cmd.Flags().DurationVar(&interval, "sync-interval", defaultDaemonSyncInterval, "How often to sync the joined network after startup")
 	cmd.Flags().DurationVar(&healthGrace, "health-grace", defaultDaemonHealthGrace, "Minimum unanswered traffic duration before marking a path degraded")
 	cmd.Flags().BoolVar(&manageHosts, "manage-hosts", true, "Add and remove peer entries in the system hosts file")
+	cmd.Flags().BoolVar(&serviceMode, "service-mode", false, "")
+	cmd.Flags().Lookup("service-mode").Hidden = true
 	cmd.Flags().StringVar(&hostsFilePath, "hosts-file", "", "Hosts file path (defaults to the OS hosts file; Nix-on-Droid uses /etc/custom_hosts)")
 	directoryFlags(cmd, &options)
 	return cmd
@@ -64,16 +70,25 @@ func runDaemon(cmd *cobra.Command, app *application, opts daemonOptions) error {
 	if opts.healthGrace <= 0 {
 		return errors.New("--health-grace must be greater than zero")
 	}
-	restoreLogger, err := withDaemonStderrLogger(app.jsonOutput)
-	if err != nil {
-		return err
-	}
-	defer restoreLogger()
 	opts.paths = useSudoUserConfigDir(opts.paths)
 	layout, err := paths.Resolve(opts.paths)
 	if err != nil {
 		return err
 	}
+	var logOutput io.Writer = os.Stderr
+	if opts.serviceMode || service.IsNativeServiceProcess() {
+		logFile, err := logging.OpenDaemonLog()
+		if err != nil {
+			return err
+		}
+		defer logFile.Close()
+		logOutput = independentLogWriter{logFile, os.Stderr}
+	}
+	restoreLogger, err := withDaemonLogger(app.jsonOutput, logOutput)
+	if err != nil {
+		return err
+	}
+	defer restoreLogger()
 	disableHosts := !opts.manageHosts
 	canRecover := platform.SupportsEndpointRecovery(app.backend)
 	if opts.path != "" {

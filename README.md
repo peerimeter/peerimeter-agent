@@ -39,6 +39,7 @@ Android. See the [platform details](docs/README.md).
 | `service install` | Install and register the native OS service |
 | `service start` / `service stop` | Start or stop the installed service |
 | `service status` | Show whether the native service is installed and running |
+| `service logs` | Show or follow native service runtime logs |
 | `service uninstall` | Remove service registration, keeping config and keys |
 | `uninstall` | Remove the tracked agent installation and managed data |
 | `stun [local-udp-port]` | Probe the public UDP mapping with STUN |

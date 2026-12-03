@@ -9,13 +9,20 @@ import (
 	"testing"
 )
 
+func TestNativeServiceProcessUsesSystemdInvocationID(t *testing.T) {
+	t.Setenv("INVOCATION_ID", "test-service-run")
+	if !IsNativeServiceProcess() {
+		t.Fatal("systemd invocation was not detected")
+	}
+}
+
 func TestLinuxServiceUnitPreservesLiteralPaths(t *testing.T) {
 	data, err := linuxServiceUnit(`/opt/Peerimeter Agent/agent"$x%y\z`, Config{ConfigPath: `/var/lib/peerimeter/config with spaces.json`, StateDirectory: `/var/lib/peerimeter/$state%id`})
 	if err != nil {
 		t.Fatal(err)
 	}
 	unit := string(data)
-	for _, part := range []string{`ExecStart="/opt/Peerimeter Agent/agent\"$$x%%y\\z" daemon --config "/var/lib/peerimeter/config with spaces.json" --state-dir "/var/lib/peerimeter/$$state%%id"`, "Restart=on-failure", "WantedBy=multi-user.target", "User=root", "KillSignal=SIGTERM", "UMask=0077"} {
+	for _, part := range []string{`ExecStart="/opt/Peerimeter Agent/agent\"$$x%%y\\z" daemon --service-mode --config "/var/lib/peerimeter/config with spaces.json" --state-dir "/var/lib/peerimeter/$$state%%id"`, "Restart=on-failure", "WantedBy=multi-user.target", "User=root", "KillSignal=SIGTERM", "UMask=0077"} {
 		if !strings.Contains(unit, part) {
 			t.Fatalf("missing safe systemd setting %q", part)
 		}
@@ -46,6 +53,9 @@ func TestLinuxServiceOwnershipAndAtomicWrite(t *testing.T) {
 	contents, err := linuxServiceUnit("/agent", Config{ConfigPath: "/config.json", StateDirectory: "/state"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if err := verifyLinuxServiceUnitOwnership(contents, "/agent", Config{ConfigPath: "/config.json", StateDirectory: "/state"}); err != nil {
+		t.Fatalf("new service-mode unit rejected as owned: %v", err)
 	}
 	if err := writeLinuxService(path, contents); err != nil {
 		t.Fatal(err)

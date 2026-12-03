@@ -24,6 +24,9 @@ const linuxServiceMarker = "# Managed by peerimeter-agent; do not replace with a
 func Dispatch(context.Context, func(context.Context) error) (bool, error) { return false, nil }
 func nativeSecureFiles(...string) error                                   { return nil }
 
+// IsNativeServiceProcess detects a systemd-managed process, including older units.
+func IsNativeServiceProcess() bool { return os.Getenv("INVOCATION_ID") != "" }
+
 func linuxSystemdQuote(value string) string {
 	// ExecStart uses systemd's own C-style quoting, environment expansion and
 	// specifiers. It is never a shell command. Escape literal $ and % separately.
@@ -39,7 +42,7 @@ func linuxServiceUnit(executable string, cfg Config) ([]byte, error) {
 			return nil, errors.New("systemd service paths must be absolute and contain no newlines or NUL")
 		}
 	}
-	args := []string{linuxSystemdQuote(executable), "daemon"}
+	args := []string{linuxSystemdQuote(executable), "daemon", "--service-mode"}
 	if cfg.ConfigPath != "" {
 		args = append(args, "--config", linuxSystemdQuote(cfg.ConfigPath))
 	}
@@ -242,11 +245,13 @@ func verifyLinuxServiceUnitOwnership(data []byte, expectedExe string, cfg Config
 	}
 	prefixes := []string{
 		"ExecStart=" + linuxSystemdQuote(expectedExe) + " daemon --config " + linuxSystemdQuote(expectedConfig) + " --state-dir " + linuxSystemdQuote(cfg.StateDirectory),
+		"ExecStart=" + linuxSystemdQuote(expectedExe) + " daemon --service-mode --config " + linuxSystemdQuote(expectedConfig) + " --state-dir " + linuxSystemdQuote(cfg.StateDirectory),
 		"ExecStart=" + linuxSystemdQuote(expectedExe) + " run --config " + linuxSystemdQuote(expectedConfig) + " --state-dir " + linuxSystemdQuote(cfg.StateDirectory),
 	}
 	if equalServicePath(expectedConfig, filepath.Join(snapshotDirectory(cfg), "service.yaml")) {
 		prefixes = append(prefixes,
 			"ExecStart="+linuxSystemdQuote(expectedExe)+" daemon --state-dir "+linuxSystemdQuote(cfg.StateDirectory),
+			"ExecStart="+linuxSystemdQuote(expectedExe)+" daemon --service-mode --state-dir "+linuxSystemdQuote(cfg.StateDirectory),
 			"ExecStart="+linuxSystemdQuote(expectedExe)+" run --state-dir "+linuxSystemdQuote(cfg.StateDirectory),
 		)
 	}

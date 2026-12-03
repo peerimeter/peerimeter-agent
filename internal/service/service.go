@@ -148,6 +148,13 @@ func snapshotDirectory(cfg Config) string {
 }
 
 func registerService(cfg Config) error {
+	logDirectory := paths.LogDirectory()
+	if err := local.PrepareDirectory(logDirectory); err != nil {
+		return diagnostic.WithResource(errors.New("cannot prepare service log directory"), logDirectory, err.Error())
+	}
+	if err := nativeSecureFiles(logDirectory); err != nil {
+		return diagnostic.WithResource(errors.New("cannot secure service log directory"), logDirectory, err.Error())
+	}
 	if err := nativeManage("install", cfg); err != nil {
 		return err
 	}

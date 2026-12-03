@@ -26,11 +26,20 @@ func verifyServiceArguments(args []string, executable string, cfg Config) error 
 		return errors.New("registered service executable belongs to another installation")
 	}
 	flags := map[string]string{}
-	for i := 2; i < len(args); i += 2 {
+	serviceMode := false
+	for i := 2; i < len(args); {
+		key := args[i]
+		if key == "--service-mode" {
+			if serviceMode || args[1] != "daemon" {
+				return errors.New("registered service has invalid arguments")
+			}
+			serviceMode = true
+			i++
+			continue
+		}
 		if i+1 >= len(args) {
 			return errors.New("registered service has invalid arguments")
 		}
-		key := args[i]
 		switch key {
 		case "--config", "--state-dir", "--runtime-dir", "--config-dir", "--operator":
 		default:
@@ -40,6 +49,7 @@ func verifyServiceArguments(args []string, executable string, cfg Config) error 
 			return errors.New("registered service has ambiguous arguments")
 		}
 		flags[key] = args[i+1]
+		i += 2
 	}
 	expectedConfig := cfg.ConfigPath
 	if expectedConfig == "" {

@@ -651,6 +651,8 @@ sudo peerimeter-agent service install
 sudo peerimeter-agent service start
 sudo peerimeter-agent status
 sudo peerimeter-agent service status
+sudo peerimeter-agent service logs --lines 100
+sudo peerimeter-agent service logs --follow
 sudo peerimeter-agent service stop
 sudo peerimeter-agent service uninstall
 ```
@@ -692,10 +694,19 @@ registering v0.40.0.
 Identical protected snapshots can be reused when reinstalling; different config
 or key material requires an explicit migration. Failed registration rolls back
 only snapshots created by that attempt. Installed secrets are never silently
-overwritten. `service uninstall` preserves config, keys and interface selection.
+overwritten. `service uninstall` preserves config, keys, interface selection and
+logs. Top-level `uninstall --purge` removes the standard system log directory.
 Boot activation and restart on failure use the native OS supervisor; foreground
 and service modes use the same tunnel runtime. One named system service is
 currently supported per machine.
+
+Service runtime logs are written to the protected OS log directory:
+`/var/log/peerimeter-agent/peerimeter-agent.log` on Linux,
+`/Library/Logs/Peerimeter/peerimeter-agent.log` on macOS, and
+`%ProgramData%\Peerimeter\Logs\peerimeter-agent.log` on Windows. Use
+`service logs --lines N` to show recent entries or `service logs --follow` to
+stream new entries. The active log is limited to 8 MiB, with three rotated
+backups retained.
 
 ### Full removal versus service removal
 

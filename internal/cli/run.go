@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -25,18 +26,36 @@ func withJSONStderrLogger(enabled bool) (func(), error) {
 	return func() { slog.SetDefault(previous) }, nil
 }
 
-func withDaemonStderrLogger(jsonOutput bool) (func(), error) {
+func withDaemonLogger(jsonOutput bool, out io.Writer) (func(), error) {
 	format := os.Getenv(logging.FormatEnv)
 	if jsonOutput {
 		format = "json"
 	}
-	handler, err := logging.NewDaemonHandler(format, os.Stderr)
+	handler, err := logging.NewDaemonHandler(format, out)
 	if err != nil {
 		return nil, err
 	}
 	previous := slog.Default()
 	slog.SetDefault(slog.New(handler))
 	return func() { slog.SetDefault(previous) }, nil
+}
+
+type independentLogWriter []io.Writer
+
+func (writers independentLogWriter) Write(data []byte) (int, error) {
+	written := 0
+	var writeError error
+	for _, writer := range writers {
+		n, err := writer.Write(data)
+		if n > written {
+			written = n
+		}
+		if err == nil && n != len(data) {
+			err = io.ErrShortWrite
+		}
+		writeError = errors.Join(writeError, err)
+	}
+	return written, writeError
 }
 
 func newRunCommand(app *application) *cobra.Command {

@@ -316,9 +316,9 @@ func defaultPlatformDataDirs(inv installstate.Inventory) []string {
 	}
 	if os.Geteuid() == 0 {
 		if runtime.GOOS == "darwin" {
-			return []string{"/etc/peerimeter", canonicalOrClean("/Library/Application Support/Peerimeter"), canonicalOrClean("/var/run/peerimeter-agent")}
+			return []string{"/etc/peerimeter", canonicalOrClean("/Library/Application Support/Peerimeter"), canonicalOrClean("/Library/Logs/Peerimeter"), canonicalOrClean("/var/run/peerimeter-agent")}
 		}
-		return []string{"/etc/peerimeter", "/var/lib/peerimeter-agent", "/run/peerimeter-agent"}
+		return []string{"/etc/peerimeter", "/var/lib/peerimeter-agent", "/var/log/peerimeter-agent", "/run/peerimeter-agent"}
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" || !filepath.IsAbs(home) {

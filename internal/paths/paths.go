@@ -14,6 +14,27 @@ import (
 type Options struct{ ConfigDir, StateDir, RuntimeDir string }
 type Layout struct{ ConfigDir, StateDir, RuntimeDir string }
 
+func LogDirectory() string {
+	switch runtime.GOOS {
+	case "linux":
+		return "/var/log/peerimeter-agent"
+	case "darwin":
+		return "/Library/Logs/Peerimeter"
+	case "windows":
+		base := os.Getenv("ProgramData")
+		if base == "" {
+			base = `C:\ProgramData`
+		}
+		return filepath.Join(base, "Peerimeter", "Logs")
+	default:
+		state, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		return filepath.Join(state, ".local", "state", "peerimeter-agent", "logs")
+	}
+}
+
 func Resolve(options Options) (Layout, error) { return ResolveForOS(options, runtime.GOOS) }
 func ResolveForOS(options Options, target string) (Layout, error) {
 	var result Layout
