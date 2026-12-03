@@ -35,6 +35,8 @@ $reuseInstallX = Join-Path $env:ProgramFiles "Peerimeter Reuse X $id"
 $reuseInstallY = Join-Path $env:ProgramFiles "Peerimeter Reuse Y $id"
 $defaultState = Join-Path $env:ProgramData 'Peerimeter'
 $defaultStateRootPreexisting = Test-Path -LiteralPath $defaultState
+$maxWireGuardStartAttempts = 2
+$wireGuardStartRetryDelaySeconds = 2
 $machineEnvironment = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment',$true)
 $originalMachinePath = [string]$machineEnvironment.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
 $originalMachinePathKind = $machineEnvironment.GetValueKind('Path')
@@ -159,22 +161,48 @@ function Invoke-Agent([string[]]$CommandArgs) {
 function Agent-Status([string]$StateDir) {
     return (Invoke-Agent -CommandArgs @('status','--state-dir',$StateDir) | ConvertFrom-Json)
 }
-function Wait-Agent([string]$StateDir) {
+function Wait-Agent([string]$StateDir,[System.Diagnostics.Process]$Process=$null) {
     for ($attempt=0; $attempt -lt 60; $attempt++) {
         try {
             $result = Agent-Status $StateDir
             if ($result.state -eq 'running') { return $result }
         } catch {}
+        if ($Process -and $Process.HasExited) {
+            throw "Agent process exited with code $($Process.ExitCode) before publishing a running native adapter"
+        }
         Start-Sleep -Milliseconds 500
     }
     throw 'Agent did not publish a running native adapter within 30 seconds'
 }
+function Test-WireGuardAdapterAccessDenied([string]$Text) {
+    return $Text -match '(?i)start WireGuardNT adapter:\s*Access is denied'
+}
 function Start-Foreground {
-    $arguments = @('run','--config',('"{0}"' -f $configPath),'--state-dir',('"{0}"' -f $state))
-    $script:foreground = Start-Process -FilePath $agentExe -ArgumentList $arguments -RedirectStandardOutput (Join-Path $dir 'agent.log') -RedirectStandardError (Join-Path $dir 'agent-error.log') -PassThru
-    $status = Wait-Agent $state
-    $script:adapterName = $status.interface_name
-    return $status
+    for ($startAttempt=1; $startAttempt -le $maxWireGuardStartAttempts; $startAttempt++) {
+        $arguments = @('run','--config',('"{0}"' -f $configPath),'--state-dir',('"{0}"' -f $state))
+        $logSuffix = if ($startAttempt -eq 1) { '' } else { '-retry' }
+        $stdoutPath = Join-Path $dir "agent$logSuffix.log"
+        $stderrPath = Join-Path $dir "agent-error$logSuffix.log"
+        $process = Start-Process -FilePath $agentExe -ArgumentList $arguments -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath -PassThru
+        $script:foreground = $process
+        try {
+            $status = Wait-Agent $state $process
+            $script:adapterName = $status.interface_name
+            return $status
+        } catch {
+            $stderr = if (Test-Path -LiteralPath $stderrPath) { (Get-Content -LiteralPath $stderrPath -Tail 20) -join "`n" } else { '<no stderr>' }
+            if ($startAttempt -ne 1 -or -not (Test-WireGuardAdapterAccessDenied $stderr)) {
+                throw
+            }
+            if (-not $process.HasExited) {
+                Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+                if (-not $process.WaitForExit(15000)) { throw 'WireGuardNT retry could not stop the failed foreground agent' }
+            }
+            Write-Output 'WireGuardNT adapter start was denied once; retrying foreground startup after the failed process exits'
+            Start-Sleep -Seconds $wireGuardStartRetryDelaySeconds
+        }
+    }
+    throw 'WireGuardNT adapter did not start after the retry'
 }
 function Stop-Foreground {
     Invoke-Agent -CommandArgs @('stop','--state-dir',$state) | Out-Null
@@ -291,7 +319,7 @@ function Verify-HistoricalRuntimeReuse {
                     if ($process.HasExited) {
                         $stdout = if (Test-Path -LiteralPath $stdoutPath) { (Get-Content -LiteralPath $stdoutPath -Tail 20) -join "`n" } else { '<no stdout>' }
                         $stderr = if (Test-Path -LiteralPath $stderrPath) { (Get-Content -LiteralPath $stderrPath -Tail 20) -join "`n" } else { '<no stderr>' }
-                        if ($startAttempt -eq 1 -and $stderr -match '(?i)start WireGuardNT adapter: Access is denied') {
+                        if ($startAttempt -eq 1 -and (Test-WireGuardAdapterAccessDenied $stderr)) {
                             Write-Output 'WireGuardNT adapter start was denied once; retrying the historical-runtime scenario after driver cleanup'
                             $retryDriverStart = $true
                             break
@@ -636,7 +664,7 @@ peers:
     if ($LASTEXITCODE -ne 0 -or $again.state -ne 'already_absent') { throw 'Repeated full uninstall was not safe and idempotent' }
     Write-Output 'PASS Windows actual installer inventory, read-only dry-run, live full removal, changed-file refusal, partial-state retry, idempotency and unrelated/source-key preservation'
 } catch {
-    foreach ($name in @('last-cli-error.json','agent-error.log','reference.log','reference-error.log')) {
+    foreach ($name in @('last-cli-error.json','agent-error.log','agent-error-retry.log','agent-retry.log','reference.log','reference-error.log')) {
         $path = Join-Path $dir $name
         if (Test-Path -LiteralPath $path) { Get-Content -LiteralPath $path -Tail 20 }
     }
