@@ -23,8 +23,13 @@ const darwinServicePlist = "/Library/LaunchDaemons/" + darwinServiceLabel + ".pl
 func Dispatch(context.Context, func(context.Context) error) (bool, error) { return false, nil }
 func nativeSecureFiles(paths ...string) error                             { return nil }
 
+// IsNativeServiceProcess detects a launchd-managed process, including older plists.
+func IsNativeServiceProcess() bool {
+	return os.Getenv("PEERIMETER_SERVICE_MODE") == "1" || os.Getppid() == 1
+}
+
 func darwinPlist(executable string, cfg Config) ([]byte, error) {
-	args := []string{executable, "daemon"}
+	args := []string{executable, "daemon", "--service-mode"}
 	if cfg.ConfigPath != "" {
 		args = append(args, "--config", cfg.ConfigPath)
 	}

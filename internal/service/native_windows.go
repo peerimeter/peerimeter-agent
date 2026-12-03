@@ -97,7 +97,7 @@ func serviceAllowedUntrustedAccess(mask uint32, path string, directory, private 
 }
 
 func serviceArguments(cfg Config) []string {
-	args := []string{"daemon", "--config", cfg.ConfigPath, "--state-dir", cfg.StateDirectory, "--runtime-dir", serviceRuntime(cfg), "--config-dir", snapshotDirectory(cfg)}
+	args := []string{"daemon", "--service-mode", "--config", cfg.ConfigPath, "--state-dir", cfg.StateDirectory, "--runtime-dir", serviceRuntime(cfg), "--config-dir", snapshotDirectory(cfg)}
 	if cfg.Operator != "" {
 		args = append(args, "--operator", cfg.Operator)
 	}
@@ -330,6 +330,12 @@ func Dispatch(ctx context.Context, run func(context.Context) error) (bool, error
 		return false, err
 	}
 	return true, svc.Run(windowsServiceName, windowsHandler{ctx: ctx, run: run})
+}
+
+// IsNativeServiceProcess detects execution under the Windows service manager.
+func IsNativeServiceProcess() bool {
+	isService, err := svc.IsWindowsService()
+	return err == nil && isService
 }
 
 // nativeSecureFiles provisions installer-owned copies, never the operator's

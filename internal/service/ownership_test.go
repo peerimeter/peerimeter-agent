@@ -16,6 +16,14 @@ func TestServiceRemovalRequiresMatchingInstallationAndLayout(t *testing.T) {
 			t.Fatalf("%s registration rejected: %v", command, err)
 		}
 	}
+	serviceArgs := []string{exe, "daemon", "--service-mode", "--config", cfg.ConfigPath, "--state-dir", cfg.StateDirectory, "--runtime-dir", cfg.RuntimeDirectory, "--config-dir", cfg.ConfigDirectory}
+	if err := verifyServiceArguments(serviceArgs, exe, cfg); err != nil {
+		t.Fatalf("service-mode registration rejected: %v", err)
+	}
+	duplicateServiceMode := append(append([]string{}, serviceArgs...), "--service-mode")
+	if err := verifyServiceArguments(duplicateServiceMode, exe, cfg); err == nil {
+		t.Fatal("duplicate service-mode flag accepted")
+	}
 	args := []string{exe, "run", "--config", cfg.ConfigPath, "--state-dir", cfg.StateDirectory, "--runtime-dir", cfg.RuntimeDirectory, "--config-dir", cfg.ConfigDirectory, "--operator", "nobody"}
 	for _, index := range []int{0, 3, 5, 7, 9} {
 		changed := append([]string{}, args...)
