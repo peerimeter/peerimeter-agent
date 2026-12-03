@@ -335,7 +335,7 @@ func runManagedConfigs(options managedConfigsRunOptions) error {
 				}
 				return validateNetworkConflicts(candidate)
 			}
-			err := staticCommandWithBackground(staticCommandOptions{ctx: runCtx, commandName: commandName, path: item.path, loadedConfig: &item.config, override: override, layout: profileLayout, operator: operator, out: out, backend: backend, disableHosts: disableHosts, hostsFilePath: hostsFilePath, background: periodic, onReady: func() { ready <- struct{}{} }, joinLockHeld: startupLock != nil, validateReload: validateReload,
+			err := staticCommandWithBackground(staticCommandOptions{ctx: runCtx, commandName: commandName, path: item.path, loadedConfig: &item.config, override: override, layout: profileLayout, operator: operator, out: out, backend: backend, disableHosts: disableHosts, hostsFilePath: hostsFilePath, background: periodic, onReady: func() { ready <- struct{}{} }, validateReload: validateReload,
 				onConfigApplied: item.runtimeState.setConfig, beforeReload: options.reloadMu.Lock, afterReload: options.reloadMu.Unlock})
 			if err != nil && !errors.Is(err, context.Canceled) {
 				results <- fmt.Errorf("network %q stopped: %w", item.networkID, err)
@@ -715,7 +715,7 @@ func runManagedConfigWorker(ctx context.Context, options managedConfigsRunOption
 	return staticCommandWithBackground(staticCommandOptions{
 		ctx: ctx, commandName: options.commandName, path: item.path, loadedConfig: &item.config, override: options.override,
 		layout: profileLayout, operator: options.operator, out: options.out, backend: options.backend,
-		disableHosts: options.disableHosts, hostsFilePath: options.hostsFilePath, background: periodic, onReady: onReady, joinLockHeld: true, validateReload: validateReload,
+		disableHosts: options.disableHosts, hostsFilePath: options.hostsFilePath, background: periodic, onReady: onReady, validateReload: validateReload,
 		onConfigApplied: runtimeState.setConfig, beforeReload: options.reloadMu.Lock, afterReload: options.reloadMu.Unlock,
 	})
 }
