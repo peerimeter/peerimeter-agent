@@ -6,21 +6,24 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/discovery"
+	"github.com/peerimeter/peerimeter-agent/internal/revocation"
 	"github.com/peerimeter/peerimeter-agent/internal/serviceapi"
 )
 
 type managedRegistrationOptions struct {
-	ctx       context.Context
-	client    *serviceapi.Client
-	networkID string
-	nodeID    string
-	publicKey string
-	underlay  discovery.Underlay
-	desired   config.Config
-	candidate *serviceapi.EndpointCandidate
+	ctx               context.Context
+	client            *serviceapi.Client
+	networkID         string
+	nodeID            string
+	publicKey         string
+	underlay          discovery.Underlay
+	desired           config.Config
+	candidate         *serviceapi.EndpointCandidate
+	revocationKeyFile string
 }
 
 func refreshManagedRegistration(options managedRegistrationOptions) error {
@@ -66,8 +69,18 @@ func registerManagedEndpoint(options managedRegistrationOptions) error {
 		port := endpointCandidatePort(candidate, previous.PublicEndpoint, desired.Interface.ListenPort, underlay.Addresses)
 		candidate.WireGuardEndpoint = netip.AddrPortFrom(endpoint.Addr(), port).String()
 	}
+	revocationKey := ""
+	privateKey, err := revocation.LoadPrivateKey(options.revocationKeyFile)
+	if err == nil {
+		revocationKey, err = revocation.PublicKey(privateKey)
+		if err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("load self-unregistration key: %w", err)
+	}
 	updated, err := client.RegisterNode(ctx, networkID, nodeID, serviceapi.NodeRegistration{
-		Version: 1, AgentCLIVersion: Version, PublicKey: publicKey, ListenPort: desired.Interface.ListenPort,
+		Version: 1, AgentCLIVersion: Version, PublicKey: publicKey, RevocationKey: revocationKey, ListenPort: desired.Interface.ListenPort,
 		PrimaryInterface: underlay.Name, LocalAddresses: underlay.Addresses,
 		PublicEndpoint: previous.PublicEndpoint, EndpointCandidate: candidate,
 	})

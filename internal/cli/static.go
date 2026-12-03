@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -24,26 +25,35 @@ import (
 
 type reloadOptions struct {
 	path          string
+	loadedConfig  *config.Config
 	override      string
 	interfaceName string
 	ownership     string
 	remote        func(context.Context) (config.Config, error)
+	validate      func(config.Config) error
 }
 
 type staticCommandOptions struct {
-	ctx           context.Context
-	commandName   string
-	path          string
-	override      string
-	layout        paths.Layout
-	operator      string
-	out           io.Writer
-	backend       platform.Backend
-	remoteReload  func(context.Context) (config.Config, error)
-	refresh       time.Duration
-	disableHosts  bool
-	hostsFilePath string
-	background    func(context.Context, agent.RecoveryRuntime)
+	ctx             context.Context
+	commandName     string
+	path            string
+	loadedConfig    *config.Config
+	override        string
+	layout          paths.Layout
+	operator        string
+	out             io.Writer
+	backend         platform.Backend
+	remoteReload    func(context.Context) (config.Config, error)
+	refresh         time.Duration
+	disableHosts    bool
+	hostsFilePath   string
+	background      func(context.Context, agent.RecoveryRuntime)
+	onReady         func()
+	joinLockHeld    bool
+	validateReload  func(config.Config) error
+	onConfigApplied func(config.Config)
+	beforeReload    func()
+	afterReload     func()
 }
 
 var profileRegistrationMu sync.Mutex
@@ -70,9 +80,26 @@ func staticCommandWithBackground(options staticCommandOptions) error {
 		installstate.TrustSudoUserForRun()
 		secret.TrustSudoUser()
 	}
-	cfg, err := config.Load(path)
-	if err != nil {
-		return err
+	var joinLock io.Closer
+	if (commandName == "run" || commandName == "daemon") && !options.joinLockHeld {
+		joinLock, err = acquireJoinLock(ctx, layout.StateDir)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if joinLock != nil {
+				_ = joinLock.Close()
+			}
+		}()
+	}
+	var cfg config.Config
+	if options.loadedConfig != nil {
+		cfg = *options.loadedConfig
+	} else {
+		cfg, err = config.Load(path)
+		if err != nil {
+			return err
+		}
 	}
 	if override != "" {
 		if runtime.GOOS != "linux" {
@@ -143,14 +170,26 @@ func staticCommandWithBackground(options staticCommandOptions) error {
 		return err
 	}
 	desired := platform.Desired{Config: cfg, InterfaceName: name, PrivateKey: private, OwnershipToken: token}
-	reload := buildReloadFunc(reloadOptions{path: path, override: override, interfaceName: name, ownership: token, remote: remoteReload})
+	reload := buildReloadFunc(reloadOptions{path: path, override: override, interfaceName: name, ownership: token, remote: remoteReload, validate: options.validateReload})
 	ready := func() error {
 		if err := startup.Check(); err != nil {
 			return err
 		}
 		profileRegistrationMu.Lock()
 		defer profileRegistrationMu.Unlock()
-		return installstate.RegisterProfile(filepath.Dir(exe), installstate.Profile{StateDir: layout.StateDir, RuntimeDir: layout.RuntimeDir, ClaimRuntime: true})
+		if err := installstate.RegisterProfile(filepath.Dir(exe), installstate.Profile{StateDir: layout.StateDir, RuntimeDir: layout.RuntimeDir, ClaimRuntime: true}); err != nil {
+			return err
+		}
+		if joinLock != nil {
+			if err := joinLock.Close(); err != nil {
+				return err
+			}
+			joinLock = nil
+		}
+		if options.onReady != nil {
+			options.onReady()
+		}
+		return nil
 	}
 	replaceConfig := func(data []byte) (func() error, error) {
 		previous, err := os.ReadFile(path)
@@ -169,7 +208,33 @@ func staticCommandWithBackground(options staticCommandOptions) error {
 		Operator:      operator, InstanceID: local.InstanceID(layout.StateDir), BeforeServe: ready, OnClose: func() error {
 			return installstate.ReleaseRuntime(filepath.Dir(exe), layout.StateDir, layout.RuntimeDir)
 		}, RefreshInterval: refresh, ConfigPath: path, ReplaceConfig: replaceConfig, Background: background,
+		OnConfigApplied: options.onConfigApplied, BeforeReload: options.beforeReload, AfterReload: options.afterReload,
 	})
+}
+
+const joinLockWait = 15 * time.Second
+
+func acquireJoinLock(ctx context.Context, stateDir string) (io.Closer, error) {
+	managedDir := filepath.Join(stateDir, "managed")
+	if err := local.PrepareDirectory(managedDir); err != nil {
+		return nil, fmt.Errorf("prepare managed network state: %w", err)
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, joinLockWait)
+	defer cancel()
+	for {
+		lock, err := installstate.LockNamed(managedDir, ".join.lock", false)
+		if err == nil {
+			return lock, nil
+		}
+		if !errors.Is(err, installstate.ErrLockBusy) {
+			return nil, fmt.Errorf("serialize network startup: %w", err)
+		}
+		select {
+		case <-waitCtx.Done():
+			return nil, fmt.Errorf("wait for network startup lock: %w", waitCtx.Err())
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 func buildReloadFunc(options reloadOptions) func(context.Context) (platform.Desired, error) {
@@ -180,6 +245,11 @@ func buildReloadFunc(options reloadOptions) func(context.Context) (platform.Desi
 		}
 		if err := validateReloadInterface(next, options.interfaceName); err != nil {
 			return platform.Desired{}, err
+		}
+		if options.validate != nil {
+			if err := options.validate(next); err != nil {
+				return platform.Desired{}, err
+			}
 		}
 		key, err := keycheck.LoadAndVerifyInterfaceKey(next)
 		if err != nil {

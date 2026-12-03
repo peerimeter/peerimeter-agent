@@ -38,8 +38,8 @@ func newDaemonCommand(app *application) *cobra.Command {
 	var options paths.Options
 	cmd := &cobra.Command{
 		Use:   "daemon",
-		Short: "Run configured networks and sync joined networks at startup and periodically",
-		Long:  "Load every YAML network from config-dir and run each in its own local runtime. Refresh each joined network's service registration and peer list when the network starts, then at a regular interval. Sync failures are logged and retried at the next interval.",
+		Short: "Run configured networks and sync joined networks continuously",
+		Long:  "Without --config, load every YAML network from config-dir and run each in its own local runtime. Refresh joined networks at startup and periodically, and watch config-dir for networks added or removed while the daemon is running. Sync failures are logged and retried at the next interval.",
 		Args:  noArguments,
 		RunE: app.handle(func(cmd *cobra.Command) error {
 			return runDaemon(cmd, app, daemonOptions{path: path, override: override, operator: operator, networkID: networkID, interval: interval, healthGrace: healthGrace, debug: app.debug, manageHosts: manageHosts, hostsFilePath: hostsFilePath, paths: options})
@@ -93,16 +93,37 @@ func runDaemon(cmd *cobra.Command, app *application, opts daemonOptions) error {
 		return staticCommandWithBackground(staticCommandOptions{ctx: cmd.Context(), commandName: cmd.Name(), path: opts.path, override: opts.override, layout: layout, operator: opts.operator, out: app.out, backend: app.backend, disableHosts: disableHosts, hostsFilePath: opts.hostsFilePath, background: background})
 	}
 	preferSudoState := sudoUserConfigDirectorySelected(opts.paths.ConfigDir)
-	configs, err := loadSelectedManagedConfigs(layout, opts.networkID)
+	configs, err := loadDaemonManagedConfigs(layout, opts.networkID)
 	if err != nil {
 		return err
 	}
-	return runManagedConfigs(managedConfigsRunOptions{ctx: cmd.Context(), commandName: cmd.Name(), override: opts.override, operator: opts.operator, layout: layout, configs: configs, out: app.out, backend: app.backend, disableHosts: disableHosts, hostsFilePath: opts.hostsFilePath, background: func(ctx context.Context, item managedConfig, profile paths.Layout, runner agent.RecoveryRuntime) {
+	return runManagedConfigs(managedConfigsRunOptions{ctx: cmd.Context(), commandName: cmd.Name(), networkID: opts.networkID, override: opts.override, operator: opts.operator, layout: layout, configs: configs, out: app.out, backend: app.backend, disableHosts: disableHosts, hostsFilePath: opts.hostsFilePath, background: func(ctx context.Context, item managedConfig, profile paths.Layout, runner agent.RecoveryRuntime) {
 		runner.SetHealthGrace(opts.healthGrace)
 		profileOptions := opts.paths
 		profileOptions.RuntimeDir = profile.RuntimeDir
 		runDaemonNetwork(daemonNetworkOptions{ctx: ctx, runner: runner, base: layout, paths: profileOptions, networkID: item.networkID, preferSudoState: preferSudoState, interval: opts.interval, canRecover: canRecover, debug: opts.debug})
 	}})
+}
+
+func loadDaemonManagedConfigs(layout paths.Layout, networkID string) ([]managedConfig, error) {
+	configs, _, failures, err := discoverDaemonConfigsForWatch(layout)
+	if err != nil {
+		return nil, err
+	}
+	for _, failure := range failures {
+		slog.Warn("daemon skipped invalid network configuration", "error", failure)
+	}
+	if networkID == "" {
+		return configs, nil
+	}
+	if !config.ValidIdentifier(networkID) {
+		return nil, errors.New("--network is invalid")
+	}
+	selected, err := matchingConfig(configs, networkID)
+	if err != nil {
+		return nil, nil
+	}
+	return selected, nil
 }
 
 type activeDaemonSyncOptions struct {

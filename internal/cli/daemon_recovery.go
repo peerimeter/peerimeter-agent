@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/netip"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -51,6 +52,7 @@ type daemonRecovery struct {
 	pendingHealth                     []serviceapi.AuditEvent
 	previousAttempts                  map[string]platform.PeerRecovery
 	canRecover                        bool
+	revocationKeyFile                 string
 	nextAttempt                       time.Time
 }
 
@@ -94,7 +96,8 @@ func runDaemonNetwork(options daemonNetworkOptions) {
 	}
 	recovery := daemonRecovery{
 		runner: runner, client: client, networkID: networkID, nodeID: metadata.NodeID,
-		attempts: make(map[string]time.Time), lastHealth: make(map[string]string), previousAttempts: make(map[string]platform.PeerRecovery),
+		revocationKeyFile: filepath.Join(layout.StateDir, "managed", networkID+".revoke"),
+		attempts:          make(map[string]time.Time), lastHealth: make(map[string]string), previousAttempts: make(map[string]platform.PeerRecovery),
 		canRecover: canRecover,
 	}
 	recovery.bootstrap(ctx)
@@ -499,7 +502,7 @@ func (loop *daemonRecovery) refreshCandidate(ctx context.Context, snapshot platf
 			source = "wireguard_socket_stun"
 		}
 		candidate := &serviceapi.EndpointCandidate{Endpoint: mapped, WireGuardEndpoint: mapped, Source: source, ObservedAt: time.Now().UTC()}
-		err = registerManagedEndpoint(managedRegistrationOptions{ctx: refresh, client: loop.client, networkID: loop.networkID, nodeID: loop.nodeID, publicKey: snapshot.PublicKey, underlay: underlay, desired: loop.runner.Config(), candidate: candidate})
+		err = registerManagedEndpoint(managedRegistrationOptions{ctx: refresh, client: loop.client, networkID: loop.networkID, nodeID: loop.nodeID, publicKey: snapshot.PublicKey, underlay: underlay, desired: loop.runner.Config(), candidate: candidate, revocationKeyFile: loop.revocationKeyFile})
 		if err == nil {
 			result = "candidate_registered"
 			loop.lastPublicIP = endpointAddress(mapped)

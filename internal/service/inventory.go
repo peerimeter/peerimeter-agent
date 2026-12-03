@@ -12,7 +12,7 @@ func recordProfile(cfg Config) error {
 	if executable == "" {
 		return errors.New("cannot identify service installation for inventory")
 	}
-	return installstate.RegisterProfile(filepath.Dir(executable), installstate.Profile{ConfigDir: snapshotDirectory(cfg), StateDir: cfg.StateDirectory, RuntimeDir: serviceRuntime(cfg), Service: true, ClaimConfig: true})
+	return installstate.RegisterProfile(filepath.Dir(executable), installstate.Profile{ConfigDir: snapshotDirectory(cfg), StateDir: cfg.StateDirectory, RuntimeDir: serviceRuntime(cfg), Service: true, ClaimConfig: !cfg.DirectoryMode, DropConfigClaim: cfg.DirectoryMode})
 }
 
 func captureServiceStartup() (*installstate.Startup, error) {

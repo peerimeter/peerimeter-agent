@@ -29,8 +29,9 @@ Android. See the [platform details](docs/README.md).
 | `generate-example` | Create example mesh configs and fresh keys |
 | `validate-config` | Validate a static YAML config and its key |
 | `run` | Run every network YAML in `--config-dir` (or one with `--network`/`--config`); `--manage-hosts=false` disables hosts-file updates |
-| `daemon` | Run configured networks and sync joined networks periodically. A PostgreSQL-backed service enables health reporting and coordinated endpoint recovery |
+| `daemon` | Run configured networks, sync joined networks, and watch config-dir for changes |
 | `join` | Enroll this agent in a service-managed network (`--token` or `--token-file`) |
+| `leave <network-id>` | Stop a network and remove its local enrollment files |
 | `sync` | Refresh all joined networks or select one with `--network-id`; under `sudo`, detects managed credentials in the invoking user's state directory |
 | `status` | Show local tunnel status and peer path health. Native backends support `--network` and `--watch`, while Android returns one snapshot and supports neither |
 | `wg [show]` | Show all local WireGuard interfaces, peers, and available path health |

@@ -272,9 +272,12 @@ func lockInventory(path string) (*os.File, error) {
 		}
 	}
 	var o windows.Overlapped
-	if windows.LockFileEx(h, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &o) != nil {
+	if lockErr := windows.LockFileEx(h, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &o); lockErr != nil {
 		f.Close()
-		return nil, errors.New("another installation inventory operation is running")
+		if errors.Is(lockErr, windows.ERROR_LOCK_VIOLATION) {
+			return nil, fmt.Errorf("%w: another installation inventory operation is running", ErrLockBusy)
+		}
+		return nil, fmt.Errorf("lock installation inventory: %w", lockErr)
 	}
 	return f, nil
 }

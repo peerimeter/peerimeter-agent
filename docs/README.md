@@ -340,11 +340,11 @@ public UDP mapping. It saves the managed configuration as
 `<state-dir>/managed/<network-id>.token`, then exits without
 starting a tunnel. To start every registered network, run
 `sudo peerimeter-agent daemon --config-dir /etc/peerimeter` on Linux or macOS.
-Starting the tunnels requires administrator/root privileges. An installed
-service continues using its `service.yaml` snapshot and does not load these
-per-network files. Install or update the native service to run the daemon,
-which syncs each active joined network at startup and every five minutes
-afterward by default.
+Starting the tunnels requires administrator/root privileges. On Linux/macOS,
+a service installed without `--config` loads every YAML file in its config
+directory and runs the daemon. The daemon syncs each joined network at startup
+and every five minutes afterward by default, and detects added or removed
+network YAML files while it is running.
 The `.key` file is the peer's long-lived WireGuard private key; the `.token`
 file is the network-scoped credential used to authenticate sync requests. The
 YAML file records the network and points to the private key. To refresh
@@ -364,8 +364,19 @@ stored after the command exits. If a `run` process is active, restart it after
 changing `--node-id` or `--listen-port`; a running process keeps its loaded
 configuration. Removing the protected
 `state-dir/managed/<network-id>.token` file only deletes the local credential;
-the service-side node record remains. There is not yet a `leave` command or
-server-side node revocation API.
+the service-side node record remains. `leave <network-id>` stops that tunnel,
+unregisters this node, then removes the joined YAML, private key, token,
+self-unregistration key and metadata. This requires the service's
+self-unregistration endpoint and a registration created by an agent that
+supports the revocation key. Older registrations must be removed by an
+administrator and rejoined before `sync` can add the key or `leave` can revoke
+them. Rejoining with the same node ID updates that node's registration.
+Choosing another node ID leaves the old record in place unless it is separately
+removed.
+If the same network is also present in `service.yaml`, remove or migrate that
+snapshot before leaving so the daemon cannot load it again.
+If `service.yaml` is invalid, repair it or move it out of `config-dir` before
+retrying `leave`.
 
 Join tokens require HTTPS by default, while HTTP URLs on `localhost` or a
 loopback IP are allowed automatically for local development. For a non-local
@@ -470,8 +481,10 @@ verification during [managed endpoint recovery](#managed-endpoint-recovery).
 | `wg` / `wg show` | WireGuard interfaces, peers, and available path health. `--network` selects one |
 | `stop` | Stop all configured tunnels; `--network` selects one |
 | `sync` | Refresh all joined network registrations and peer lists; `--network-id` selects one |
+| `join` | Enroll this agent and save a managed YAML, private key and token |
+| `leave <network-id>` | Stop the selected tunnel, unregister this node, and remove its local enrollment |
 | `run` | Run configured tunnels; `--manage-hosts=false` disables hosts-file updates |
-| `daemon` | Run configured tunnels and sync joined networks periodically; `--manage-hosts=false` disables hosts-file updates |
+| `daemon` | Run configured tunnels, sync joined networks and watch config-dir for changes |
 
 `status` reads actual local adapter state through a protected Unix socket or
 Windows named pipe and reports whether the native service is installed and
@@ -587,8 +600,12 @@ When `sync` runs through `sudo` without `--state-dir`, it also checks the
 invoking user's standard XDG state directory for saved managed-network
 credentials if none are present in the root state directory. It keeps using
 the root runtime directory to contact a root-owned agent.
-The commands read the directory at startup; restart the process after joining
-another network so it loads the new configuration.
+`run` reads the directory at startup. `daemon` watches it every two seconds:
+adding a valid `<network-id>.yaml` starts that network, and removing the YAML
+stops its tunnel. Invalid or conflicting updates are logged while existing
+tunnels remain active. `service install` on Linux/macOS uses this same daemon
+directory mode when `--config` is omitted. Install it before joining a network
+if desired; the daemon waits for a YAML file to appear.
 `status`, `wg`, and `stop` default to all configured networks. `status --watch`
 requires `--network` when there are several. `sync` defaults to all joined
 networks and accepts `--network-id` to select one. Relative key references
@@ -630,7 +647,7 @@ Install the executable in a protected stable directory first. System service
 installation requires administrator/root privileges and absolute paths:
 
 ```sh
-sudo peerimeter-agent service install --config /absolute/path/to/peer.yaml --operator alice
+sudo peerimeter-agent service install
 sudo peerimeter-agent service start
 sudo peerimeter-agent status
 sudo peerimeter-agent service status
@@ -638,11 +655,29 @@ sudo peerimeter-agent service stop
 sudo peerimeter-agent service uninstall
 ```
 
-Windows uses the same subcommands in an elevated terminal. Replace `alice` with
-an existing authorized local account. Installation snapshots the validated
-config/key into protected `service.yaml` and `service.key` under the
-configuration directory; the original files stay unchanged. Edit the protected
-installed config and use `sync` for later updates.
+On Linux/macOS, omit `--config` to load all network YAML files from
+`--config-dir` (default `/etc/peerimeter`) and run them like `daemon`. The
+configuration directory, YAML files and keys must be root-owned and private
+because the system service runs as root. The service watches for joined
+networks to be added or removed while running. When invoked through `sudo`, the
+operator defaults to `SUDO_USER`; pass `--operator`
+to choose another authorized account. Supplying `--config` keeps the
+single-network snapshot behavior. Windows uses the same subcommands in an
+elevated terminal and retains the explicit snapshot flow. For example, install
+the directory service on Linux/macOS, or an explicit snapshot service from
+elevated PowerShell on Windows:
+
+```sh
+sudo peerimeter-agent service install --config-dir /etc/peerimeter
+```
+
+```powershell
+peerimeter-agent.exe service install --config C:\ProgramData\Peerimeter\service.yaml
+```
+
+Snapshot installation
+copies the validated config/key to protected `service.yaml` and `service.key`;
+the original files stay unchanged.
 
 The `service migrate` command for the earlier combined Unix directory layout is
 removed in v0.40.0. Before upgrading from v0.39.0, stop the service, back up its

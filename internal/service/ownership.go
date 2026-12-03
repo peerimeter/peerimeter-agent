@@ -45,7 +45,10 @@ func verifyServiceArguments(args []string, executable string, cfg Config) error 
 	if expectedConfig == "" {
 		expectedConfig = filepath.Join(snapshotDirectory(cfg), "service.yaml")
 	}
-	if !equalServicePath(flags["--config"], expectedConfig) || !equalServicePath(flags["--state-dir"], cfg.StateDirectory) {
+	registeredConfig := flags["--config"]
+	if (registeredConfig == "" && !equalServicePath(expectedConfig, filepath.Join(snapshotDirectory(cfg), "service.yaml"))) ||
+		(registeredConfig != "" && !equalServicePath(registeredConfig, expectedConfig)) ||
+		!equalServicePath(flags["--state-dir"], cfg.StateDirectory) {
 		return errors.New("registered service configuration or state belongs to another installation")
 	}
 	if value, exists := flags["--runtime-dir"]; exists {

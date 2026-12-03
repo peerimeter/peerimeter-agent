@@ -234,7 +234,7 @@ func syncManagedNetwork(ctx context.Context, app *application, opts syncOptions,
 		return 0, err
 	}
 	result = "registration_failed"
-	if err := refreshManagedRegistration(managedRegistrationOptions{ctx: ctx, client: client, networkID: networkID, nodeID: nodeID, publicKey: identity.PublicKey, underlay: underlay, desired: current}); err != nil {
+	if err := refreshManagedRegistration(managedRegistrationOptions{ctx: ctx, client: client, networkID: networkID, nodeID: nodeID, publicKey: identity.PublicKey, underlay: underlay, desired: current, revocationKeyFile: filepath.Join(layout.StateDir, "managed", networkID+".revoke")}); err != nil {
 		return 0, err
 	}
 	result = "peer_fetch_failed"

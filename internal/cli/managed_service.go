@@ -58,7 +58,7 @@ func readManagedNetworkMetadata(stateDir, networkID string) (managedNetworkMetad
 	if err := yaml.Unmarshal([]byte(data), &metadata); err != nil {
 		return managedNetworkMetadata{}, diagnostic.WithResource(errors.New("managed service metadata is invalid; rejoin this network"), metadataPath, "operation=decode")
 	}
-	if metadata.Version != 1 || metadata.NetworkID != networkID {
+	if metadata.Version != 1 || metadata.NetworkID != networkID || !config.ValidIdentifier(metadata.NodeID) {
 		return managedNetworkMetadata{}, diagnostic.WithResource(errors.New("managed service metadata is invalid; rejoin this network"), metadataPath, "operation=validate")
 	}
 	return metadata, nil
