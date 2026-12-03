@@ -25,6 +25,8 @@ type Config struct {
 	DirectoryMode                                                           bool
 }
 
+const maxNativeServiceConfigSize = 65536
+
 type Status struct {
 	Installed bool `json:"service_installed"`
 	Running   bool `json:"service_running"`

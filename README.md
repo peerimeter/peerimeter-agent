@@ -36,7 +36,7 @@ Android. See the [platform details](docs/README.md).
 | `status` | Show local tunnel status and peer path health. Native backends support `--network` and `--watch`, while Android returns one snapshot and supports neither |
 | `wg [show]` | Show all local WireGuard interfaces, peers, and available path health |
 | `stop` | Stop all configured tunnels or select one with `--network` |
-| `service install` | Install and register the native OS service |
+| `service install` | Install and register the native OS service; repeat `--env KEY=VALUE` to set service-only environment variables |
 | `service start` / `service stop` | Start or stop the installed service |
 | `service status` | Show whether the native service is installed and running |
 | `service logs` | Show or follow native service runtime logs |

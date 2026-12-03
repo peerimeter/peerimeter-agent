@@ -71,6 +71,13 @@ func TestDarwinPlistPersistsEnvironment(t *testing.T) {
 		t.Fatalf("launchd environment missing or not XML escaped:\n%s", data)
 	}
 }
+
+func TestDarwinPlistRejectsOversizedEnvironment(t *testing.T) {
+	_, err := darwinPlist("/agent", Config{ConfigPath: "/config.yaml", StateDirectory: "/state", Environment: []string{"LARGE=" + strings.Repeat("x", maxNativeServiceConfigSize)}})
+	if err == nil {
+		t.Fatal("accepted plist exceeding the registration reader size limit")
+	}
+}
 func TestDarwinPlistRejectsControlCharacters(t *testing.T) {
 	if _, err := darwinPlist("/bin/agent\nunsafe", Config{ConfigPath: "/tmp/config", StateDirectory: "/tmp/state"}); err == nil {
 		t.Fatal("unsafe executable accepted")

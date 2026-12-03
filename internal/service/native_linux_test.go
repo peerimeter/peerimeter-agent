@@ -57,6 +57,13 @@ func TestLinuxServiceUnitPersistsEnvironment(t *testing.T) {
 		}
 	}
 }
+
+func TestLinuxServiceUnitRejectsOversizedEnvironment(t *testing.T) {
+	_, err := linuxServiceUnit("/agent", Config{ConfigPath: "/config.yaml", StateDirectory: "/state", Environment: []string{"LARGE=" + strings.Repeat("x", maxNativeServiceConfigSize)}})
+	if err == nil {
+		t.Fatal("accepted unit exceeding the registration reader size limit")
+	}
+}
 func TestLinuxServiceRejectsDirectiveInjection(t *testing.T) {
 	for _, path := range []string{"relative", "/path\nExecStart=/bad", "/path\rBad=1", "/path\x00bad"} {
 		if _, err := linuxServiceUnit(path, Config{ConfigPath: "/config.json", StateDirectory: "/state"}); err == nil {

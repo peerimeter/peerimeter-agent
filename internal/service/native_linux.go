@@ -114,6 +114,9 @@ NoNewPrivileges=true
 [Install]
 WantedBy=multi-user.target
 `
+	if len(unit) > maxNativeServiceConfigSize {
+		return nil, errors.New("systemd service unit exceeds the maximum supported size")
+	}
 	return []byte(unit), nil
 }
 func readLinuxService(path string) ([]byte, error) {
@@ -121,7 +124,7 @@ func readLinuxService(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > 65536 {
+	if !info.Mode().IsRegular() || info.Size() > maxNativeServiceConfigSize {
 		return nil, errors.New("systemd service path is not a regular owned unit file")
 	}
 	contents, err := os.ReadFile(path)
@@ -378,7 +381,7 @@ func HasOwnedRegistration(ctx context.Context, expectedExe string) (bool, error)
 	if err != nil {
 		return false, err
 	}
-	if len(data) > 65536 {
+	if len(data) > maxNativeServiceConfigSize {
 		return false, errors.New("systemd registration is oversized")
 	}
 	return linuxRegistrationUsesExecutable(data, expectedExe)
