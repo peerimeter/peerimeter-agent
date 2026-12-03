@@ -208,8 +208,8 @@ func makePlan(inv installstate.Inventory, purge bool, extraPurgeDirs ...string) 
 	}
 	seen := map[string]bool{}
 	dirs := map[string]bool{inv.InstallDir: true, inv.DocDir: true, inv.DataDir: true, inv.LockDir: true}
-	addPurgeDir := func(dir string) {
-		if dir == "" || purgeRootContains(dir, inv.InstallDir) {
+	addPurgeDir := func(dir string, skipContainingInstall bool) {
+		if dir == "" || (skipContainingInstall && purgeRootContains(dir, inv.InstallDir)) {
 			return
 		}
 		dirs[dir] = true
@@ -219,13 +219,13 @@ func makePlan(inv installstate.Inventory, purge bool, extraPurgeDirs ...string) 
 	}
 	if purge {
 		for _, dir := range []string{inv.DataDir, inv.LockDir} {
-			addPurgeDir(dir)
+			addPurgeDir(dir, true)
 		}
 		for _, dir := range defaultPlatformDataDirs(inv) {
-			addPurgeDir(dir)
+			addPurgeDir(dir, true)
 		}
 		for _, dir := range extraPurgeDirs {
-			addPurgeDir(dir)
+			addPurgeDir(dir, false)
 		}
 	}
 	if root := windowsInstallerResourceRoot(inv); root != "" {

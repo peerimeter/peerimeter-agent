@@ -999,6 +999,22 @@ func TestPurgeAllowsAndRemovesCustomDirectoryOverrides(t *testing.T) {
 	}
 }
 
+func TestPurgeRejectsCustomOverrideContainingInstallDir(t *testing.T) {
+	dir, _ := prepareUninstall(t)
+	parent := filepath.Dir(dir)
+	err := executeWithRegistrationProbe(context.Background(), Options{
+		InstallDir: dir,
+		ConfigDir:  parent,
+		Purge:      true,
+		Yes:        true,
+	}, &bytes.Buffer{}, func(context.Context, string) (bool, error) {
+		return false, nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "refusing to delete installation metadata") {
+		t.Fatalf("purge accepted override containing install dir: %v", err)
+	}
+}
+
 func TestPurgeRemovesDefaultUserDirectoriesForStandardInstall(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("standard non-root XDG user install test")
