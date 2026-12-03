@@ -292,6 +292,13 @@ func makePlan(inv installstate.Inventory, purge bool, extraPurgeDirs ...string) 
 	return p
 }
 
+func canonicalOrClean(path string) string {
+	if canonical, err := installstate.Canonical(path); err == nil {
+		return canonical
+	}
+	return filepath.Clean(path)
+}
+
 func defaultPlatformDataDirs(inv installstate.Inventory) []string {
 	if !isStandardInstallDir(inv.InstallDir) {
 		return nil
@@ -301,7 +308,7 @@ func defaultPlatformDataDirs(inv installstate.Inventory) []string {
 		if programData == "" {
 			programData = `C:\ProgramData`
 		}
-		dir := filepath.Join(filepath.Clean(programData), "Peerimeter")
+		dir := canonicalOrClean(filepath.Join(filepath.Clean(programData), "Peerimeter"))
 		if (dir != inv.DataDir && purgeRootContains(dir, inv.DataDir)) || (dir != inv.LockDir && purgeRootContains(dir, inv.LockDir)) {
 			return nil
 		}
@@ -309,7 +316,7 @@ func defaultPlatformDataDirs(inv installstate.Inventory) []string {
 	}
 	if os.Geteuid() == 0 {
 		if runtime.GOOS == "darwin" {
-			return []string{"/etc/peerimeter", "/Library/Application Support/Peerimeter", "/var/run/peerimeter-agent"}
+			return []string{"/etc/peerimeter", canonicalOrClean("/Library/Application Support/Peerimeter"), canonicalOrClean("/var/run/peerimeter-agent")}
 		}
 		return []string{"/etc/peerimeter", "/var/lib/peerimeter-agent", "/run/peerimeter-agent"}
 	}
@@ -321,37 +328,37 @@ func defaultPlatformDataDirs(inv installstate.Inventory) []string {
 	stateHome := xdgDirectory("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
 	var dirs []string
 	if configHome != "" {
-		dirs = append(dirs, filepath.Join(configHome, "peerimeter-agent"))
+		dirs = append(dirs, canonicalOrClean(filepath.Join(configHome, "peerimeter-agent")))
 	}
 	if stateHome != "" {
-		dirs = append(dirs, filepath.Join(stateHome, "peerimeter-agent"))
+		dirs = append(dirs, canonicalOrClean(filepath.Join(stateHome, "peerimeter-agent")))
 	}
 	if runtimeHome := xdgDirectory("XDG_RUNTIME_DIR", ""); runtimeHome != "" {
-		dirs = append(dirs, filepath.Join(runtimeHome, "peerimeter-agent"))
+		dirs = append(dirs, canonicalOrClean(filepath.Join(runtimeHome, "peerimeter-agent")))
 	}
 	return dirs
 }
 
 func isStandardInstallDir(installDir string) bool {
-	cleaned := filepath.Clean(installDir)
+	cleaned := canonicalOrClean(installDir)
 	if runtime.GOOS == "windows" {
 		programFiles := os.Getenv("ProgramFiles")
 		if programFiles == "" {
 			programFiles = `C:\Program Files`
 		}
-		return strings.EqualFold(cleaned, filepath.Join(filepath.Clean(programFiles), "Peerimeter"))
+		return strings.EqualFold(cleaned, canonicalOrClean(filepath.Join(filepath.Clean(programFiles), "Peerimeter")))
 	}
 	if os.Geteuid() == 0 {
 		if runtime.GOOS == "darwin" {
-			return cleaned == "/usr/local/bin" || cleaned == "/opt/homebrew/bin"
+			return cleaned == canonicalOrClean("/usr/local/bin") || cleaned == canonicalOrClean("/opt/homebrew/bin")
 		}
-		return cleaned == "/usr/local/bin" || cleaned == "/usr/bin"
+		return cleaned == canonicalOrClean("/usr/local/bin") || cleaned == canonicalOrClean("/usr/bin")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" || !filepath.IsAbs(home) {
 		return false
 	}
-	return cleaned == filepath.Join(home, ".local", "bin")
+	return cleaned == canonicalOrClean(filepath.Join(home, ".local", "bin"))
 }
 
 func xdgDirectory(environmentName, fallback string) string {
