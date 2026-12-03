@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"github.com/peerimeter/peerimeter-agent/internal/discovery"
 	"github.com/peerimeter/peerimeter-agent/internal/local"
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
@@ -244,11 +245,11 @@ func runJoin(ctx context.Context, app *application, opts joinOptions) error {
 	tokenPath := filepath.Join(layout.StateDir, "managed", networkID+".token")
 	_, tokenStatErr := os.Lstat(tokenPath)
 	if tokenStatErr != nil && !os.IsNotExist(tokenStatErr) {
-		return errors.New("cannot inspect saved managed service credential")
+		return diagnostic.WithResource(errors.New("cannot inspect saved managed service credential"), tokenPath, tokenStatErr.Error())
 	}
 	if tokenStatErr == nil {
 		if _, err := secret.ReadProtectedText(tokenPath, maxCredentialFileBytes); err != nil {
-			return errors.New("existing managed service credential is not readable safely")
+			return diagnostic.WithResource(errors.New("existing managed service credential is not readable safely"), tokenPath, "operation=read; reason=missing_or_unsafe_file")
 		}
 	}
 	registered, err := client.RegisterNode(ctx, networkID, nodeID, registration)
@@ -448,9 +449,9 @@ func storeManagedToken(path, token string) error {
 		return secret.ReplaceProtectedText(path, token)
 	}
 	if _, statErr := os.Lstat(path); statErr == nil {
-		return errors.New("existing managed service credential is not readable safely")
+		return diagnostic.WithResource(errors.New("existing managed service credential is not readable safely"), path, "operation=read; reason=missing_or_unsafe_file")
 	} else if !os.IsNotExist(statErr) {
-		return errors.New("cannot inspect saved managed service credential")
+		return diagnostic.WithResource(errors.New("cannot inspect saved managed service credential"), path, statErr.Error())
 	}
 	return saveManagedToken(path, token)
 }
