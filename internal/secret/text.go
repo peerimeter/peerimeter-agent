@@ -70,7 +70,7 @@ func ReplaceProtectedText(path, value string) error {
 		file, err := CreateProtectedFile(temporary)
 		if err != nil {
 			if _, statErr := os.Lstat(temporary); os.IsNotExist(statErr) {
-				return diagnostic.WithResource(errors.New("cannot create protected secret temporary file"), temporary, "operation=create")
+				return diagnostic.WithResource(errors.New("cannot create protected secret temporary file"), temporary, "operation=create; reason="+err.Error())
 			}
 			continue
 		}
