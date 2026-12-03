@@ -684,15 +684,19 @@ sudo peerimeter-agent uninstall --install-dir '/opt/Peerimeter Agent'
 ```
 
 Use `--purge` instead of the standard uninstall when you also want to remove
-all contents of the profile's config and state directories (including
-`managed/`), plus agent-owned runtime directories. The confirmation list
-includes the files that will be removed.
+all contents of the tracked installation data/lock directories, profile config
+and state directories (including `managed/`), agent-owned runtime directories,
+default platform directories for standard installations, and any custom
+`--config-dir`, `--state-dir`, or `--runtime-dir` passed to `uninstall`. The
+confirmation list includes the files that will be removed.
 
 Installers write a protected installation inventory. Full removal refuses
 arbitrary untracked paths, preserves unrelated files and original source
 configs by default, stops the owned service/agent first, and verifies
 ownership/locks before deletion. `--purge` additionally removes all contents
-inside the recorded state, config, and runtime directories. Windows uses a
+inside the recorded installation data/lock directories and profile state, config,
+and runtime directories (plus platform defaults and explicit `--purge` directory
+overrides). Windows uses a
 bounded helper after the running executable exits; a `pending` result names a
 temporary receipt reporting eventual removal or remaining failures. The shared
 system WireGuard driver is preserved. Repeated removal is safe; partial failures

@@ -201,19 +201,31 @@ func confirmUninstall(opts Options, plan removalPlan) (map[string][]string, erro
 	}
 	return purgeContents, nil
 }
-func makePlan(inv installstate.Inventory, purge bool) removalPlan {
+func makePlan(inv installstate.Inventory, purge bool, extraPurgeDirs ...string) removalPlan {
 	p := removalPlan{Version: 1, InstallID: inv.ID, InstallDir: inv.InstallDir, ParentPID: os.Getpid(), Inventory: filepath.Join(inv.DataDir, installstate.Filename), Lock: filepath.Join(inv.LockDir, installstate.LockFilename), UpdateLock: filepath.Join(inv.LockDir, selfupdate.UpdateLockFilename), Profiles: inv.Profiles}
 	if inv.DataDir != inv.LockDir {
 		p.DataLock = filepath.Join(inv.DataDir, installstate.LockFilename)
 	}
 	seen := map[string]bool{}
 	dirs := map[string]bool{inv.InstallDir: true, inv.DocDir: true, inv.DataDir: true, inv.LockDir: true}
+	addPurgeDir := func(dir string) {
+		if dir == "" || purgeRootContains(dir, inv.InstallDir) {
+			return
+		}
+		dirs[dir] = true
+		if !contains(p.PurgeDirs, dir) {
+			p.PurgeDirs = append(p.PurgeDirs, dir)
+		}
+	}
 	if purge {
-		for _, dir := range defaultUserDataDirs(inv.InstallDir) {
-			dirs[dir] = true
-			if !contains(p.PurgeDirs, dir) {
-				p.PurgeDirs = append(p.PurgeDirs, dir)
-			}
+		for _, dir := range []string{inv.DataDir, inv.LockDir} {
+			addPurgeDir(dir)
+		}
+		for _, dir := range defaultPlatformDataDirs(inv) {
+			addPurgeDir(dir)
+		}
+		for _, dir := range extraPurgeDirs {
+			addPurgeDir(dir)
 		}
 	}
 	if root := windowsInstallerResourceRoot(inv); root != "" {
@@ -280,15 +292,29 @@ func makePlan(inv installstate.Inventory, purge bool) removalPlan {
 	return p
 }
 
-func defaultUserDataDirs(installDir string) []string {
-	if runtime.GOOS == "windows" {
+func defaultPlatformDataDirs(inv installstate.Inventory) []string {
+	if !isStandardInstallDir(inv.InstallDir) {
 		return nil
+	}
+	if runtime.GOOS == "windows" {
+		programData := os.Getenv("ProgramData")
+		if programData == "" {
+			programData = `C:\ProgramData`
+		}
+		dir := filepath.Join(filepath.Clean(programData), "Peerimeter")
+		if (dir != inv.DataDir && purgeRootContains(dir, inv.DataDir)) || (dir != inv.LockDir && purgeRootContains(dir, inv.LockDir)) {
+			return nil
+		}
+		return []string{dir}
+	}
+	if os.Geteuid() == 0 {
+		if runtime.GOOS == "darwin" {
+			return []string{"/etc/peerimeter", "/Library/Application Support/Peerimeter", "/var/run/peerimeter-agent"}
+		}
+		return []string{"/etc/peerimeter", "/var/lib/peerimeter-agent", "/run/peerimeter-agent"}
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" || !filepath.IsAbs(home) {
-		return nil
-	}
-	if filepath.Clean(installDir) != filepath.Join(home, ".local", "bin") {
 		return nil
 	}
 	configHome := xdgDirectory("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
@@ -304,6 +330,28 @@ func defaultUserDataDirs(installDir string) []string {
 		dirs = append(dirs, filepath.Join(runtimeHome, "peerimeter-agent"))
 	}
 	return dirs
+}
+
+func isStandardInstallDir(installDir string) bool {
+	cleaned := filepath.Clean(installDir)
+	if runtime.GOOS == "windows" {
+		programFiles := os.Getenv("ProgramFiles")
+		if programFiles == "" {
+			programFiles = `C:\Program Files`
+		}
+		return strings.EqualFold(cleaned, filepath.Join(filepath.Clean(programFiles), "Peerimeter"))
+	}
+	if os.Geteuid() == 0 {
+		if runtime.GOOS == "darwin" {
+			return cleaned == "/usr/local/bin" || cleaned == "/opt/homebrew/bin"
+		}
+		return cleaned == "/usr/local/bin" || cleaned == "/usr/bin"
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" || !filepath.IsAbs(home) {
+		return false
+	}
+	return cleaned == filepath.Join(home, ".local", "bin")
 }
 
 func xdgDirectory(environmentName, fallback string) string {
@@ -516,6 +564,9 @@ func validateOverrides(opts Options, inv installstate.Inventory) error {
 		if err != nil {
 			return err
 		}
+		if opts.Purge {
+			continue
+		}
 		found := false
 		for _, p := range inv.Profiles {
 			if item.pick(p) == value {
@@ -537,6 +588,26 @@ func validateOverrides(opts Options, inv installstate.Inventory) error {
 		}
 	}
 	return nil
+}
+
+func extraPurgeDirs(opts Options) ([]string, error) {
+	if !opts.Purge {
+		return nil, nil
+	}
+	var dirs []string
+	for _, value := range []string{opts.ConfigDir, opts.StateDir, opts.RuntimeDir} {
+		if value == "" {
+			continue
+		}
+		canonical, err := installstate.Canonical(value)
+		if err != nil {
+			return nil, err
+		}
+		if !contains(dirs, canonical) {
+			dirs = append(dirs, canonical)
+		}
+	}
+	return dirs, nil
 }
 func verifyProfile(inv installstate.Inventory, p installstate.Profile) error {
 	err := installstate.VerifyProfile(inv, p)
@@ -579,6 +650,13 @@ func preflight(inv installstate.Inventory, p removalPlan) error {
 				if err := installstate.CheckDirectoryWithPolicy(dir, inv.AllowInsecureInstallDir); err != nil {
 					return err
 				}
+			}
+		}
+	}
+	for _, dir := range p.PurgeDirs {
+		if dir != "" {
+			if err := installstate.CheckDirectoryWithPolicy(dir, inv.AllowInsecureInstallDir); err != nil {
+				return err
 			}
 		}
 	}
@@ -735,7 +813,11 @@ func executeWithRegistrationProbeAndFinalizer(ctx context.Context, opts Options,
 	if err := verifyProfileOwnership(&inv); err != nil {
 		return err
 	}
-	plan := makePlan(inv, opts.Purge)
+	extraPurge, err := extraPurgeDirs(opts)
+	if err != nil {
+		return err
+	}
+	plan := makePlan(inv, opts.Purge, extraPurge...)
 	if err := preflight(inv, plan); err != nil {
 		return err
 	}
@@ -781,7 +863,7 @@ func executeWithRegistrationProbeAndFinalizer(ctx context.Context, opts Options,
 		return err
 	}
 	defer lock.Close()
-	inv, plan, err = reverifyPlanUnderLock(dir, inv, confirmedPlan, opts.Purge, confirmedPlanPurgeContents)
+	inv, plan, err = reverifyPlanUnderLock(dir, inv, confirmedPlan, opts.Purge, extraPurge, confirmedPlanPurgeContents)
 	if err != nil {
 		return err
 	}
@@ -827,13 +909,13 @@ func executeWithRegistrationProbeAndFinalizer(ctx context.Context, opts Options,
 	if err := verifyProfileOwnership(&inv); err != nil {
 		return err
 	}
-	plan = makePlan(inv, opts.Purge)
+	plan = makePlan(inv, opts.Purge, extraPurge...)
 	if runtime.GOOS != "windows" {
 		if err := acquireUnixRuntimeDirectoryGuards(&inv, &guards); err != nil {
 			return err
 		}
 	}
-	plan = makePlan(inv, opts.Purge)
+	plan = makePlan(inv, opts.Purge, extraPurge...)
 	if runtime.GOOS == "windows" {
 		plan.PurgeContents = confirmedPlanPurgeContents
 		result, err := scheduleRemoval(plan)
@@ -890,7 +972,7 @@ func clearRuntimeOwnership(inv *installstate.Inventory, profileID string) {
 	}
 }
 
-func reverifyPlanUnderLock(dir string, initialInv installstate.Inventory, confirmedPlan removalPlan, purge bool, confirmedPurgeContents map[string][]string) (installstate.Inventory, removalPlan, error) {
+func reverifyPlanUnderLock(dir string, initialInv installstate.Inventory, confirmedPlan removalPlan, purge bool, extraPurgeDirs []string, confirmedPurgeContents map[string][]string) (installstate.Inventory, removalPlan, error) {
 	inv, err := installstate.Load(dir)
 	if err != nil {
 		return installstate.Inventory{}, removalPlan{}, err
@@ -906,7 +988,7 @@ func reverifyPlanUnderLock(dir string, initialInv installstate.Inventory, confir
 	if err := verifyProfileOwnership(&inv); err != nil {
 		return installstate.Inventory{}, removalPlan{}, err
 	}
-	plan := makePlan(inv, purge)
+	plan := makePlan(inv, purge, extraPurgeDirs...)
 	if !sameConfirmedPlan(confirmedPlan, plan) {
 		return installstate.Inventory{}, removalPlan{}, errors.New("installation profiles or removal resources changed before removal")
 	}
