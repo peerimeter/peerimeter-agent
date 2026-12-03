@@ -4,7 +4,7 @@ import "testing"
 
 func TestResolve(t *testing.T) {
 	cases := []struct{ id, name, override, want string }{
-		{"net-a", "production", "", "pm-production"}, {"net-a", "hello world", "", "pm-hello-world"}, {"net-a", "  DEV---test!! ", "", "pm-dev-test"}, {"net-a", "é🐱", "", ""}, {"net-a", "abcdefghijklmnop", "", ""}, {"net-a", "prod", "wg-prod", "wg-prod"},
+		{"net-a", "production", "", "production"}, {"net-a", "hello world", "", "hello-world"}, {"net-a", "  DEV---test!! ", "", "dev-test"}, {"net-a", "é🐱", "", "1d509e"}, {"net-a", "abcdefghijklmnop", "", "abcdefgh-1d509e"}, {"net-a", "prod", "wg-prod", "wg-prod"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

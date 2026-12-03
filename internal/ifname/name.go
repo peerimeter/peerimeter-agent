@@ -8,9 +8,6 @@ import (
 	"strings"
 )
 
-// DefaultPrefix is the single build-time default for generated Linux names.
-// Existing persisted names and explicit --interface selections take precedence.
-const DefaultPrefix = "pm-"
 const MaxNameBytes = 15
 const hashLength = 6
 
@@ -25,14 +22,6 @@ func Resolve(networkID, displayName, override string) (string, error) {
 			return "", err
 		}
 		return override, nil
-	}
-	if len(DefaultPrefix)+hashLength > MaxNameBytes {
-		return "", errors.New("configured Linux interface prefix leaves no room for the stable suffix")
-	}
-	if DefaultPrefix != "" {
-		if err := Validate(DefaultPrefix + "a"); err != nil {
-			return "", errors.New("configured Linux interface prefix contains unsafe characters")
-		}
 	}
 	var b strings.Builder
 	separator := false
@@ -51,16 +40,13 @@ func Resolve(networkID, displayName, override string) (string, error) {
 	sum := sha256.Sum256([]byte(networkID))
 	suffix := hex.EncodeToString(sum[:])[:hashLength]
 	if slug == "" {
-		return DefaultPrefix + suffix, nil
+		return suffix, nil
 	}
-	if len(slug) <= MaxNameBytes-len(DefaultPrefix) {
-		return DefaultPrefix + slug, nil
+	if len(slug) <= MaxNameBytes {
+		return slug, nil
 	}
-	humanBytes := MaxNameBytes - len(DefaultPrefix) - 1 - hashLength
-	if humanBytes <= 0 {
-		return DefaultPrefix + suffix, nil
-	}
-	return DefaultPrefix + strings.TrimRight(slug[:humanBytes], "-") + "-" + suffix, nil
+	humanBytes := MaxNameBytes - 1 - hashLength
+	return strings.TrimRight(slug[:humanBytes], "-") + "-" + suffix, nil
 }
 func Validate(name string) error {
 	if name == "" || name == "." || name == ".." || len(name) > MaxNameBytes {

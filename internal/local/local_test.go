@@ -37,11 +37,11 @@ func TestExclusiveAndPersistedChoice(t *testing.T) {
 		t.Fatal("two managers accepted")
 	}
 	name, err := guard.InterfaceChoice("id-a", "production", "")
-	if err != nil || name != "pm-production" {
+	if err != nil || name != "production" {
 		t.Fatalf("%s %v", name, err)
 	}
 	name, err = guard.InterfaceChoice("id-a", "renamed", "")
-	if err != nil || name != "pm-production" {
+	if err != nil || name != "production" {
 		t.Fatal("persisted choice changed")
 	}
 	if _, err := guard.InterfaceChoice("id-a", "renamed", "wg-new"); err == nil {
