@@ -14,6 +14,7 @@ func serviceAction(app *application, action string, cfg service.Config) error {
 		"install":   "installed",
 		"start":     "started",
 		"stop":      "stopped",
+		"restart":   "restarted",
 		"uninstall": "uninstalled",
 	}[action]
 	return json.NewEncoder(app.out).Encode(map[string]string{"state": state})

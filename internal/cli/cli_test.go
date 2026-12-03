@@ -673,3 +673,14 @@ func TestWriteCLIErrorFormatsJoinedErrorsWithoutEscapedNewlines(t *testing.T) {
 		t.Fatalf("json msg = %q, want %q", got, joined.Error())
 	}
 }
+
+func TestServiceRestartCommandHelp(t *testing.T) {
+	code, out, stderr := invoke(t, "service", "--help")
+	if code != 0 || stderr != "" || !strings.Contains(out, "restart") {
+		t.Fatalf("service --help missing restart: %d %q %s", code, out, stderr)
+	}
+	code, out, stderr = invoke(t, "service", "restart", "--help")
+	if code != 0 || stderr != "" || !strings.Contains(out, "Restart the installed native service") {
+		t.Fatalf("service restart --help unexpected: %d %q %s", code, out, stderr)
+	}
+}

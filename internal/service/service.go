@@ -88,10 +88,15 @@ func Manage(action string, cfg Config) error {
 		return install(cfg, registerService, nativeSecureFiles)
 	case "start", "stop":
 		return nativeManage(action, cfg)
+	case "restart":
+		if err := nativeManage("stop", cfg); err != nil {
+			return err
+		}
+		return nativeManage("start", cfg)
 	case "uninstall":
 		return uninstallService(cfg)
 	default:
-		return errors.New("service action must be install, start, stop or uninstall")
+		return errors.New("service action must be install, start, stop, restart or uninstall")
 	}
 }
 
