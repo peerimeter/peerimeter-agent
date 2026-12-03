@@ -44,6 +44,19 @@ func TestLinuxServiceUnitPreservesLiteralPaths(t *testing.T) {
 		t.Fatal("service used shell expansion")
 	}
 }
+
+func TestLinuxServiceUnitPersistsEnvironment(t *testing.T) {
+	data, err := linuxServiceUnit("/agent", Config{ConfigPath: "/config.yaml", StateDirectory: "/state", Environment: []string{"PEERIMETER_WG_ENGINE=userspace", "EXAMPLE=a $value%specifier"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit := string(data)
+	for _, expected := range []string{`Environment="PEERIMETER_WG_ENGINE=userspace"`, `Environment="EXAMPLE=a $value%%specifier"`} {
+		if !strings.Contains(unit, expected) {
+			t.Fatalf("missing escaped service environment %q in unit:\n%s", expected, unit)
+		}
+	}
+}
 func TestLinuxServiceRejectsDirectiveInjection(t *testing.T) {
 	for _, path := range []string{"relative", "/path\nExecStart=/bad", "/path\rBad=1", "/path\x00bad"} {
 		if _, err := linuxServiceUnit(path, Config{ConfigPath: "/config.json", StateDirectory: "/state"}); err == nil {

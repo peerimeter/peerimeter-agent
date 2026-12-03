@@ -44,6 +44,9 @@ func IsNativeServiceProcess() bool {
 }
 
 func darwinPlist(executable string, cfg Config) ([]byte, error) {
+	if err := validateEnvironment(cfg.Environment); err != nil {
+		return nil, err
+	}
 	args := []string{executable, "daemon", "--service-mode"}
 	if cfg.ConfigPath != "" {
 		args = append(args, "--config", cfg.ConfigPath)
@@ -65,10 +68,28 @@ func darwinPlist(executable string, cfg Config) ([]byte, error) {
 		}
 		out.WriteString("</string>")
 	}
+	if len(cfg.Environment) > 0 {
+		out.WriteString("</array><key>EnvironmentVariables</key><dict>")
+		for _, assignment := range cfg.Environment {
+			key, value, _ := strings.Cut(assignment, "=")
+			out.WriteString("<key>")
+			if err := xml.EscapeText(&out, []byte(key)); err != nil {
+				return nil, errors.New("cannot encode launchd environment key")
+			}
+			out.WriteString("</key><string>")
+			if err := xml.EscapeText(&out, []byte(value)); err != nil {
+				return nil, errors.New("cannot encode launchd environment value")
+			}
+			out.WriteString("</string>")
+		}
+		out.WriteString("</dict>")
+	} else {
+		out.WriteString("</array>")
+	}
 	// Install writes the plist without bootstrapping it. launchd loads it at the
 	// next system boot, or service start loads it immediately. bootout implements
 	// an explicit stop without KeepAlive racing to restart the process.
-	out.WriteString("</array><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>10</integer><key>ExitTimeOut</key><integer>20</integer><key>ProcessType</key><string>Background</string></dict></plist>\n")
+	out.WriteString("<key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>10</integer><key>ExitTimeOut</key><integer>20</integer><key>ProcessType</key><string>Background</string></dict></plist>\n")
 	return out.Bytes(), nil
 }
 func darwinLaunchctl(args ...string) error {

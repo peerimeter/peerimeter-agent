@@ -56,7 +56,16 @@ func linuxSystemdQuote(value string) string {
 	// specifiers. It is never a shell command. Escape literal $ and % separately.
 	return strings.ReplaceAll(strings.ReplaceAll(strconv.Quote(value), "$", "$$"), "%", "%%")
 }
+
+func linuxSystemdEnvironmentQuote(value string) string {
+	// Environment= does not expand dollar signs, but it does expand specifiers.
+	return strings.ReplaceAll(strconv.Quote(value), "%", "%%")
+}
+
 func linuxServiceUnit(executable string, cfg Config) ([]byte, error) {
+	if err := validateEnvironment(cfg.Environment); err != nil {
+		return nil, err
+	}
 	paths := []string{executable, cfg.StateDirectory, serviceRuntime(cfg), snapshotDirectory(cfg)}
 	if cfg.ConfigPath != "" {
 		paths = append(paths, cfg.ConfigPath)
@@ -77,6 +86,12 @@ func linuxServiceUnit(executable string, cfg Config) ([]byte, error) {
 		}
 		args = append(args, "--operator", linuxSystemdQuote(cfg.Operator))
 	}
+	var environment strings.Builder
+	for _, assignment := range cfg.Environment {
+		environment.WriteString("Environment=")
+		environment.WriteString(linuxSystemdEnvironmentQuote(assignment))
+		environment.WriteByte('\n')
+	}
 	command := strings.Join(args, " ")
 	unit := linuxServiceMarker + `[Unit]
 Description=Peerimeter offline WireGuard agent
@@ -90,7 +105,7 @@ User=root
 Group=root
 ExecStart=` + command + `
 Restart=on-failure
-RestartSec=3s
+` + environment.String() + `RestartSec=3s
 KillSignal=SIGTERM
 TimeoutStopSec=20s
 UMask=0077

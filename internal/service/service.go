@@ -21,6 +21,7 @@ import (
 
 type Config struct {
 	ConfigPath, ConfigDirectory, StateDirectory, RuntimeDirectory, Operator string
+	Environment                                                             []string
 	DirectoryMode                                                           bool
 }
 
@@ -55,6 +56,9 @@ func Manage(action string, cfg Config) error {
 	}
 	switch action {
 	case "install":
+		if err := validateEnvironment(cfg.Environment); err != nil {
+			return err
+		}
 		if err := local.ValidateOperator(cfg.Operator); err != nil {
 			return err
 		}
