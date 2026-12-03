@@ -677,6 +677,25 @@ sudo peerimeter-agent service install --config-dir /etc/peerimeter
 peerimeter-agent.exe service install --config C:\ProgramData\Peerimeter\service.yaml
 ```
 
+Pass service-only environment variables with repeatable `--env KEY=VALUE`
+options. They are saved in the native service configuration and applied after
+reboot; for example, select the userspace WireGuard engine with:
+
+```sh
+sudo peerimeter-agent service install --env PEERIMETER_WG_ENGINE=userspace --env PEERIMETER_WG_BACKEND=auto
+```
+
+On Windows, pass the same repeated options in elevated PowerShell, for example:
+
+```powershell
+peerimeter-agent.exe service install --config C:\ProgramData\Peerimeter\service.yaml --env PEERIMETER_WG_ENGINE=userspace
+```
+
+The values persist in the service unit/plist on Linux/macOS and in the
+Peerimeter service registry key on Windows. Do not use this option for secrets
+because service configuration can be read by administrators or other
+privileged accounts.
+
 Snapshot installation
 copies the validated config/key to protected `service.yaml` and `service.key`;
 the original files stay unchanged.

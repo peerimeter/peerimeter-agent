@@ -57,6 +57,20 @@ func TestDarwinPlistPreservesArgumentsAndRestartPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestDarwinPlistPersistsEnvironment(t *testing.T) {
+	data, err := darwinPlist("/agent", Config{ConfigPath: "/config.yaml", StateDirectory: "/state", Environment: []string{"PEERIMETER_WG_ENGINE=userspace", "EXAMPLE=a&b<c"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plist struct{}
+	if err := xml.Unmarshal(data, &plist); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "<key>EnvironmentVariables</key><dict>") || !strings.Contains(string(data), "a&amp;b&lt;c") {
+		t.Fatalf("launchd environment missing or not XML escaped:\n%s", data)
+	}
+}
 func TestDarwinPlistRejectsControlCharacters(t *testing.T) {
 	if _, err := darwinPlist("/bin/agent\nunsafe", Config{ConfigPath: "/tmp/config", StateDirectory: "/tmp/state"}); err == nil {
 		t.Fatal("unsafe executable accepted")

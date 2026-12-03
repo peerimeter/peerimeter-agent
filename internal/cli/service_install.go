@@ -63,6 +63,7 @@ func newServiceInstallCommand(app *application) *cobra.Command {
 	})}
 	cmd.Flags().StringVar(&cfg.ConfigPath, "config", "", "Absolute source YAML path (when omitted on Linux/macOS, load config-dir)")
 	cmd.Flags().StringVar(&cfg.Operator, "operator", "", "Authorized local user (defaults to SUDO_USER when run via sudo)")
+	cmd.Flags().StringArrayVar(&cfg.Environment, "env", nil, "Service environment variable in KEY=VALUE form (can be repeated)")
 	serviceDirectories(cmd, &cfg)
 	return cmd
 }

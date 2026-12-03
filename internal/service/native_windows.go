@@ -13,11 +13,52 @@ import (
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
 const windowsServiceName = "PeerimeterAgent"
+const windowsServiceRegistryPath = `SYSTEM\CurrentControlSet\Services\` + windowsServiceName
+const windowsServiceEnvironmentValue = "PeerimeterEnvironment"
+
+func nativeLoadServiceEnvironment() error {
+	isService, err := svc.IsWindowsService()
+	if err != nil || !isService {
+		return err
+	}
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, windowsServiceRegistryPath, registry.QUERY_VALUE)
+	if err != nil {
+		return fmt.Errorf("open Peerimeter service environment: %w", err)
+	}
+	defer key.Close()
+	values, _, err := key.GetStringsValue(windowsServiceEnvironmentValue)
+	if err != nil {
+		return fmt.Errorf("read Peerimeter service environment: %w", err)
+	}
+	if err := validateEnvironment(values); err != nil {
+		return fmt.Errorf("invalid Peerimeter service environment: %w", err)
+	}
+	for _, assignment := range values {
+		name, value, _ := strings.Cut(assignment, "=")
+		if err := os.Setenv(name, value); err != nil {
+			return fmt.Errorf("apply Peerimeter service environment variable %q: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func setWindowsServiceEnvironment(values []string) error {
+	if err := validateEnvironment(values); err != nil {
+		return err
+	}
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, windowsServiceRegistryPath, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer key.Close()
+	return key.SetStringsValue(windowsServiceEnvironmentValue, values)
+}
 
 // serviceSecureObject requires machine-owned resources before registering a
 // LocalSystem service. Installing a service over a user-writable config, key or
@@ -172,6 +213,9 @@ func nativeManage(action string, cfg Config) error {
 }
 
 func installWindowsService(manager *mgr.Mgr, cfg Config) error {
+	if err := validateEnvironment(cfg.Environment); err != nil {
+		return err
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return errors.New("cannot locate Windows agent executable")
@@ -208,6 +252,13 @@ func installWindowsService(manager *mgr.Mgr, cfg Config) error {
 		return fmt.Errorf("install Windows agent service: %w", err)
 	}
 	defer s.Close()
+	if err := setWindowsServiceEnvironment(cfg.Environment); err != nil {
+		installErr := fmt.Errorf("configure Windows service environment: %w", err)
+		if rollbackErr := s.Delete(); rollbackErr != nil {
+			return errors.Join(installErr, fmt.Errorf("remove partially installed Windows service: %w", rollbackErr))
+		}
+		return installErr
+	}
 	if err := s.SetRecoveryActions([]mgr.RecoveryAction{{Type: mgr.ServiceRestart, Delay: 5 * time.Second}, {Type: mgr.ServiceRestart, Delay: 15 * time.Second}, {Type: mgr.ServiceRestart, Delay: 30 * time.Second}}, 24*60*60); err != nil {
 		_ = s.Delete()
 		return fmt.Errorf("configure Windows service restart policy: %w", err)

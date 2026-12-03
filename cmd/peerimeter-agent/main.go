@@ -19,6 +19,10 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	if err := service.LoadServiceEnvironment(); err != nil {
+		_, _ = io.WriteString(stderr, err.Error()+"\n")
+		return 2
+	}
 	settings, err := config.LoadEnvironment()
 	if err != nil {
 		_, _ = io.WriteString(stderr, err.Error()+"\n")
