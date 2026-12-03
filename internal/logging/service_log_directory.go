@@ -2,4 +2,6 @@
 
 package logging
 
-func secureServiceLogDirectory(string) error { return nil }
+import "os"
+
+func secureServiceLogDirectory(path string) error { return os.Chmod(path, 0700) }
