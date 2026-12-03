@@ -33,6 +33,9 @@ func nativeLoadServiceEnvironment() error {
 	}
 	defer key.Close()
 	values, _, err := key.GetStringsValue(windowsServiceEnvironmentValue)
+	if errors.Is(err, registry.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("read Peerimeter service environment: %w", err)
 	}

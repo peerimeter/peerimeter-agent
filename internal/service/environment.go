@@ -19,9 +19,9 @@ func validateEnvironment(values []string) error {
 	for _, assignment := range values {
 		key, value, found := strings.Cut(assignment, "=")
 		if !found || !validEnvironmentKey(key) {
-			return fmt.Errorf("invalid service environment assignment %q; expected KEY=VALUE", key)
+			return errors.New("invalid service environment assignment; expected KEY=VALUE")
 		}
-		if !utf8.ValidString(value) || strings.IndexFunc(value, unicode.IsControl) >= 0 {
+		if !utf8.ValidString(value) || strings.IndexFunc(value, unicode.IsControl) >= 0 || strings.ContainsAny(value, "\ufffe\uffff") {
 			return fmt.Errorf("service environment value for %q contains invalid UTF-8 or a control character", key)
 		}
 		folded := strings.ToUpper(key)

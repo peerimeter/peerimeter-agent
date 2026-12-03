@@ -90,6 +90,9 @@ func darwinPlist(executable string, cfg Config) ([]byte, error) {
 	// next system boot, or service start loads it immediately. bootout implements
 	// an explicit stop without KeepAlive racing to restart the process.
 	out.WriteString("<key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>10</integer><key>ExitTimeOut</key><integer>20</integer><key>ProcessType</key><string>Background</string></dict></plist>\n")
+	if out.Len() > maxNativeServiceConfigSize {
+		return nil, errors.New("launchd service plist exceeds the maximum supported size")
+	}
 	return out.Bytes(), nil
 }
 func darwinLaunchctl(args ...string) error {
@@ -119,8 +122,8 @@ func inspectDarwinInstallation() (bool, error) {
 	if err != nil {
 		return false, errors.New("cannot inspect Peerimeter launchd service")
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 {
-		return false, errors.New("refusing to use an insecure or non-regular launchd service plist")
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || info.Size() > maxNativeServiceConfigSize {
+		return false, errors.New("refusing to use an insecure, oversized, or non-regular launchd service plist")
 	}
 	return true, nil
 }
@@ -279,7 +282,7 @@ func HasOwnedRegistration(ctx context.Context, expectedExe string) (bool, error)
 	if err != nil {
 		return false, err
 	}
-	if len(data) > 65536 {
+	if len(data) > maxNativeServiceConfigSize {
 		return false, errors.New("launchd registration is oversized")
 	}
 	return darwinRegistrationUsesExecutable(data, expectedExe)
