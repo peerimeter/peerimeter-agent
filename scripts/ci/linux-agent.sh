@@ -96,10 +96,18 @@ operator_control() {
   fi
 }
 wait_running() {
-  local namespace=$1 state=$2 output=$3
+  local namespace=$1 state=$2 output=$3 service_mode=${4:-false}
   local deadline=$((SECONDS + 40))
   until control "$namespace" "$state" status >"$output" 2>/dev/null; do
-    (( SECONDS < deadline )) || { echo "Agent did not start in $namespace." >&2; return 1; }
+    if (( SECONDS >= deadline )); then
+      echo "Agent did not start in $namespace." >&2
+      if [[ "$service_mode" == true ]]; then
+        systemctl status peerimeter-agent.service --no-pager >&2 || true
+        journalctl -u peerimeter-agent.service --no-pager -n 100 >&2 || true
+        "$AGENT" service logs --lines 100 >&2 || true
+      fi
+      return 1
+    fi
     sleep 0.3
   done
   python3 - "$output" <<'PY'
@@ -339,14 +347,14 @@ PY
 service_installed=true
 systemctl is-enabled peerimeter-agent.service
 "$AGENT" service start
-wait_running '' "$work/service-state" "$work/service-status.json"
+wait_running '' "$work/service-state" "$work/service-status.json" true
 operator_control '' "$work/service-state" status --json >"$work/service-operator-status.json"
 operator_control '' "$work/service-state" wg >"$work/service-operator-peers.json"
 operator_control '' "$work/service-state" sync
 "$AGENT" service stop
 if ip link show dev pm-service >/dev/null 2>&1; then echo 'systemd stop left its interface behind.' >&2; exit 1; fi
 "$AGENT" service start
-wait_running '' "$work/service-state" "$work/service-restarted.json"
+wait_running '' "$work/service-state" "$work/service-restarted.json" true
 operator_control '' "$work/service-state" status --json >"$work/service-operator-restarted.json"
 "$AGENT" service stop
 "$AGENT" service uninstall

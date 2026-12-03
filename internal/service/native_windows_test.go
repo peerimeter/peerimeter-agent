@@ -64,7 +64,7 @@ func TestWindowsServiceStopWaitsForRuntimeCleanup(t *testing.T) {
 func TestWindowsServiceArgumentsDelegateOperator(t *testing.T) {
 	cfg := Config{ConfigPath: `C:\ProgramData\Peerimeter\service.yaml`, StateDirectory: `C:\ProgramData\Peerimeter`, Operator: "S-1-5-21-100-200-300-1001"}
 	got := serviceArguments(cfg)
-	if len(got) != 11 || got[9] != "--operator" || got[10] != cfg.Operator {
+	if len(got) != 12 || got[10] != "--operator" || got[11] != cfg.Operator {
 		t.Fatal("Windows service must preserve the explicit local operator identity")
 	}
 }
