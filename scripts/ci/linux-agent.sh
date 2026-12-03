@@ -190,12 +190,12 @@ ip -n "$left" link set "$vleft" up
 ip -n "$right" link set "$vright" up
 
 # Refuse to adopt or remove an unrelated interface, even with the desired name.
-ip -n "$left" link add pm-probe type dummy
+ip -n "$left" link add probe type dummy
 if timeout 10s ip netns exec "$left" "$AGENT" run --config "$work/config/peer-a.yaml" --state-dir "$work/left-state" --config-dir "$(config_for_state "$work/left-state")" --runtime-dir "$(runtime_for_state "$work/left-state")" --operator "$operator" >"$work/refuse-existing.log" 2>&1; then
   echo 'Agent incorrectly accepted an existing unrelated interface.' >&2; exit 1
 fi
-ip -n "$left" -j -d link show dev pm-probe | python3 -c 'import json,sys; assert json.load(sys.stdin)[0]["linkinfo"]["info_kind"]=="dummy"'
-ip -n "$left" link del pm-probe
+ip -n "$left" -j -d link show dev probe | python3 -c 'import json,sys; assert json.load(sys.stdin)[0]["linkinfo"]["info_kind"]=="dummy"'
+ip -n "$left" link del probe
 
 ip netns exec "$left" "$AGENT" run --config "$work/config/peer-a.yaml" --state-dir "$work/left-state" --config-dir "$(config_for_state "$work/left-state")" --runtime-dir "$(runtime_for_state "$work/left-state")" --operator "$operator" >"$work/left.log" 2>&1 &
 left_pid=$!
@@ -204,14 +204,14 @@ ip netns exec "$right" "$AGENT" run --config "$work/config/peer-b.yaml" --interf
 right_pid=$!
 wait_running "$left" "$work/left-state" "$work/left-status.json"
 wait_running "$right" "$work/right-state" "$work/right-status.json"
-left_index=$(index_of "$left" pm-probe)
+left_index=$(index_of "$left" probe)
 right_index=$(index_of "$right" pm-custom)
 if timeout 8s ip netns exec "$left" "$AGENT" run --config "$work/config/peer-a.yaml" --config-dir "$(config_for_state "$work/left-state")" --state-dir "$work/left-state" --runtime-dir "$work/competing runtime" >"$work/competing.log" 2>&1; then
   echo 'Two runtime directories bypassed the persistent-state manager lock.' >&2; exit 1
 else
   [[ $? -ne 124 ]] || { echo 'Competing manager did not reject promptly.' >&2; exit 1; }
 fi
-[[ $(index_of "$left" pm-probe) == "$left_index" ]]
+[[ $(index_of "$left" probe) == "$left_index" ]]
 operator_control "$left" "$work/left-state" status >"$work/operator-status.json"
 operator_control "$left" "$work/left-state" wg >"$work/operator-peers.json"
 python3 - "$work/operator-status.json" "$work/operator-peers.json" <<'PYOP'
@@ -254,7 +254,7 @@ for peer in ('left','right'):
     after=json.loads((root/f'{peer}-unchanged.json').read_text())
     assert before['peers'][0]['last_handshake']==after['peers'][0]['last_handshake'], 'Unchanged sync reset a peer'
 PY
-[[ $(index_of "$left" pm-probe) == "$left_index" ]]
+[[ $(index_of "$left" probe) == "$left_index" ]]
 [[ $(index_of "$right" pm-custom) == "$right_index" ]]
 
 # Add an address and matching AllowedIP/route without resetting either device.
@@ -278,7 +278,7 @@ for peer in ('left','right'):
     after=json.loads((root/f'{peer}-diff.json').read_text())
     assert before['peers'][0]['last_handshake']==after['peers'][0]['last_handshake'], 'Normal diff reset a peer handshake'
 PY
-[[ $(index_of "$left" pm-probe) == "$left_index" ]]
+[[ $(index_of "$left" probe) == "$left_index" ]]
 [[ $(index_of "$right" pm-custom) == "$right_index" ]]
 echo 'Passed: unchanged sync and live peer/address/route changes preserve interfaces and handshakes.'
 
@@ -297,7 +297,7 @@ PY
 control "$left" "$work/left-state" stop
 wait_process "$left_pid"
 left_pid=''
-assert_removed "$left" pm-probe
+assert_removed "$left" probe
 [[ ! -e "$(runtime_for_state "$work/left-state")/control.sock" ]]
 rm -rf -- "$(runtime_for_state "$work/left-state")"
 ip netns exec "$left" "$AGENT" run --config "$work/config/peer-a.yaml" --state-dir "$work/left-state" --config-dir "$(config_for_state "$work/left-state")" --runtime-dir "$(runtime_for_state "$work/left-state")" --operator "$operator" >"$work/left-restarted.log" 2>&1 &
@@ -305,7 +305,7 @@ left_pid=$!
 wait_running "$left" "$work/left-state" "$work/left-restarted.json"
 python3 - "$work/left-restarted.json" <<'PY'
 import json, sys
-assert json.load(open(sys.argv[1]))['interface_name']=='pm-probe', 'Persisted interface name changed after display rename'
+assert json.load(open(sys.argv[1]))['interface_name']=='probe', 'Persisted interface name changed after display rename'
 PY
 ping_both
 check_handshake "$left" "$work/left-state" "$work/left-after-restart.json"
@@ -315,7 +315,7 @@ check_handshake "$right" "$work/right-state" "$work/right-after-restart.json"
 kill -KILL "$left_pid"
 wait "$left_pid" 2>/dev/null || true
 left_pid=''
-ip -n "$left" link show dev pm-probe >/dev/null
+ip -n "$left" link show dev probe >/dev/null
 ip netns exec "$left" "$AGENT" run --config "$work/config/peer-a.yaml" --state-dir "$work/left-state" --config-dir "$(config_for_state "$work/left-state")" --runtime-dir "$(runtime_for_state "$work/left-state")" --operator "$operator" >"$work/left-crash-recovered.log" 2>&1 &
 left_pid=$!
 wait_running "$left" "$work/left-state" "$work/left-crash-recovered.json"
@@ -327,7 +327,7 @@ control "$left" "$work/left-state" stop
 control "$right" "$work/right-state" stop
 wait_process "$left_pid"; left_pid=''
 wait_process "$right_pid"; right_pid=''
-assert_removed "$left" pm-probe
+assert_removed "$left" probe
 assert_removed "$right" pm-custom
 echo 'Passed: invalid reload preserves traffic, graceful restart preserves local name, owned interfaces/routes are removed.'
 
