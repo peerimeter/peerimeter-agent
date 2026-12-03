@@ -895,6 +895,43 @@ func RegisterProfile(dir string, p Profile) error {
 	return registerProfileLocked(dir, p)
 }
 
+// ClearServiceProfiles clears the managed-service flag on all profiles in the
+// installation inventory after the native OS service is uninstalled.
+func ClearServiceProfiles(dir string) error {
+	dir, err := Canonical(dir)
+	if err != nil {
+		return err
+	}
+	if _, err := Load(dir); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	lock, err := Lock(dir)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	inv, err := Load(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	changed := false
+	for i := range inv.Profiles {
+		if inv.Profiles[i].Service {
+			inv.Profiles[i].Service = false
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return save(inv)
+}
+
 func registerProfileLocked(dir string, p Profile) error {
 	inv, err := Load(dir)
 	if err != nil {

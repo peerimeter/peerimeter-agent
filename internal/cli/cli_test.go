@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/local"
@@ -650,5 +651,25 @@ func TestDebugIncludesResourceDetailsOnPermissionError(t *testing.T) {
 				t.Fatalf("missing resource details with --debug: %d %s", code, debugStderr)
 			}
 		})
+	}
+}
+
+func TestWriteCLIErrorFormatsJoinedErrorsWithoutEscapedNewlines(t *testing.T) {
+	joined := errors.Join(errors.New("stop installed service before update: missing unit"), errors.New("restart installed service after update failure: missing unit"))
+
+	var consoleOut bytes.Buffer
+	writeCLIError(&consoleOut, "console", joined)
+	if got := consoleOut.String(); got != "ERROR stop installed service before update: missing unit; restart installed service after update failure: missing unit\n" {
+		t.Fatalf("console writeCLIError() = %q", got)
+	}
+
+	var jsonOut bytes.Buffer
+	writeCLIError(&jsonOut, "json", joined)
+	var record map[string]any
+	if err := json.Unmarshal(jsonOut.Bytes(), &record); err != nil {
+		t.Fatalf("json writeCLIError() invalid JSON: %v (%s)", err, jsonOut.String())
+	}
+	if got, _ := record["msg"].(string); got != joined.Error() {
+		t.Fatalf("json msg = %q, want %q", got, joined.Error())
 	}
 }

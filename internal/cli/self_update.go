@@ -284,32 +284,34 @@ func selfUpdateAt(options selfUpdateOptions) error {
 }
 
 func stopServiceForSelfUpdate(ctx context.Context, inv installstate.Inventory, deps selfUpdateDeps) (*installstate.Profile, error) {
-	var managedService *installstate.Profile
-	err := runSelfUpdateAction(deps.progress, "Checking that agent profiles are stopped", func() error {
-		var err error
-		managedService, err = findAndCheckActiveProfiles(inv.Profiles, func(dir string, lockErr error) error {
+	managedService, err := findServiceProfile(inv.Profiles)
+	if errors.Is(err, errMultipleServiceProfiles) {
+		return nil, errors.New("installation has multiple service profiles; self-update cannot select one safely")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if managedService != nil {
+		if err := runSelfUpdateAction(deps.progress, "Stopping the managed agent service", func() error {
+			return deps.manage("stop", profileServiceConfig(*managedService))
+		}); err != nil {
+			return managedService, fmt.Errorf("stop installed service before update: %w", err)
+		}
+		if err := runSelfUpdateAction(deps.progress, "Waiting for the stopped agent to release its locks", func() error {
+			return waitForProfileStopped(ctx, *managedService)
+		}); err != nil {
+			return managedService, fmt.Errorf("wait for installed service to stop: %w", err)
+		}
+	}
+	if err := runSelfUpdateAction(deps.progress, "Checking that agent profiles are stopped", func() error {
+		return checkInactiveNonServiceProfiles(inv.Profiles, func(dir string, lockErr error) error {
 			if errors.Is(lockErr, local.ErrBusy) {
 				return selfUpdateProfileLockError(lockErr)
 			}
 			return diagnostic.Wrap(fmt.Errorf("cannot verify whether agent profile directory %s is stopped: %w", dir, lockErr))
 		})
-		if errors.Is(err, errMultipleServiceProfiles) {
-			return errors.New("installation has multiple service profiles; self-update cannot select one safely")
-		}
-		return err
-	})
-	if err != nil || managedService == nil {
+	}); err != nil {
 		return managedService, err
-	}
-	if err := runSelfUpdateAction(deps.progress, "Stopping the managed agent service", func() error {
-		return deps.manage("stop", profileServiceConfig(*managedService))
-	}); err != nil {
-		return managedService, fmt.Errorf("stop installed service before update: %w", err)
-	}
-	if err := runSelfUpdateAction(deps.progress, "Waiting for the stopped agent to release its locks", func() error {
-		return waitForProfileStopped(ctx, *managedService)
-	}); err != nil {
-		return managedService, fmt.Errorf("wait for installed service to stop: %w", err)
 	}
 	return managedService, nil
 }
@@ -577,14 +579,7 @@ func recoverInterruptedUpdate(installDir string, inv installstate.Inventory, goo
 	if goos == "windows" {
 		return true, scheduleWindowsRecovery(inv)
 	}
-	profile, err := findAndCheckActiveProfiles(inv.Profiles, func(dir string, lockErr error) error {
-		for _, candidate := range inv.Profiles {
-			if candidate.StateDir == dir {
-				return fmt.Errorf("cannot safely update while an agent profile is active: %w", lockErr)
-			}
-		}
-		return errors.New("stop active agent profiles before update recovery")
-	})
+	profile, err := findServiceProfile(inv.Profiles)
 	if errors.Is(err, errMultipleServiceProfiles) {
 		return false, errors.New("multiple service profiles prevent safe update recovery")
 	}
@@ -595,6 +590,19 @@ func recoverInterruptedUpdate(installDir string, inv installstate.Inventory, goo
 		if err := service.Manage("stop", profileServiceConfig(*profile)); err != nil {
 			return false, fmt.Errorf("stop service before update recovery: %w", err)
 		}
+		if err := waitForProfileStopped(context.Background(), *profile); err != nil {
+			return false, restartServiceAfterFailure(profile, fmt.Errorf("wait for service before update recovery: %w", err), service.Manage, waitForService)
+		}
+	}
+	if err := checkInactiveNonServiceProfiles(inv.Profiles, func(dir string, lockErr error) error {
+		for _, candidate := range inv.Profiles {
+			if candidate.StateDir == dir {
+				return fmt.Errorf("cannot safely update while an agent profile is active: %w", lockErr)
+			}
+		}
+		return errors.New("stop active agent profiles before update recovery")
+	}); err != nil {
+		return false, restartServiceAfterFailure(profile, err, service.Manage, waitForService)
 	}
 	lock, err := installstate.Lock(installDir)
 	if err != nil {
@@ -771,26 +779,47 @@ func ensureNoActiveUpdateProfiles(inv installstate.Inventory) error {
 
 var errMultipleServiceProfiles = errors.New("multiple service profiles")
 
-func findAndCheckActiveProfiles(profiles []installstate.Profile, mapErr func(string, error) error) (*installstate.Profile, error) {
+func findServiceProfile(profiles []installstate.Profile) (*installstate.Profile, error) {
 	var serviceProfile *installstate.Profile
 	for i := range profiles {
 		profile := &profiles[i]
+		if !profile.Service {
+			continue
+		}
+		if serviceProfile != nil {
+			return nil, errMultipleServiceProfiles
+		}
+		serviceProfile = profile
+	}
+	return serviceProfile, nil
+}
+
+func checkInactiveNonServiceProfiles(profiles []installstate.Profile, mapErr func(string, error) error) error {
+	for i := range profiles {
+		profile := &profiles[i]
 		if profile.Service {
-			if serviceProfile != nil {
-				return nil, errMultipleServiceProfiles
-			}
-			serviceProfile = profile
 			continue
 		}
 		for _, dir := range []string{profile.StateDir, profile.RuntimeDir} {
 			guard, err := local.TryAcquireExisting(dir)
 			if err != nil {
-				return nil, mapErr(dir, err)
+				return mapErr(dir, err)
 			}
 			if guard != nil {
 				_ = guard.Close()
 			}
 		}
+	}
+	return nil
+}
+
+func findAndCheckActiveProfiles(profiles []installstate.Profile, mapErr func(string, error) error) (*installstate.Profile, error) {
+	serviceProfile, err := findServiceProfile(profiles)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkInactiveNonServiceProfiles(profiles, mapErr); err != nil {
+		return nil, err
 	}
 	return serviceProfile, nil
 }
