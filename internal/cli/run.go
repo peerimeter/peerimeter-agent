@@ -86,6 +86,7 @@ func runForeground(cmd *cobra.Command, app *application, opts daemonOptions) err
 		return err
 	}
 	defer restoreLogger()
+	slog.Info("starting peerimeter agent", "command", cmd.Name(), "version", Version)
 
 	opts.paths = useSudoUserConfigDir(opts.paths)
 	layout, err := paths.Resolve(opts.paths)
