@@ -49,7 +49,6 @@ type staticCommandOptions struct {
 	hostsFilePath   string
 	background      func(context.Context, agent.RecoveryRuntime)
 	onReady         func()
-	joinLockHeld    bool
 	validateReload  func(config.Config) error
 	onConfigApplied func(config.Config)
 	beforeReload    func()
@@ -79,18 +78,6 @@ func staticCommandWithBackground(options staticCommandOptions) error {
 	if commandName == "run" || commandName == "daemon" {
 		installstate.TrustSudoUserForRun()
 		secret.TrustSudoUser()
-	}
-	var joinLock io.Closer
-	if (commandName == "run" || commandName == "daemon") && !options.joinLockHeld {
-		joinLock, err = acquireJoinLock(ctx, layout.StateDir)
-		if err != nil {
-			return err
-		}
-		defer func() {
-			if joinLock != nil {
-				_ = joinLock.Close()
-			}
-		}()
 	}
 	var cfg config.Config
 	if options.loadedConfig != nil {
@@ -179,12 +166,6 @@ func staticCommandWithBackground(options staticCommandOptions) error {
 		defer profileRegistrationMu.Unlock()
 		if err := installstate.RegisterProfile(filepath.Dir(exe), installstate.Profile{StateDir: layout.StateDir, RuntimeDir: layout.RuntimeDir, ClaimRuntime: true}); err != nil {
 			return err
-		}
-		if joinLock != nil {
-			if err := joinLock.Close(); err != nil {
-				return err
-			}
-			joinLock = nil
 		}
 		if options.onReady != nil {
 			options.onReady()
