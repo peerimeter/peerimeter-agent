@@ -536,3 +536,33 @@ func TestConfigOwnershipCannotBeClaimedByPlannedForeignProfile(t *testing.T) {
 		t.Fatal("second planned installation owns foreign config")
 	}
 }
+
+func TestClearServiceProfiles(t *testing.T) {
+	dir := fixtureInstall(t)
+	serviceProfile := fixtureProfile(t)
+	serviceProfile.Service = true
+	if err := RegisterProfile(dir, serviceProfile); err != nil {
+		t.Fatal(err)
+	}
+	otherProfile := fixtureProfile(t)
+	if err := RegisterProfile(dir, otherProfile); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ClearServiceProfiles(dir); err != nil {
+		t.Fatalf("ClearServiceProfiles() error = %v", err)
+	}
+	inv, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, profile := range inv.Profiles {
+		if profile.Service {
+			t.Fatalf("profile %s still marked as Service after ClearServiceProfiles", profile.ID)
+		}
+	}
+
+	if err := ClearServiceProfiles(t.TempDir()); err != nil {
+		t.Fatalf("ClearServiceProfiles(without inventory) error = %v, want nil", err)
+	}
+}

@@ -139,13 +139,32 @@ func requestedJSONOutput(args []string) bool {
 	return requested
 }
 
+func formatCLIErrorMessage(format string, err error) string {
+	message := err.Error()
+	if strings.EqualFold(strings.TrimSpace(format), "json") {
+		return message
+	}
+	lines := strings.Split(strings.ReplaceAll(message, "\r\n", "\n"), "\n")
+	parts := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			parts = append(parts, trimmed)
+		}
+	}
+	if len(parts) == 0 {
+		return message
+	}
+	return strings.Join(parts, "; ")
+}
+
 func writeCLIError(out io.Writer, format string, err error) {
+	message := formatCLIErrorMessage(format, err)
 	handler, handlerErr := logging.NewHandler(format, out)
 	if handlerErr != nil {
-		_, _ = io.WriteString(out, "ERROR: "+err.Error()+"\n")
+		_, _ = io.WriteString(out, "ERROR: "+message+"\n")
 		return
 	}
-	slog.New(handler).Error(err.Error())
+	slog.New(handler).Error(message)
 }
 
 func execute(ctx context.Context, args []string, out, errOut io.Writer, backend platform.Backend) int {
@@ -186,9 +205,10 @@ func executeWithEnvironment(options executionOptions) int {
 	if app.jsonOutput {
 		format = "json"
 	}
+	message := formatCLIErrorMessage(format, err)
 	handler, handlerErr := logging.NewHandler(format, errOut)
 	if handlerErr != nil {
-		_, _ = io.WriteString(errOut, "ERROR: "+err.Error()+"\n")
+		_, _ = io.WriteString(errOut, "ERROR: "+message+"\n")
 	} else {
 		logger := slog.New(handler)
 		if app.debug {
@@ -204,9 +224,9 @@ func executeWithEnvironment(options executionOptions) int {
 			if trace, ok := diagnostic.StackTrace(err); ok {
 				attrs = append(attrs, "stacktrace", trace)
 			}
-			logger.Error(err.Error(), attrs...)
+			logger.Error(message, attrs...)
 		} else {
-			logger.Error(err.Error())
+			logger.Error(message)
 		}
 	}
 	if errors.Is(err, platform.ErrUnavailable) {

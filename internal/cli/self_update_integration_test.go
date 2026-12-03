@@ -866,6 +866,60 @@ func TestWindowsUpdateHelperWaitsUntilUpdateOwnershipIsAvailable(t *testing.T) {
 	}
 }
 
+func TestSelfUpdateStopsManagedServiceBeforeCheckingSharedRuntimeProfile(t *testing.T) {
+	f := newSelfUpdateFixture(t, true)
+	nonServiceState := filepath.Join(t.TempDir(), "non-service-state")
+	if err := os.MkdirAll(nonServiceState, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := installstate.RegisterProfile(f.install, installstate.Profile{
+		StateDir:   nonServiceState,
+		RuntimeDir: f.runtime,
+		Service:    false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	serviceRuntimeLock, err := local.Acquire(f.runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if serviceRuntimeLock != nil {
+			_ = serviceRuntimeLock.Close()
+		}
+	})
+
+	var actions []string
+	manage := func(action string, _ service.Config) error {
+		actions = append(actions, action)
+		if action == "stop" && serviceRuntimeLock != nil {
+			err := serviceRuntimeLock.Close()
+			serviceRuntimeLock = nil
+			return err
+		}
+		return nil
+	}
+	deps := f.deps("v1.2.0", manage, func(context.Context, string) error { return nil })
+	var output bytes.Buffer
+	if err := selfUpdateAt(selfUpdateOptions{
+		ctx:            context.Background(),
+		out:            &output,
+		jsonOutput:     true,
+		installDir:     f.install,
+		currentVersion: "v1.0.0",
+		goos:           "linux",
+		goarch:         runtime.GOARCH,
+		deps:           deps,
+	}); err != nil {
+		t.Fatalf("selfUpdateAt() failed with shared runtime lock held by running service: %v", err)
+	}
+	if !reflect.DeepEqual(actions, []string{"stop", "start"}) {
+		t.Fatalf("service actions = %v, want [stop start]", actions)
+	}
+	assertSelfUpdateFiles(t, f, f.files)
+}
+
 func assertSelfUpdateFiles(t *testing.T, f selfUpdateFixture, want map[string][]byte) {
 	t.Helper()
 	for name, contents := range want {
