@@ -624,15 +624,17 @@ never contacts a control-plane API. No automatic NAT rediscovery is promised.
 
 ### Linux interface names
 
-The build-time default prefix is centralized in `ifname.DefaultPrefix` (`pm-`).
-The default name is that prefix plus a lowercase ASCII slug of the network name;
-runs of other characters become one hyphen. Slugs longer than 12 bytes use their
-first five bytes (trim trailing hyphen), `-`, and the first six hex digits of
-SHA-256 of the immutable network ID. An empty slug uses `pm-<hash>`. Explicit
-names allow ASCII letters/digits/`._-`, up to 15 bytes, excluding `.` and `..`.
+New Linux interface names use a lowercase ASCII slug of the network name;
+runs of other characters become one hyphen. Slugs longer than 15 bytes use
+their first eight bytes (trim trailing hyphen), `-`, and the first six hex
+digits of SHA-256 of the immutable network ID. An empty slug uses those six
+hash digits. Explicit names allow ASCII letters/digits/`._-`, up to 15 bytes,
+excluding `.` and `..`.
 
 `run --interface wg-prod` overrides YAML `interface.name` at initial setup. The
-resolved selection persists and survives display-name changes. Implicit renames
+resolved selection persists and survives display-name changes. Existing
+persisted interface names are retained, so upgrading does not rename an active
+interface; newly generated names no longer use a `pm-` prefix. Implicit renames
 and unrelated existing interfaces are rejected. Overrides are Linux-only; macOS
 allocates an actual utun and Windows uses a stable network-derived alias.
 The selected network and interface are stored in the private state file
