@@ -166,10 +166,31 @@ func waitWindowsService(s *mgr.Service, wanted svc.State) error {
 	return errors.New("Windows service did not reach the requested state within 45 seconds")
 }
 
+func waitWindowsServiceLeaveStartPending(s *mgr.Service) (svc.Status, error) {
+	deadline := time.Now().Add(45 * time.Second)
+	for time.Now().Before(deadline) {
+		status, err := s.Query()
+		if err != nil {
+			return svc.Status{}, err
+		}
+		if status.State != svc.StartPending {
+			return status, nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return svc.Status{}, errors.New("Windows service remained in StartPending state for 45 seconds")
+}
+
 func stopWindowsService(s *mgr.Service) error {
 	status, err := s.Query()
 	if err != nil {
 		return err
+	}
+	if status.State == svc.StartPending {
+		status, err = waitWindowsServiceLeaveStartPending(s)
+		if err != nil {
+			return err
+		}
 	}
 	if status.State == svc.Stopped {
 		return nil

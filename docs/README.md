@@ -654,6 +654,7 @@ sudo peerimeter-agent service status
 sudo peerimeter-agent service logs --lines 100
 sudo peerimeter-agent service logs --follow
 sudo peerimeter-agent service stop
+sudo peerimeter-agent service restart
 sudo peerimeter-agent service uninstall
 ```
 
