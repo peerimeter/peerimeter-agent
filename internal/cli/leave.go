@@ -146,6 +146,9 @@ func runLeave(ctx context.Context, networkID, nodeIDOverride, apiURL string, all
 		if err := unregisterRemote(ctx); err != nil {
 			return err
 		}
+		if err := revocation.RotatePrivateKey(filepath.Join(managedDir, networkID+".revoke")); err != nil {
+			return fmt.Errorf("remote node was unregistered but the local retry key could not be rotated: %w", err)
+		}
 		metadata.Version = 1
 		metadata.APIURL = apiURL
 		metadata.NetworkID = networkID

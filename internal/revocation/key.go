@@ -5,8 +5,10 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"os"
+	"path/filepath"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/secret"
@@ -36,6 +38,32 @@ func LoadPrivateKey(path string) (ed25519.PrivateKey, error) {
 		return nil, err
 	}
 	return ed25519.NewKeyFromSeed(seed[:]), nil
+}
+
+func RotatePrivateKey(path string) error {
+	var seed [32]byte
+	if _, err := rand.Read(seed[:]); err != nil {
+		return errors.New("generate replacement self-unregistration key: random source failed")
+	}
+	for range 8 {
+		var suffix [16]byte
+		if _, err := rand.Read(suffix[:]); err != nil {
+			return errors.New("generate temporary self-unregistration key path: random source failed")
+		}
+		temporary := filepath.Join(filepath.Dir(path), ".peerimeter-revoke-"+hex.EncodeToString(suffix[:])+".tmp")
+		if err := secret.WriteNew(temporary, seed); err != nil {
+			if _, statErr := os.Lstat(temporary); os.IsNotExist(statErr) {
+				return errors.New("cannot stage replacement self-unregistration key")
+			}
+			continue
+		}
+		if err := replacePrivateKey(temporary, path); err != nil {
+			_ = os.Remove(temporary)
+			return errors.New("cannot atomically replace self-unregistration key")
+		}
+		return nil
+	}
+	return errors.New("cannot create temporary self-unregistration key")
 }
 
 func PublicKey(privateKey ed25519.PrivateKey) (string, error) {
