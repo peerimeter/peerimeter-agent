@@ -285,6 +285,9 @@ func install(cfg Config, register func(Config) error, secure func(...string) err
 		if err := validateDirectoryConfigurations(cfg); err != nil {
 			return err
 		}
+		if err := validateConfigOwnership(cfg); err != nil {
+			return err
+		}
 	}
 	// Record planned paths while removal is still excluded by the startup
 	// lease. Service ownership is claimed only after native registration succeeds.

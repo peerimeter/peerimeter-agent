@@ -925,6 +925,7 @@ func registerProfileLocked(dir string, p Profile) error {
 		}
 	}
 	found := findProfileByStateDir(inv.Profiles, p.StateDir)
+	dropConfigMarker := false
 	if found >= 0 {
 		p, err = mergeExistingProfile(inv.Profiles[found], p)
 		if err != nil {
@@ -935,11 +936,7 @@ func registerProfileLocked(dir string, p Profile) error {
 			if err != nil {
 				return err
 			}
-			if owned {
-				if err := os.Remove(filepath.Join(p.ConfigDir, ConfigMarkerFilename)); err != nil && !os.IsNotExist(err) {
-					return err
-				}
-			}
+			dropConfigMarker = owned
 			p.ConfigOwned = false
 		}
 	}
@@ -973,7 +970,15 @@ func registerProfileLocked(dir string, p Profile) error {
 		inv.Profiles = append(inv.Profiles, p)
 	}
 	sort.Slice(inv.Profiles, func(i, j int) bool { return inv.Profiles[i].StateDir < inv.Profiles[j].StateDir })
-	return save(inv)
+	if err := save(inv); err != nil {
+		return err
+	}
+	if dropConfigMarker {
+		if err := os.Remove(filepath.Join(p.ConfigDir, ConfigMarkerFilename)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 func mergeExistingProfile(existing, next Profile) (Profile, error) {

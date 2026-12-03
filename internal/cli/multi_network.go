@@ -471,7 +471,12 @@ func runDynamicManagedConfigs(options managedConfigsRunOptions) error {
 			return fmt.Errorf("serialize daemon network startup: %w", err)
 		}
 		options.reloadMu.Lock()
-		defer options.reloadMu.Unlock()
+		reloadLocked := true
+		defer func() {
+			if reloadLocked {
+				options.reloadMu.Unlock()
+			}
+		}()
 		if item.captured {
 			if err := config.Validate(item.config, runtime.GOOS); err != nil {
 				_ = lock.Close()
@@ -523,6 +528,8 @@ func runDynamicManagedConfigs(options managedConfigsRunOptions) error {
 			return fmt.Errorf("start network %q: %w", item.networkID, err)
 		case <-ctx.Done():
 			stop()
+			options.reloadMu.Unlock()
+			reloadLocked = false
 			<-done
 			delete(workers, item.networkID)
 			_ = lock.Close()
@@ -799,7 +806,6 @@ func reconcileManagedWorkers(configs []managedConfig, workers map[string]managed
 		item, exists := selected[networkID]
 		if !exists || item.path != worker.item.path || item.profileScoped != worker.item.profileScoped {
 			ids = append(ids, networkID)
-			originals[networkID] = currentManagedConfigRevision(worker.item, worker.runtime)
 		}
 	}
 	sort.Strings(ids)
@@ -807,9 +813,11 @@ func reconcileManagedWorkers(configs []managedConfig, workers map[string]managed
 		worker := workers[networkID]
 		worker.cancel()
 		if err := <-worker.done; err != nil && !errors.Is(err, context.Canceled) {
+			originals[networkID] = currentManagedConfigRevision(worker.item, worker.runtime)
 			delete(workers, networkID)
 			return fmt.Errorf("stop removed network %q: %w", networkID, err)
 		}
+		originals[networkID] = currentManagedConfigRevision(worker.item, worker.runtime)
 		delete(workers, networkID)
 		delete(stopped, networkID)
 	}
