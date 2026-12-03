@@ -1,9 +1,15 @@
 package secret
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 )
 
 // CreateProtectedFile exclusively creates an empty file with restrictive
@@ -46,4 +52,47 @@ func ReadProtectedText(path string, maxBytes int64) (string, error) {
 		return "", errors.New("protected secret file is unreadable or too large")
 	}
 	return string(data), nil
+}
+
+// ReplaceProtectedText atomically writes protected text, replacing an existing
+// file only after the new file has passed the protected-file checks.
+func ReplaceProtectedText(path, value string) error {
+	directory := filepath.Dir(path)
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return diagnostic.WithResource(errors.New("cannot create protected secret directory"), directory, err.Error())
+	}
+	for range 8 {
+		var suffix [16]byte
+		if _, err := rand.Read(suffix[:]); err != nil {
+			return errors.New("cannot generate protected secret temporary name")
+		}
+		temporary := filepath.Join(directory, ".peerimeter-secret-"+hex.EncodeToString(suffix[:])+".tmp")
+		file, err := CreateProtectedFile(temporary)
+		if err != nil {
+			if _, statErr := os.Lstat(temporary); os.IsNotExist(statErr) {
+				return diagnostic.WithResource(errors.New("cannot create protected secret temporary file"), temporary, "operation=create")
+			}
+			continue
+		}
+		if _, err := fmt.Fprintln(file, value); err != nil {
+			file.Close()
+			_ = os.Remove(temporary)
+			return diagnostic.WithResource(errors.New("cannot write protected secret temporary file"), temporary, err.Error())
+		}
+		if err := file.Sync(); err != nil {
+			file.Close()
+			_ = os.Remove(temporary)
+			return diagnostic.WithResource(errors.New("cannot sync protected secret temporary file"), temporary, err.Error())
+		}
+		if err := file.Close(); err != nil {
+			_ = os.Remove(temporary)
+			return diagnostic.WithResource(errors.New("cannot close protected secret temporary file"), temporary, err.Error())
+		}
+		if err := replaceProtectedFile(temporary, path); err != nil {
+			_ = os.Remove(temporary)
+			return diagnostic.WithResource(errors.New("cannot atomically replace protected secret file"), path, err.Error())
+		}
+		return nil
+	}
+	return errors.New("cannot allocate protected secret temporary file")
 }

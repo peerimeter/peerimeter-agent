@@ -246,9 +246,10 @@ func runJoin(ctx context.Context, app *application, opts joinOptions) error {
 	if tokenStatErr != nil && !os.IsNotExist(tokenStatErr) {
 		return errors.New("cannot inspect saved managed service credential")
 	}
-	tokenWasPresent := tokenStatErr == nil
-	if err := saveManagedToken(tokenPath, bundle.EnrollmentToken); err != nil {
-		return err
+	if tokenStatErr == nil {
+		if _, err := secret.ReadProtectedText(tokenPath, maxCredentialFileBytes); err != nil {
+			return errors.New("existing managed service credential is not readable safely")
+		}
 	}
 	registered, err := client.RegisterNode(ctx, networkID, nodeID, registration)
 	if errors.Is(err, serviceapi.ErrPublicEndpointConflict) {
@@ -271,10 +272,10 @@ func runJoin(ctx context.Context, app *application, opts joinOptions) error {
 		}
 	}
 	if err != nil {
-		if isDefinitiveRegistrationFailure(err) && !tokenWasPresent {
-			_ = removeManagedFile(tokenPath)
-		}
 		return err
+	}
+	if err := storeManagedToken(tokenPath, bundle.EnrollmentToken); err != nil {
+		return fmt.Errorf("node was registered but managed service credential could not be saved: %w", err)
 	}
 	if err := saveManagedNetworkMetadata(layout.StateDir, managedNetworkMetadata{
 		Version: 1, APIURL: bundle.APIURL, NetworkID: networkID, NodeID: nodeID, AllowInsecureHTTP: opts.allowInsecureHTTP,
@@ -298,12 +299,6 @@ func runJoin(ctx context.Context, app *application, opts joinOptions) error {
 		return err
 	}
 	return nil
-}
-
-func isDefinitiveRegistrationFailure(err error) bool {
-	return errors.Is(err, serviceapi.ErrEnrollmentTokenRejected) ||
-		errors.Is(err, serviceapi.ErrPublicEndpointConflict) ||
-		errors.Is(err, serviceapi.ErrRevocationKeyConflict)
 }
 
 func resolveOrAllocateJoinPort(opts joinOptions, layout paths.Layout, networkID string) (int, error) {
@@ -442,4 +437,20 @@ func saveManagedToken(path, token string) error {
 		return errors.New("cannot save protected service credential")
 	}
 	return nil
+}
+
+func storeManagedToken(path, token string) error {
+	existing, err := secret.ReadProtectedText(path, maxCredentialFileBytes)
+	if err == nil {
+		if strings.TrimSpace(existing) == token {
+			return nil
+		}
+		return secret.ReplaceProtectedText(path, token)
+	}
+	if _, statErr := os.Lstat(path); statErr == nil {
+		return errors.New("existing managed service credential is not readable safely")
+	} else if !os.IsNotExist(statErr) {
+		return errors.New("cannot inspect saved managed service credential")
+	}
+	return saveManagedToken(path, token)
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"github.com/peerimeter/peerimeter-agent/internal/discovery"
 	"github.com/peerimeter/peerimeter-agent/internal/revocation"
 	"github.com/peerimeter/peerimeter-agent/internal/serviceapi"
@@ -70,14 +71,18 @@ func registerManagedEndpoint(options managedRegistrationOptions) error {
 		candidate.WireGuardEndpoint = netip.AddrPortFrom(endpoint.Addr(), port).String()
 	}
 	revocationKey := ""
-	privateKey, err := revocation.LoadPrivateKey(options.revocationKeyFile)
-	if err == nil {
+	_, keyStatErr := os.Lstat(options.revocationKeyFile)
+	if keyStatErr == nil {
+		privateKey, err := revocation.LoadPrivateKey(options.revocationKeyFile)
+		if err != nil {
+			return fmt.Errorf("load self-unregistration key: %w", err)
+		}
 		revocationKey, err = revocation.PublicKey(privateKey)
 		if err != nil {
 			return err
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("load self-unregistration key: %w", err)
+	} else if !errors.Is(keyStatErr, os.ErrNotExist) {
+		return diagnostic.WithResource(errors.New("cannot inspect self-unregistration key"), options.revocationKeyFile, keyStatErr.Error())
 	}
 	updated, err := client.RegisterNode(ctx, networkID, nodeID, serviceapi.NodeRegistration{
 		Version: 1, AgentCLIVersion: Version, PublicKey: publicKey, RevocationKey: revocationKey, ListenPort: desired.Interface.ListenPort,
