@@ -912,6 +912,16 @@ func ClearServiceProfiles(dir string) error {
 		return err
 	}
 	defer lock.Close()
+	return ClearServiceProfilesLocked(dir)
+}
+
+// ClearServiceProfilesLocked clears the managed-service flag on all profiles
+// in the installation inventory while the caller already holds Lock(dir).
+func ClearServiceProfilesLocked(dir string) error {
+	dir, err := Canonical(dir)
+	if err != nil {
+		return err
+	}
 	inv, err := Load(dir)
 	if err != nil {
 		if os.IsNotExist(err) {

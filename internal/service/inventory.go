@@ -15,12 +15,26 @@ func recordProfile(cfg Config) error {
 	return installstate.RegisterProfile(filepath.Dir(executable), installstate.Profile{ConfigDir: snapshotDirectory(cfg), StateDir: cfg.StateDirectory, RuntimeDir: serviceRuntime(cfg), Service: true, ClaimConfig: !cfg.DirectoryMode, DropConfigClaim: cfg.DirectoryMode})
 }
 
-func clearServiceProfiles() error {
+func uninstallService(cfg Config) error {
 	executable := currentExecutable()
 	if executable == "" {
 		return errors.New("cannot identify service installation for inventory")
 	}
-	return installstate.ClearServiceProfiles(filepath.Dir(executable))
+	installDir := filepath.Dir(executable)
+	if _, err := installstate.Load(installDir); os.IsNotExist(err) {
+		return nativeManage("uninstall", cfg)
+	} else if err != nil {
+		return err
+	}
+	lock, err := installstate.Lock(installDir)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := nativeManage("uninstall", cfg); err != nil {
+		return err
+	}
+	return installstate.ClearServiceProfilesLocked(installDir)
 }
 
 func captureServiceStartup() (*installstate.Startup, error) {

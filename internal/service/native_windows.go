@@ -193,6 +193,9 @@ func nativeManage(action string, cfg Config) error {
 	}
 	s, err := manager.OpenService(windowsServiceName)
 	if err != nil {
+		if action == "uninstall" && errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+			return nil
+		}
 		return fmt.Errorf("open Windows agent service: %w", err)
 	}
 	defer s.Close()
