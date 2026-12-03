@@ -909,3 +909,153 @@ func TestForeignRegistrationDoesNotBlockRemovalAndInspectionFailureDoes(t *testi
 		}
 	}
 }
+
+func TestPurgeRemovesInstallationDataAndLockDirectoriesWithExtraFiles(t *testing.T) {
+	avoidHostfileMutation(t)
+	base, err := os.MkdirTemp("/tmp", "pm-uninstall-datalock-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	installDir := filepath.Join(base, "install")
+	docDir := filepath.Join(base, "doc")
+	dataDir := filepath.Join(base, "custom-data")
+	lockDir := filepath.Join(base, "custom-locks")
+	for _, d := range []string{installDir, docDir, dataDir, lockDir} {
+		if err := os.Mkdir(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range installstate.ProgramNames() {
+		programDir := installDir
+		if name == "peerimeter-agent.NOTICES.txt" {
+			programDir = docDir
+		}
+		if err := os.WriteFile(filepath.Join(programDir, name), []byte(name), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := installstate.RegisterWithDirectories(installDir, docDir, dataDir, lockDir, false); err != nil {
+		t.Fatal(err)
+	}
+	staleUpdateDir := filepath.Join(lockDir, ".peerimeter-update-stale")
+	if err := os.Mkdir(staleUpdateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		filepath.Join(dataDir, "extra-state.yaml"),
+		filepath.Join(staleUpdateDir, "partial.bin"),
+	} {
+		if err := os.WriteFile(path, []byte("leftover"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := executeWithRegistrationProbe(context.Background(), Options{InstallDir: installDir, Purge: true, Yes: true}, &bytes.Buffer{}, func(context.Context, string) (bool, error) {
+		return false, nil
+	}); err != nil {
+		t.Fatalf("purge uninstall failed: %v", err)
+	}
+	for _, d := range []string{installDir, docDir, dataDir, lockDir} {
+		if _, err := os.Stat(d); !os.IsNotExist(err) {
+			t.Errorf("purge retained %s: %v", d, err)
+		}
+	}
+}
+
+func TestPurgeAllowsAndRemovesCustomDirectoryOverrides(t *testing.T) {
+	dir, _ := prepareUninstall(t)
+	base, err := os.MkdirTemp("/tmp", "pm-uninstall-custom-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	customCfg := filepath.Join(base, "cfg")
+	customState := filepath.Join(base, "state")
+	customRun := filepath.Join(base, "run")
+	for _, d := range []string{customCfg, customState, customRun} {
+		if err := os.Mkdir(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "custom.dat"), []byte("custom"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := executeWithRegistrationProbe(context.Background(), Options{
+		InstallDir: dir,
+		ConfigDir:  customCfg,
+		StateDir:   customState,
+		RuntimeDir: customRun,
+		Purge:      true,
+		Yes:        true,
+	}, &bytes.Buffer{}, func(context.Context, string) (bool, error) {
+		return false, nil
+	}); err != nil {
+		t.Fatalf("purge with custom overrides failed: %v", err)
+	}
+	for _, d := range []string{customCfg, customState, customRun} {
+		if _, err := os.Stat(d); !os.IsNotExist(err) {
+			t.Errorf("purge retained custom override %s: %v", d, err)
+		}
+	}
+}
+
+func TestPurgeRemovesDefaultUserDirectoriesForStandardInstall(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("standard non-root XDG user install test")
+	}
+	avoidHostfileMutation(t)
+	base, err := os.MkdirTemp("/tmp", "pm-uninstall-xdg-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	home := filepath.Join(base, "home")
+	installDir := filepath.Join(home, ".local", "bin")
+	cfgHome := filepath.Join(base, "xdg-cfg")
+	stateHome := filepath.Join(base, "xdg-state")
+	runHome := filepath.Join(base, "xdg-run")
+	for _, d := range []string{home, filepath.Dir(installDir), installDir, cfgHome, stateHome, runHome} {
+		if err := os.Mkdir(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("XDG_STATE_HOME", stateHome)
+	t.Setenv("XDG_RUNTIME_DIR", runHome)
+
+	for _, name := range installstate.ProgramNames() {
+		if err := os.WriteFile(filepath.Join(installDir, name), []byte(name), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := installstate.Register(installDir); err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{
+		filepath.Join(cfgHome, "peerimeter-agent"),
+		filepath.Join(stateHome, "peerimeter-agent"),
+		filepath.Join(runHome, "peerimeter-agent"),
+	} {
+		if err := os.MkdirAll(filepath.Join(root, "nested"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "nested", "data.txt"), []byte("xdg"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := executeWithRegistrationProbe(context.Background(), Options{InstallDir: installDir, Purge: true, Yes: true}, &bytes.Buffer{}, func(context.Context, string) (bool, error) {
+		return false, nil
+	}); err != nil {
+		t.Fatalf("purge standard user install failed: %v", err)
+	}
+	for _, root := range []string{
+		filepath.Join(cfgHome, "peerimeter-agent"),
+		filepath.Join(stateHome, "peerimeter-agent"),
+		filepath.Join(runHome, "peerimeter-agent"),
+	} {
+		if _, err := os.Stat(root); !os.IsNotExist(err) {
+			t.Errorf("purge retained default XDG directory %s: %v", root, err)
+		}
+	}
+}
