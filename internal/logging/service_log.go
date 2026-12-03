@@ -2,6 +2,7 @@ package logging
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -33,7 +34,7 @@ func OpenDaemonLog() (io.WriteCloser, error) {
 		return nil, diagnostic.WithResource(errors.New("cannot create service log directory"), directory, err.Error())
 	}
 	if err := installstate.CheckDirectoryWithPolicy(directory, true); err != nil {
-		return nil, diagnostic.WithResource(errors.New("service log directory cannot be safely prepared"), directory, err.Error())
+		return nil, diagnostic.WithResource(fmt.Errorf("service log directory cannot be safely prepared: %w", err), directory, err.Error())
 	}
 	if err := secureServiceLogDirectory(directory); err != nil {
 		return nil, diagnostic.WithResource(errors.New("cannot protect service log directory"), directory, err.Error())
