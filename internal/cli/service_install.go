@@ -50,7 +50,7 @@ func newServiceInstallCommand(app *application) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := validateNetworkConflicts(configs); err != nil {
+			if err := validateNetworkConflicts(configs, layout); err != nil {
 				return err
 			}
 			for _, item := range configs {
