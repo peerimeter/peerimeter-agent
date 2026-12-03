@@ -565,6 +565,8 @@ peers:
     $serviceInstalled = $true
     Invoke-Agent -CommandArgs @('service','start') | Out-Null
     $serviceStatus = Wait-Agent $serviceState
+    $serviceLog = Join-Path (Join-Path $env:ProgramData 'Peerimeter\Logs') 'peerimeter-agent.log'
+    if (-not (Test-Path -LiteralPath $serviceLog) -or -not (Select-String -LiteralPath $serviceLog -Pattern 'native tunnel started' -Quiet)) { throw 'Windows service did not write its runtime log to the central log directory' }
     $adapterName = $serviceStatus.interface_name
     Verify-Traffic $serviceState | Out-Null
     $delegated = Invoke-OperatorAgent 'status' $serviceState $true
@@ -586,7 +588,8 @@ peers:
 
     if (Test-Path -LiteralPath $defaultState) {
         $children = @(Get-ChildItem -LiteralPath $defaultState -Force)
-        if ($defaultStateRootPreexisting -or $children.Count -ne 1 -or $children[0].Name -ne 'Installations') { throw 'Default Windows data destination is already occupied; refusing to alter it' }
+        $unexpectedChildren = @($children | Where-Object { $_.Name -notin @('Installations','Logs') })
+        if ($defaultStateRootPreexisting -or $unexpectedChildren.Count -gt 0) { throw 'Default Windows data destination is already occupied; refusing to alter it' }
     }
     Invoke-Agent -CommandArgs @('service','install','--config',$configPath,'--operator',$operatorSID) | Out-Null
     $defaultStateCreated = $true
