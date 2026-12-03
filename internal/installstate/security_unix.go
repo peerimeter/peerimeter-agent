@@ -148,7 +148,7 @@ func checkAncestorDirectoryTrust(path string, info os.FileInfo) error {
 			fmt.Sprintf("mode=%04o owner_uid=%d", info.Mode().Perm(), st.Uid),
 		)
 	}
-	if info.Mode().Perm()&0020 != 0 && !sticky && !androidSystemDir {
+	if info.Mode().Perm()&0020 != 0 && !sticky && !androidSystemDir && !trustedSystemLogAncestor(path, st) {
 		// A user-owned parent such as a home/project directory may be
 		// group-writable (including for the invoking sudo user during run).
 		// The managed resource itself remains private and owned.
