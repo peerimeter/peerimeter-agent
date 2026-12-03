@@ -9,10 +9,23 @@ import (
 	"testing"
 )
 
-func TestNativeServiceProcessUsesSystemdInvocationID(t *testing.T) {
-	t.Setenv("INVOCATION_ID", "test-service-run")
-	if !IsNativeServiceProcess() {
-		t.Fatal("systemd invocation was not detected")
+func TestPeerimeterSystemdCgroupDetection(t *testing.T) {
+	tests := []struct {
+		name string
+		data string
+		want bool
+	}{
+		{name: "peerimeter unit", data: "0::/system.slice/peerimeter-agent.service", want: true},
+		{name: "other unit", data: "0::/system.slice/other.service"},
+		{name: "similar unit name", data: "0::/system.slice/peerimeter-agent.service-other"},
+		{name: "malformed cgroup", data: "peerimeter-agent.service"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := isPeerimeterSystemdCgroup([]byte(test.data)); got != test.want {
+				t.Fatalf("isPeerimeterSystemdCgroup() = %t, want %t", got, test.want)
+			}
+		})
 	}
 }
 
