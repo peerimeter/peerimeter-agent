@@ -330,9 +330,12 @@ sudo peerimeter-agent join --api-url service.example.test
 sudo peerimeter-agent join --api-url https://service.example.test </dev/null
 ```
 
-With no token input or `--api-url`, an interactive terminal prompts for the
-service API URL and starts browser authorization. Non-interactive automation
-can pass `--api-url` to use the same flow, or provide a token through
+With no token input or `--api-url`, an interactive terminal offers API URLs
+saved for existing managed networks. The final selector option opens a custom
+URL field prefilled with `https://`; choosing a saved HTTP service also reuses
+its recorded insecure-HTTP setting. Selecting an API URL starts browser
+authorization. Non-interactive automation can pass `--api-url` to use the same
+flow, or provide a token through
 `--token`, `--token-file`, or standard input. Token input takes precedence over
 `--api-url`; `--token` and an explicit `--token-file` cannot be used together.
 The dashboard asks the signed-in administrator to select one or more existing
