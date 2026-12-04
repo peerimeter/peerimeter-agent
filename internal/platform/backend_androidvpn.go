@@ -719,7 +719,7 @@ func (backend androidVPNBackend) send(ctx context.Context, operation string, des
 	}
 	if backend.userspace {
 		payload["engine"] = "userspace"
-		payload["mtu"] = defaultTunnelMTU
+		payload["mtu"] = EffectiveMTU(desired.Config.Interface.MTU)
 	}
 	return backend.requestWithFD(ctx, operation, payload, nil)
 }

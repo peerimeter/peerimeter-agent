@@ -51,6 +51,7 @@ type Interface struct {
 	Address        []string `json:"address" yaml:"address"`
 	ListenPort     int      `json:"listen_port" yaml:"listen_port"`
 	Name           string   `json:"name,omitempty" yaml:"name,omitempty"`
+	MTU            int      `json:"mtu,omitempty" yaml:"mtu,omitempty"`
 }
 type Peer struct {
 	Name                       string   `json:"name,omitempty" yaml:"name,omitempty"`
@@ -176,6 +177,9 @@ func validateInterface(iface Interface, targetOS string) ([]netip.Prefix, error)
 	}
 	if iface.ListenPort < 1 || iface.ListenPort > maxListenPort {
 		return nil, invalid("interface.listen_port must be 1–65535")
+	}
+	if iface.MTU != 0 && (iface.MTU < 576 || iface.MTU > 65535) {
+		return nil, invalid("interface.mtu must be 576–65535")
 	}
 	if iface.Name != "" {
 		if targetOS != "linux" {

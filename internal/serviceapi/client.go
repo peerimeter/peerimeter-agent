@@ -32,6 +32,7 @@ var ErrPublicEndpointConflict = errors.New("public endpoint is already registere
 var ErrEnrollmentTokenRejected = errors.New("service rejected the enrollment credential; get a fresh join token and run join again")
 var ErrSelfUnregistrationUnavailable = errors.New("service cannot verify this node's self-unregistration key; an administrator must remove the old node before rejoining")
 var ErrRevocationKeyConflict = errors.New("the existing node registration has no self-unregistration key; an administrator must remove the old node before rejoining")
+var ErrNotFound = errors.New("service resource not found")
 
 // JoinBundle is the decoded Base64URL JSON token returned by the service.
 // enrollment_token is scoped to the bundle's network by the service.
@@ -54,6 +55,11 @@ type NetworkResource struct {
 	CIDR    string `json:"cidr"`
 }
 
+type NodeIPv6Status struct {
+	PrimaryInterface bool `json:"primary_interface"`
+	Global           bool `json:"global"`
+}
+
 type NodeRegistration struct {
 	Version           int                `json:"version"`
 	AgentCLIVersion   string             `json:"agent_cli_version,omitempty"`
@@ -64,6 +70,19 @@ type NodeRegistration struct {
 	LocalAddresses    []string           `json:"local_addresses"`
 	PublicEndpoint    string             `json:"public_endpoint,omitempty"`
 	EndpointCandidate *EndpointCandidate `json:"endpoint_candidate,omitempty"`
+	OS                string             `json:"os,omitempty"`
+	MTU               int                `json:"mtu,omitempty"`
+	KeepAlive         *int               `json:"keepalive,omitempty"`
+	IPv6              *NodeIPv6Status    `json:"ipv6,omitempty"`
+	HostsFileManaged  *bool              `json:"hosts_file_managed,omitempty"`
+}
+
+type NodeConfig struct {
+	Version   int    `json:"version"`
+	Name      string `json:"name,omitempty"`
+	Notes     string `json:"notes,omitempty"`
+	MTU       int    `json:"mtu,omitempty"`
+	KeepAlive *int   `json:"keepalive,omitempty"`
 }
 
 type RegisteredNode struct {
@@ -229,6 +248,25 @@ func (c *Client) PullPeers(ctx context.Context, networkID, nodeID string) (PeerS
 		return PeerSet{}, errors.New("network or node ID is invalid")
 	}
 	return c.pullPeerSet(ctx, "/api/v1/networks/"+url.PathEscape(networkID)+"/nodes/"+url.PathEscape(nodeID)+"/peers")
+}
+
+// GetNodeConfig fetches per-node settings stored on the service, if any.
+func (c *Client) GetNodeConfig(ctx context.Context, networkID, nodeID string) (NodeConfig, bool, error) {
+	if !config.ValidIdentifier(networkID) || !config.ValidIdentifier(nodeID) {
+		return NodeConfig{}, false, errors.New("network ID and node ID are invalid")
+	}
+	data, err := c.request(ctx, http.MethodGet, "/api/v1/networks/"+url.PathEscape(networkID)+"/nodes/"+url.PathEscape(nodeID)+"/config", nil)
+	if errors.Is(err, ErrNotFound) {
+		return NodeConfig{}, false, nil
+	}
+	if err != nil {
+		return NodeConfig{}, false, err
+	}
+	var cfg NodeConfig
+	if err := json.Unmarshal(data, &cfg); err != nil || cfg.Version != 1 {
+		return NodeConfig{}, false, c.responseBodyError("service returned an invalid node configuration", data)
+	}
+	return cfg, true, nil
 }
 
 // PullNetworkPeers returns every registered node document, including the
@@ -470,6 +508,13 @@ func (c *Client) responseError(response *http.Response, method, path string, ret
 	message := fmt.Sprintf("service API returned HTTP %d", response.StatusCode)
 	if retries > 0 {
 		message += fmt.Sprintf(" after %d retries", retries)
+	}
+	if response.StatusCode == http.StatusNotFound {
+		if !c.debug {
+			return ErrNotFound
+		}
+		detail := fmt.Sprintf("method=%s; status=%d; retries=%d", method, response.StatusCode, retries)
+		return diagnostic.WithResource(ErrNotFound, c.sanitizedRequestURL(path), detail)
 	}
 	if response.StatusCode == http.StatusUnauthorized {
 		if !c.debug {

@@ -92,7 +92,7 @@ func startDarwin(ctx context.Context, d Desired, sharedSTUNBind bool) (Session, 
 	if err := darwinPreflight(ops, 0, d.Config, darwinDesiredRoutes(d.Config)); err != nil {
 		return nil, err
 	}
-	t, err := tun.CreateTUN("utun", defaultTunnelMTU)
+	t, err := tun.CreateTUN("utun", EffectiveMTU(d.Config.Interface.MTU))
 	if err != nil {
 		return nil, errors.New("cannot create native macOS utun interface")
 	}

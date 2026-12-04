@@ -18,6 +18,7 @@ import (
 	"github.com/peerimeter/peerimeter-agent/internal/discovery"
 	"github.com/peerimeter/peerimeter-agent/internal/local"
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
+	"github.com/peerimeter/peerimeter-agent/internal/platform"
 	"github.com/peerimeter/peerimeter-agent/internal/revocation"
 	"github.com/peerimeter/peerimeter-agent/internal/secret"
 	"github.com/peerimeter/peerimeter-agent/internal/serviceapi"
@@ -101,12 +102,15 @@ func eligiblePeerEntries(underlay []string, peers map[string]json.RawMessage) ([
 }
 
 type managedPeerRefreshOptions struct {
-	ctx       context.Context
-	client    *serviceapi.Client
-	networkID string
-	nodeID    string
-	underlay  []string
-	desired   config.Config
+	ctx           context.Context
+	client        *serviceapi.Client
+	networkID     string
+	nodeID        string
+	underlay      []string
+	desired       config.Config
+	tunnelAddress string
+	mtu           int
+	keepAlive     *int
 }
 
 func refreshManagedPeers(options managedPeerRefreshOptions) (config.Config, error) {
@@ -114,6 +118,20 @@ func refreshManagedPeers(options managedPeerRefreshOptions) (config.Config, erro
 	peers, err := client.PullPeers(ctx, networkID, nodeID)
 	if err != nil {
 		return config.Config{}, err
+	}
+	if options.tunnelAddress != "" {
+		addr, err := netip.ParseAddr(options.tunnelAddress)
+		if err != nil || !addr.Is4() {
+			return config.Config{}, errors.New("service returned an invalid tunnel address")
+		}
+		desired.Interface.Address = []string{addr.String() + "/32"}
+	}
+	if options.mtu >= 576 && options.mtu <= 65535 {
+		desired.Interface.MTU = options.mtu
+	}
+	keepAlive := defaultPersistentKeepaliveSeconds
+	if options.keepAlive != nil && *options.keepAlive >= 0 && *options.keepAlive <= 65535 {
+		keepAlive = *options.keepAlive
 	}
 	desired.Peers = nil
 	entries, routes := eligiblePeerEntries(underlay, peers.Peers)
@@ -126,7 +144,7 @@ func refreshManagedPeers(options managedPeerRefreshOptions) (config.Config, erro
 				continue
 			}
 		}
-		desired.Peers = append(desired.Peers, config.Peer{Name: peer.NodeID, PublicKey: peer.PublicKey, AllowedIPs: []string{peer.TunnelAddress + "/32"}, Endpoint: endpoint, PersistentKeepaliveSeconds: defaultPersistentKeepaliveSeconds})
+		desired.Peers = append(desired.Peers, config.Peer{Name: peer.NodeID, PublicKey: peer.PublicKey, AllowedIPs: []string{peer.TunnelAddress + "/32"}, Endpoint: endpoint, PersistentKeepaliveSeconds: keepAlive})
 	}
 	return desired, nil
 }
@@ -340,9 +358,15 @@ func runJoinBundleWithLock(ctx context.Context, app *application, opts joinOptio
 		// LAN candidates still work when STUN is unavailable.
 		fmt.Fprintln(os.Stderr, "STUN endpoint discovery unavailable; joining with LAN candidates only")
 	}
+	ipv6Status := discovery.DetectIPv6Status(underlay.Name)
+	defaultKeepAlive := defaultPersistentKeepaliveSeconds
 	registration := serviceapi.NodeRegistration{
 		Version: 1, AgentCLIVersion: Version, PublicKey: publicText, RevocationKey: revocationKey, ListenPort: opts.listenPort, PrimaryInterface: underlay.Name,
 		LocalAddresses: underlay.Addresses, PublicEndpoint: publicEndpoint,
+		OS:        runtime.GOOS,
+		MTU:       platform.EffectiveMTU(0),
+		KeepAlive: &defaultKeepAlive,
+		IPv6:      &serviceapi.NodeIPv6Status{PrimaryInterface: ipv6Status.PrimaryInterface, Global: ipv6Status.Global},
 	}
 	registered, err := client.RegisterNode(ctx, networkID, nodeID, registration)
 	if errors.Is(err, serviceapi.ErrPublicEndpointConflict) {

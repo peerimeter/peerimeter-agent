@@ -182,13 +182,14 @@ func ValidateOperator(operator string) error {
 
 type Operations struct {
 	// Operator delegates local control only; private configuration remains protected.
-	Operator    string
-	InstanceID  string
-	NetworkID   string
-	ConfigPath  string
-	PublicKey   string
-	Config      func() ([]byte, error)
-	ApplyConfig func(context.Context, []byte) error
+	Operator         string
+	InstanceID       string
+	NetworkID        string
+	ConfigPath       string
+	PublicKey        string
+	HostsFileManaged *bool
+	Config           func() ([]byte, error)
+	ApplyConfig      func(context.Context, []byte) error
 	// BeforeListen claims runtime ownership under its exclusive guard before any
 	// existing Unix socket can be removed. Windows calls it after exclusive pipe creation.
 	BeforeListen func() error
@@ -256,7 +257,14 @@ func (server *controlServer) handler() http.Handler {
 
 func (server *controlServer) identity(w http.ResponseWriter, _ *http.Request) {
 	ops := server.ops
-	write(w, map[string]string{"instance_id": ops.InstanceID, "runtime_id": server.runtimeID, "network_id": ops.NetworkID, "config_path": ops.ConfigPath, "public_key": ops.PublicKey}, nil)
+	write(w, Identity{
+		InstanceID:       ops.InstanceID,
+		RuntimeID:        server.runtimeID,
+		NetworkID:        ops.NetworkID,
+		ConfigPath:       ops.ConfigPath,
+		PublicKey:        ops.PublicKey,
+		HostsFileManaged: ops.HostsFileManaged,
+	}, nil)
 }
 
 func (server *controlServer) config(w http.ResponseWriter, r *http.Request) {
@@ -328,11 +336,12 @@ func (server *controlServer) stopApplying() {
 }
 
 type Identity struct {
-	InstanceID string `json:"instance_id"`
-	RuntimeID  string `json:"runtime_id"`
-	NetworkID  string `json:"network_id"`
-	ConfigPath string `json:"config_path"`
-	PublicKey  string `json:"public_key"`
+	InstanceID       string `json:"instance_id"`
+	RuntimeID        string `json:"runtime_id"`
+	NetworkID        string `json:"network_id"`
+	ConfigPath       string `json:"config_path"`
+	PublicKey        string `json:"public_key"`
+	HostsFileManaged *bool  `json:"hosts_file_managed,omitempty"`
 }
 
 func GetIdentity(ctx context.Context, dir string) (Identity, error) {

@@ -104,7 +104,8 @@ func runDaemon(cmd *cobra.Command, app *application, opts daemonOptions) error {
 		profileOptions.RuntimeDir = layout.RuntimeDir
 		background := func(ctx context.Context, runner agent.RecoveryRuntime) {
 			runner.SetHealthGrace(opts.healthGrace)
-			runDaemonNetwork(daemonNetworkOptions{ctx: ctx, runner: runner, base: layout, paths: profileOptions, networkID: activeConfig.Network.ID, interval: opts.interval, canRecover: canRecover, debug: opts.debug})
+			manageHosts := opts.manageHosts
+			runDaemonNetwork(daemonNetworkOptions{ctx: ctx, runner: runner, base: layout, paths: profileOptions, networkID: activeConfig.Network.ID, interval: opts.interval, canRecover: canRecover, debug: opts.debug, hostsFileManaged: &manageHosts})
 		}
 		return staticCommandWithBackground(staticCommandOptions{ctx: cmd.Context(), commandName: cmd.Name(), path: opts.path, override: opts.override, layout: layout, operator: opts.operator, out: app.out, backend: app.backend, disableHosts: disableHosts, hostsFilePath: opts.hostsFilePath, background: background})
 	}
@@ -117,7 +118,8 @@ func runDaemon(cmd *cobra.Command, app *application, opts daemonOptions) error {
 		runner.SetHealthGrace(opts.healthGrace)
 		profileOptions := opts.paths
 		profileOptions.RuntimeDir = profile.RuntimeDir
-		runDaemonNetwork(daemonNetworkOptions{ctx: ctx, runner: runner, base: layout, paths: profileOptions, networkID: item.networkID, preferSudoState: preferSudoState, interval: opts.interval, canRecover: canRecover, debug: opts.debug})
+		manageHosts := opts.manageHosts
+		runDaemonNetwork(daemonNetworkOptions{ctx: ctx, runner: runner, base: layout, paths: profileOptions, networkID: item.networkID, preferSudoState: preferSudoState, interval: opts.interval, canRecover: canRecover, debug: opts.debug, hostsFileManaged: &manageHosts})
 	}})
 }
 

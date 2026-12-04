@@ -108,7 +108,7 @@ func RunManagedWithBackground(ctx context.Context, options ManagedOptions) (resu
 		}
 	}
 	publicKey := managedPublicKey(desired.PrivateKey)
-	closeControl, err := local.Serve(ctx, dir, local.Operations{Operator: operator, InstanceID: instanceID, NetworkID: desired.Config.Network.ID, ConfigPath: configPath, PublicKey: publicKey, BeforeListen: beforeServe, OnClose: onClose,
+	closeControl, err := local.Serve(ctx, dir, local.Operations{Operator: operator, InstanceID: instanceID, NetworkID: desired.Config.Network.ID, ConfigPath: configPath, PublicKey: publicKey, HostsFileManaged: &hostsEnabled, BeforeListen: beforeServe, OnClose: onClose,
 		Config: func() ([]byte, error) {
 			return runner.configJSON()
 		},
@@ -390,9 +390,11 @@ func (runner *managedRunner) applyConfig(ctx context.Context, data []byte) error
 		return errors.Join(errors.New("refreshed configuration is invalid"), err)
 	}
 	unchanged := runner.currentDesired.Config
+	unchanged.Interface.Address = next.Interface.Address
+	unchanged.Interface.MTU = next.Interface.MTU
 	unchanged.Peers = next.Peers
 	if !reflect.DeepEqual(next, unchanged) {
-		return errors.New("sync may only update the peer list")
+		return errors.New("sync may only update interface address, MTU, and peer list")
 	}
 	rollback, err := runner.replaceConfig(data)
 	if err != nil {

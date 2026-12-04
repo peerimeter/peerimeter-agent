@@ -52,20 +52,22 @@ type daemonRecovery struct {
 	pendingHealth                     []serviceapi.AuditEvent
 	previousAttempts                  map[string]platform.PeerRecovery
 	canRecover                        bool
+	hostsFileManaged                  *bool
 	revocationKeyFile                 string
 	nextAttempt                       time.Time
 }
 
 type daemonNetworkOptions struct {
-	ctx             context.Context
-	runner          agent.RecoveryRuntime
-	base            paths.Layout
-	paths           paths.Options
-	networkID       string
-	preferSudoState bool
-	interval        time.Duration
-	canRecover      bool
-	debug           bool
+	ctx              context.Context
+	runner           agent.RecoveryRuntime
+	base             paths.Layout
+	paths            paths.Options
+	networkID        string
+	preferSudoState  bool
+	interval         time.Duration
+	canRecover       bool
+	debug            bool
+	hostsFileManaged *bool
 }
 
 func runDaemonNetwork(options daemonNetworkOptions) {
@@ -98,7 +100,7 @@ func runDaemonNetwork(options daemonNetworkOptions) {
 		runner: runner, client: client, networkID: networkID, nodeID: metadata.NodeID,
 		revocationKeyFile: filepath.Join(layout.StateDir, "managed", networkID+".revoke"),
 		attempts:          make(map[string]time.Time), lastHealth: make(map[string]string), previousAttempts: make(map[string]platform.PeerRecovery),
-		canRecover: canRecover,
+		canRecover: canRecover, hostsFileManaged: options.hostsFileManaged,
 	}
 	refreshRecoveryClient := func() bool {
 		if err := refreshDaemonRecoveryClient(&recovery, serviceConfigOptions{networkID: networkID, debug: debug}, layout); err != nil {
@@ -463,6 +465,7 @@ func (loop *daemonRecovery) refreshCandidate(ctx context.Context, snapshot platf
 		loop.pendingEndpointRefresh = true
 		loop.forceListenPortProbe = true
 		loop.retries = 0
+		loop.nextRefresh = time.Time{}
 	}
 	loop.underlay = underlay
 	degraded := slices.ContainsFunc(snapshot.Peers, func(peer platform.PeerState) bool {
@@ -526,11 +529,15 @@ func (loop *daemonRecovery) refreshCandidate(ctx context.Context, snapshot platf
 			source = "wireguard_socket_stun"
 		}
 		candidate := &serviceapi.EndpointCandidate{Endpoint: mapped, WireGuardEndpoint: mapped, Source: source, ObservedAt: time.Now().UTC()}
-		err = registerManagedEndpoint(managedRegistrationOptions{ctx: refresh, client: loop.client, networkID: loop.networkID, nodeID: loop.nodeID, publicKey: snapshot.PublicKey, underlay: underlay, desired: loop.runner.Config(), candidate: candidate, revocationKeyFile: loop.revocationKeyFile})
+		_, err = registerManagedEndpoint(managedRegistrationOptions{ctx: refresh, client: loop.client, networkID: loop.networkID, nodeID: loop.nodeID, publicKey: snapshot.PublicKey, underlay: underlay, desired: loop.runner.Config(), candidate: candidate, revocationKeyFile: loop.revocationKeyFile, hostsFileManaged: loop.hostsFileManaged})
 		if err == nil {
 			result = "candidate_registered"
 			loop.lastPublicIP = endpointAddress(mapped)
 			loop.pendingEndpointRefresh = false
+			loop.pendingUnderlay = false
+		}
+	} else if loop.pendingUnderlay {
+		if _, regErr := registerManagedEndpoint(managedRegistrationOptions{ctx: refresh, client: loop.client, networkID: loop.networkID, nodeID: loop.nodeID, publicKey: snapshot.PublicKey, underlay: underlay, desired: loop.runner.Config(), revocationKeyFile: loop.revocationKeyFile, hostsFileManaged: loop.hostsFileManaged}); regErr == nil {
 			loop.pendingUnderlay = false
 		}
 	}

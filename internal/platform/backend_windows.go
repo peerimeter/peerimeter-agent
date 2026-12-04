@@ -100,7 +100,7 @@ func (windowsUserspaceBackend) Start(ctx context.Context, desired Desired) (Sess
 	if err := windowsCollisionCheck(desired, own); err != nil {
 		return nil, err
 	}
-	tunnel, err := tun.CreateTUNWithRequestedGUID(name, &guid, defaultTunnelMTU)
+	tunnel, err := tun.CreateTUNWithRequestedGUID(name, &guid, EffectiveMTU(desired.Config.Interface.MTU))
 	if err != nil {
 		return nil, fmt.Errorf("create Windows Wintun userspace adapter: %w", err)
 	}
@@ -859,7 +859,7 @@ func configureWindowsIPInterface(ctx context.Context, luid winipcfg.LUID, family
 	if err != nil {
 		return fmt.Errorf("wait for Windows IP interface: %w", err)
 	}
-	row.NLMTU = defaultTunnelMTU
+	row.NLMTU = uint32(EffectiveMTU(desired.Config.Interface.MTU))
 	row.DadTransmits = 0
 	row.RouterDiscoveryBehavior = winipcfg.RouterDiscoveryDisabled
 	row.UseAutomaticMetric = false
