@@ -25,7 +25,7 @@ func PeerOverview(out io.Writer, snapshot platform.Snapshot, now time.Time, colo
 	if snapshot.State != "" {
 		summary = append(summary, []string{"Agent state", snapshot.State})
 	}
-	if err := Table(out, []string{"Field", "Value"}, summary, color, width); err != nil {
+	if err := Table(out, nil, summary, color, width); err != nil {
 		return err
 	}
 	peers := append([]platform.PeerState(nil), snapshot.Peers...)
@@ -55,7 +55,7 @@ func PeerOverview(out io.Writer, snapshot platform.Snapshot, now time.Time, colo
 				{"Public key", p.PublicKey}, {"Endpoint", endpoint}, {"Allowed IPs", routes}, {"Handshake", HandshakeAge(p.LastHandshake, now)},
 				{"Received", FormatBytes(p.ReceivedBytes)}, {"Sent", FormatBytes(p.SentBytes)}, {"Keepalive", keepalive},
 			}
-			if err := Table(out, []string{"Peer field", "Value"}, append(details, peerHealthRows(p, now)...), color, width); err != nil {
+			if err := Table(out, nil, append(details, peerHealthRows(p, now)...), color, width); err != nil {
 				return err
 			}
 			continue
