@@ -147,6 +147,21 @@ func TestAttemptBrowserRegistrationsContinuesAfterFailure(t *testing.T) {
 	}
 }
 
+func TestAttemptBrowserRegistrationsStopsAfterContextCancellation(t *testing.T) {
+	bundles := []serviceapi.JoinBundle{{NetworkID: "network-a"}, {NetworkID: "network-b"}}
+	var attempted []string
+	_, _, failures := attemptBrowserRegistrations(bundles, func(_ int, bundle serviceapi.JoinBundle) ([]byte, error) {
+		attempted = append(attempted, bundle.NetworkID)
+		return nil, context.Canceled
+	})
+	if !reflect.DeepEqual(attempted, []string{"network-a"}) {
+		t.Fatalf("registration attempts after cancellation = %v", attempted)
+	}
+	if len(failures) != 1 || !errors.Is(failures[0], context.Canceled) {
+		t.Fatalf("registration failures = %v, want the cancellation error", failures)
+	}
+}
+
 func TestBrowserListenPortMovesToFirstNetworkThatPassesPreflight(t *testing.T) {
 	options := []joinOptions{{listenPort: 52001}, {listenPort: 52001}, {listenPort: 52001}}
 	bundles := []serviceapi.JoinBundle{{NetworkID: "network-a"}, {NetworkID: "network-b"}, {NetworkID: "network-c"}}
