@@ -51,6 +51,10 @@ func (f *fakeLinuxLinks) LinkSetAlias(_ netlink.Link, alias string) error {
 	f.link.Attrs().Alias = alias
 	return nil
 }
+func (f *fakeLinuxLinks) LinkSetMTU(link netlink.Link, mtu int) error {
+	link.Attrs().MTU = mtu
+	return nil
+}
 func (f *fakeLinuxLinks) LinkSetUp(link netlink.Link) error {
 	link.Attrs().Flags |= net.FlagUp
 	return nil
@@ -373,5 +377,28 @@ func TestLinuxUnclampedPrivateKeyDoesNotResetKernelState(t *testing.T) {
 	change := linuxWGDiff(Desired{}, d, actual)
 	if change.PrivateKey != nil {
 		t.Fatal("unclamped representation caused unnecessary private-key reset")
+	}
+}
+
+func TestLinuxReconcileUpdatesMTU(t *testing.T) {
+	d := linuxTestDesired(t)
+	d.OwnershipToken = strings.Repeat("c", 64)
+	links := &fakeLinuxLinks{}
+	session, err := startLinux(context.Background(), d, links, func() (linuxWG, error) { return &fakeLinuxWG{}, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close(context.Background())
+
+	if links.link.Attrs().MTU != defaultTunnelMTU {
+		t.Fatalf("initial MTU = %d, want %d", links.link.Attrs().MTU, defaultTunnelMTU)
+	}
+	next := cloneDesired(d)
+	next.Config.Interface.MTU = 1380
+	if err := session.Reconcile(context.Background(), next); err != nil {
+		t.Fatal(err)
+	}
+	if links.link.Attrs().MTU != 1380 {
+		t.Fatalf("reconciled MTU = %d, want 1380", links.link.Attrs().MTU)
 	}
 }

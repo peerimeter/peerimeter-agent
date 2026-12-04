@@ -44,6 +44,7 @@ type linuxLinks interface {
 	LinkDel(netlink.Link) error
 	LinkSetUp(netlink.Link) error
 	LinkSetAlias(netlink.Link, string) error
+	LinkSetMTU(netlink.Link, int) error
 	AddrList(netlink.Link, int) ([]netlink.Addr, error)
 	AddrAdd(netlink.Link, *netlink.Addr) error
 	AddrDel(netlink.Link, *netlink.Addr) error
@@ -118,7 +119,7 @@ func (linuxUserspaceBackend) Start(ctx context.Context, desired Desired) (Sessio
 		links.Close()
 		return nil, err
 	}
-	tunnel, err := createExclusiveLinuxTUN(desired.InterfaceName, defaultTunnelMTU)
+	tunnel, err := createExclusiveLinuxTUN(desired.InterfaceName, EffectiveMTU(desired.Config.Interface.MTU))
 	if err != nil {
 		links.Close()
 		return nil, fmt.Errorf("create Linux userspace TUN interface: %w", err)
@@ -280,7 +281,7 @@ func startLinux(ctx context.Context, d Desired, links linuxLinks, openWG func() 
 		}
 		ownerToken = hex.EncodeToString(token)
 	}
-	link := &netlink.Wireguard{LinkAttrs: netlink.LinkAttrs{Name: d.InterfaceName, MTU: defaultTunnelMTU, Alias: "peerimeter:" + ownerToken}}
+	link := &netlink.Wireguard{LinkAttrs: netlink.LinkAttrs{Name: d.InterfaceName, MTU: EffectiveMTU(d.Config.Interface.MTU), Alias: "peerimeter:" + ownerToken}}
 	if err := links.LinkAdd(link); err != nil {
 		return nil, fmt.Errorf("create native Linux WireGuard interface (requires CAP_NET_ADMIN and WireGuard kernel support): %w", err)
 	}
@@ -363,6 +364,13 @@ func (s *linuxSession) reconcileLocked(ctx context.Context, d Desired) error {
 	}
 	if _, err := s.ownedLink(); err != nil {
 		return err
+	}
+	nextMTU := EffectiveMTU(d.Config.Interface.MTU)
+	if nextMTU != EffectiveMTU(s.desired.Config.Interface.MTU) {
+		if err := s.links.LinkSetMTU(s.link, nextMTU); err != nil {
+			return fmt.Errorf("update Linux interface MTU: %w", err)
+		}
+		s.link.Attrs().MTU = nextMTU
 	}
 	addrs, routes, err := planLinuxNetwork(s.links, s.link, d)
 	if err != nil {

@@ -234,11 +234,34 @@ func syncManagedNetwork(ctx context.Context, app *application, opts syncOptions,
 		return 0, err
 	}
 	result = "registration_failed"
-	if err := refreshManagedRegistration(managedRegistrationOptions{ctx: ctx, client: client, networkID: networkID, nodeID: nodeID, publicKey: identity.PublicKey, underlay: underlay, desired: current, revocationKeyFile: filepath.Join(layout.StateDir, "managed", networkID+".revoke")}); err != nil {
+	nodeCfg, hasNodeCfg, cfgErr := client.GetNodeConfig(ctx, networkID, nodeID)
+	if cfgErr != nil {
+		return 0, cfgErr
+	}
+	var desiredMTU int
+	var desiredKeepAlive *int
+	if hasNodeCfg {
+		if nodeCfg.MTU >= 576 && nodeCfg.MTU <= 65535 {
+			current.Interface.MTU = nodeCfg.MTU
+			desiredMTU = nodeCfg.MTU
+		}
+		if nodeCfg.KeepAlive != nil && *nodeCfg.KeepAlive >= 0 && *nodeCfg.KeepAlive <= 65535 {
+			desiredKeepAlive = nodeCfg.KeepAlive
+		}
+	}
+	registered, err := refreshManagedRegistration(managedRegistrationOptions{
+		ctx: ctx, client: client, networkID: networkID, nodeID: nodeID, publicKey: identity.PublicKey,
+		underlay: underlay, desired: current, revocationKeyFile: filepath.Join(layout.StateDir, "managed", networkID+".revoke"),
+		hostsFileManaged: identity.HostsFileManaged, keepAlive: desiredKeepAlive,
+	})
+	if err != nil {
 		return 0, err
 	}
 	result = "peer_fetch_failed"
-	updated, err := refreshManagedPeers(managedPeerRefreshOptions{ctx: ctx, client: client, networkID: networkID, nodeID: nodeID, underlay: underlay.Addresses, desired: current})
+	updated, err := refreshManagedPeers(managedPeerRefreshOptions{
+		ctx: ctx, client: client, networkID: networkID, nodeID: nodeID, underlay: underlay.Addresses,
+		desired: current, tunnelAddress: registered.TunnelAddress, mtu: desiredMTU, keepAlive: desiredKeepAlive,
+	})
 	if err != nil {
 		return 0, err
 	}
