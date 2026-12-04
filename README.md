@@ -13,16 +13,25 @@ the full command list.
 
 `--debug` adds concrete resource paths and diagnostic details to errors.
 For `daemon`, it also includes service response details in background sync and
-peer health warnings.
-`PEERIMETER_ALLOW_INSECURE_DIRS=1` skips strict installation-directory
-ownership, permission and ACL checks for constrained environments; it is off by
-default. Symbolic-link checks and private key file checks remain enabled.
-`PEERIMETER_WG_ENGINE=auto|kernel|userspace` defaults to `auto`: Linux and
-Windows use kernel WireGuard, while macOS and Android retain their current
-userspace backends. `userspace` enables the embedded WireGuard engine and
-active-socket STUN; Android also requires the updated companion app and
-`PEERIMETER_WG_BACKEND=android-vpn`. `kernel` is unavailable on macOS and
-Android. See the [platform details](docs/README.md).
+peer health warnings. Supported environment variables:
+
+| Variable | Supported values and behavior |
+| --- | --- |
+| `PEERIMETER_WG_ENGINE` | `auto` (default), `kernel`, or `userspace`. `auto` uses kernel WireGuard on Linux/Windows and the existing userspace backend on macOS/Android. `userspace` selects the embedded WireGuard engine and active-socket STUN. `kernel` is unavailable on macOS and Android. |
+| `PEERIMETER_WG_BACKEND` | `native` or `android-vpn`; defaults to automatic platform selection. Android userspace mode requires `android-vpn` and a compatible companion app. |
+| `PEERIMETER_LOG_FORMAT` | `console` (default), `text`, or `json`. `LOG_FORMAT` is used as a fallback when this variable is empty. |
+| `PEERIMETER_ALLOW_INSECURE_DIRS` | `1` or `true` skips strict installation-directory ownership, permission and ACL checks; default is off. Symbolic-link and private-key checks remain enabled. |
+| `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` | On non-root Unix runs, absolute paths override the respective XDG base directories used for config, state, and runtime files. |
+
+For example, to run with the embedded userspace engine on Linux:
+
+```sh
+sudo env PEERIMETER_WG_ENGINE=userspace peerimeter-agent run --config /absolute/path/to/peer.yaml
+```
+
+On Android, set both `PEERIMETER_WG_ENGINE=userspace` and
+`PEERIMETER_WG_BACKEND=android-vpn`. See the
+[platform details](docs/README.md).
 
 | Command | Description |
 | --- | --- |
