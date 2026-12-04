@@ -212,6 +212,39 @@ func TestValidateServiceAPIURLUsesJoinBundleRules(t *testing.T) {
 	}
 }
 
+func TestDefaultCLICredentialNameUsesSelectedNodeID(t *testing.T) {
+	if got := defaultCLICredentialName("zeroN6"); got != "zeroN6" {
+		t.Fatalf("defaultCLICredentialName() = %q, want selected node ID", got)
+	}
+	if got := defaultCLICredentialName(" "); got != "Peerimeter CLI" {
+		t.Fatalf("defaultCLICredentialName() for empty node ID = %q", got)
+	}
+}
+
+func TestBrowserEnrollmentExplainsSavedJoinTokenConflict(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "state")
+	if err := saveManagedNetworkMetadata(stateDir, managedNetworkMetadata{Version: 1, APIURL: "https://api.example.test", NetworkID: "home-test", NodeID: "old-node"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveManagedToken(filepath.Join(stateDir, "managed", "home-test.token"), "existing-join-token"); err != nil {
+		t.Fatal(err)
+	}
+
+	err := preflightCLIServiceIdentity(stateDir, "home-test", "https://api.example.test")
+	if err == nil {
+		t.Fatal("preflightCLIServiceIdentity() accepted a saved join token")
+	}
+	for _, expected := range []string{"home-test", "join token", "leave home-test --local-only", "reuse its existing node ID"} {
+		if !strings.Contains(err.Error(), expected) {
+			t.Errorf("preflight error %q does not contain %q", err, expected)
+		}
+	}
+	if strings.Contains(err.Error(), "existing-join-token") {
+		t.Fatal("preflight error leaked the saved join token")
+	}
+}
+
 func TestLoopbackCallbackRequiresValidStateAndPath(t *testing.T) {
 	callbackServer, callbackURL, err := startLoopbackCallback("expected-state")
 	if err != nil {

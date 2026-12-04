@@ -21,6 +21,9 @@ func renderResponse(out io.Writer, raw []byte, color bool, width int) error {
 		return fmt.Errorf("decode command result: %w", err)
 	}
 	if rawNetworks, ok := fields["networks"]; ok {
+		if isRegisteredBrowserEnrollment(fields) {
+			return renderBrowserEnrollmentSummary(out, fields, rawNetworks)
+		}
 		return renderMultiNetworkSnapshots(out, fields, rawNetworks, color, width)
 	}
 	if _, ok := fields["network_id"]; ok {
@@ -74,6 +77,50 @@ func renderResponse(out io.Writer, raw []byte, color bool, width int) error {
 		rows = append(rows, []string{responseLabel(key), consoleValue(value)})
 	}
 	return presentation.Table(out, nil, rows, color, width)
+}
+
+func isRegisteredBrowserEnrollment(fields map[string]json.RawMessage) bool {
+	var state string
+	return json.Unmarshal(fields["state"], &state) == nil && state == "registered"
+}
+
+func renderBrowserEnrollmentSummary(out io.Writer, fields map[string]json.RawMessage, rawNetworks json.RawMessage) error {
+	var result struct {
+		Networks []struct {
+			NetworkID     string `json:"network_id"`
+			NodeID        string `json:"node_id"`
+			TunnelAddress string `json:"tunnel_address"`
+			PeerCount     int    `json:"peer_count"`
+		} `json:"networks"`
+	}
+	if err := json.Unmarshal(rawNetworks, &result.Networks); err != nil {
+		return fmt.Errorf("decode browser enrollment networks: %w", err)
+	}
+	for index, network := range result.Networks {
+		if index > 0 {
+			if _, err := io.WriteString(out, "\n"); err != nil {
+				return err
+			}
+		}
+		peerLabel := "peers"
+		if network.PeerCount == 1 {
+			peerLabel = "peer"
+		}
+		if _, err := fmt.Fprintf(out, "Joined network %s as %s (%s); %d %s configured.\n", presentation.Safe(network.NetworkID), presentation.Safe(network.NodeID), presentation.Safe(network.TunnelAddress), network.PeerCount, peerLabel); err != nil {
+			return err
+		}
+	}
+	if rawAction, ok := fields["action_required"]; ok {
+		var action string
+		if err := json.Unmarshal(rawAction, &action); err != nil {
+			return fmt.Errorf("decode browser enrollment follow-up: %w", err)
+		}
+		if action != "" {
+			_, err := fmt.Fprintf(out, "Action required: %s\n", presentation.Safe(action))
+			return err
+		}
+	}
+	return nil
 }
 
 func renderActionSummary(out io.Writer, raw []byte, fields map[string]json.RawMessage, color bool, width int) (bool, error) {

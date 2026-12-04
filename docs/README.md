@@ -341,7 +341,13 @@ single-use authorization code with PKCE and a callback bound to an ephemeral
 IPv4 loopback port. If the system cannot open a browser, it prints the
 authorization URL for manual use. That URL does not contain the resulting
 credential. The default output is a short console summary; pass `--json` for
-machine-readable output.
+machine-readable output. Browser enrollment summarizes each approved network
+separately, including its registered peer count.
+
+The consent page's device-name field defaults to the resolved `--node-id`
+(the local hostname when the flag is omitted). This is only the dashboard label
+for the CLI credential; the selected node ID is still used for peer registration
+even if the credential label is edited in the browser.
 
 Browser enrollment stores the dedicated revocable service credential in the
 agent's protected state directory, in a protected `.token` file for each

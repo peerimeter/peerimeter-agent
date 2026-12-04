@@ -169,10 +169,7 @@ func runBrowserJoin(ctx context.Context, app *application, options joinOptions) 
 	}
 	challengeBytes := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(challengeBytes[:])
-	deviceName, err := os.Hostname()
-	if err != nil || strings.TrimSpace(deviceName) == "" {
-		deviceName = "Peerimeter CLI"
-	}
+	deviceName := defaultCLICredentialName(options.nodeID)
 	start, err := createCLIAuthorization(ctx, apiURL, callbackURL, state, challenge, deviceName, deviceID, options.allowInsecureHTTP)
 	if err != nil {
 		return err
@@ -682,7 +679,8 @@ func preflightCLIServiceIdentity(stateDir, networkID, apiURL string) error {
 		return diagnostic.WithResource(errors.New("existing managed service credential is not readable safely"), tokenPath, "operation=read; reason=missing_or_unsafe_file")
 	}
 	if !strings.HasPrefix(strings.TrimSpace(previous), "pmcli_") {
-		return diagnostic.WithResource(errors.New("existing network credential is unrelated to browser enrollment and was preserved"), tokenPath, "operation=compare; reason=credential_type_mismatch")
+		message := fmt.Sprintf("existing network credential for %s is a join token, not a browser CLI credential, and was preserved; run `peerimeter-agent leave %s --local-only` before browser enrollment, then rejoin. Local-only leave keeps the server peer registration: reuse its existing node ID to update that peer, or remove the old peer in the dashboard if changing IDs", networkID, networkID)
+		return diagnostic.WithResource(errors.New(message), tokenPath, "operation=compare; reason=credential_type_mismatch")
 	}
 	return nil
 }
@@ -835,6 +833,13 @@ func createCLIAuthorization(ctx context.Context, apiURL, callbackURL, state, cha
 		return cliAuthorizationStart{}, errors.New("service returned an invalid browser authorization response")
 	}
 	return result, nil
+}
+
+func defaultCLICredentialName(nodeID string) string {
+	if strings.TrimSpace(nodeID) == "" {
+		return "Peerimeter CLI"
+	}
+	return nodeID
 }
 
 func exchangeCLIAuthCode(ctx context.Context, apiURL, code, redirectURI, verifier string, allowHTTP bool) (cliCredentialResponse, error) {
