@@ -128,7 +128,7 @@ func (windowsUserspaceBackend) Start(ctx context.Context, desired Desired) (Sess
 		if prefix.Addr().Is4() {
 			family = windows.AF_INET
 		}
-		if err := configureWindowsIPInterface(ctx, luid, family); err != nil {
+		if err := configureWindowsIPInterface(ctx, luid, family, EffectiveMTU(desired.Config.Interface.MTU)); err != nil {
 			return cleanup(err)
 		}
 		if err := luid.AddIPAddress(prefix); err != nil {
@@ -820,7 +820,7 @@ func (nativeBackend) Start(ctx context.Context, desired Desired) (Session, error
 			family = windows.AF_INET
 		}
 		if !families[family] {
-			if err := configureWindowsIPInterface(ctx, session.luid, family); err != nil {
+			if err := configureWindowsIPInterface(ctx, session.luid, family, EffectiveMTU(desired.Config.Interface.MTU)); err != nil {
 				return nil, err
 			}
 			families[family] = true
@@ -842,7 +842,7 @@ func (nativeBackend) Start(ctx context.Context, desired Desired) (Session, error
 	return session, nil
 }
 
-func configureWindowsIPInterface(ctx context.Context, luid winipcfg.LUID, family winipcfg.AddressFamily) error {
+func configureWindowsIPInterface(ctx context.Context, luid winipcfg.LUID, family winipcfg.AddressFamily, mtu int) error {
 	var row *winipcfg.MibIPInterfaceRow
 	var err error
 	for attempts := 0; attempts < 100; attempts++ {
@@ -859,7 +859,7 @@ func configureWindowsIPInterface(ctx context.Context, luid winipcfg.LUID, family
 	if err != nil {
 		return fmt.Errorf("wait for Windows IP interface: %w", err)
 	}
-	row.NLMTU = uint32(EffectiveMTU(desired.Config.Interface.MTU))
+	row.NLMTU = uint32(mtu)
 	row.DadTransmits = 0
 	row.RouterDiscoveryBehavior = winipcfg.RouterDiscoveryDisabled
 	row.UseAutomaticMetric = false
