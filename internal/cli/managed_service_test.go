@@ -61,7 +61,7 @@ func TestDaemonRecoveryClientReloadsRotatedCredential(t *testing.T) {
 
 func TestManagedMetadataInterimSavePreservesPendingCLIOwnership(t *testing.T) {
 	stateDir := t.TempDir()
-	initial := managedNetworkMetadata{Version: 1, APIURL: "https://api.example.test", NetworkID: "network-a", NodeID: "agent-a", CLIManaged: true, CLIDeviceID: "device-a", CLICredentialID: "credential-a", CLIPending: true, CLIKeyOwned: true, CLIConfigOwned: true, CLIKeyFingerprint: strings.Repeat("a", 64)}
+	initial := managedNetworkMetadata{Version: 1, APIURL: "https://api.example.test", NetworkID: "network-a", NodeID: "agent-a", CLIManaged: true, CLIDeviceID: "device-a", CLICredentialID: "credential-a", CLIPending: true, CLIKeyOwned: true, CLIConfigOwned: true, CLIKeyFingerprint: strings.Repeat("a", 64), CLIConfigFingerprint: strings.Repeat("b", 64)}
 	if err := saveManagedNetworkMetadata(stateDir, initial); err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestManagedMetadataInterimSavePreservesPendingCLIOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !got.CLIManaged || !got.CLIPending || got.CLIDeviceID != initial.CLIDeviceID || got.CLICredentialID != initial.CLICredentialID || !got.CLIKeyOwned || !got.CLIConfigOwned || got.CLIKeyFingerprint != initial.CLIKeyFingerprint {
+	if !got.CLIManaged || !got.CLIPending || got.CLIDeviceID != initial.CLIDeviceID || got.CLICredentialID != initial.CLICredentialID || !got.CLIKeyOwned || !got.CLIConfigOwned || got.CLIKeyFingerprint != initial.CLIKeyFingerprint || got.CLIConfigFingerprint != initial.CLIConfigFingerprint {
 		t.Fatalf("interim metadata lost browser enrollment state: %#v", got)
 	}
 }

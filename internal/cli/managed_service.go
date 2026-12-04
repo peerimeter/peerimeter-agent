@@ -121,6 +121,7 @@ func saveManagedNetworkMetadata(stateDir string, metadata managedNetworkMetadata
 			metadata.CLICredentialID = previous.CLICredentialID
 			metadata.CLIPending = previous.CLIPending
 			metadata.CLIConfigOwned = previous.CLIConfigOwned
+			metadata.CLIConfigFingerprint = previous.CLIConfigFingerprint
 			metadata.CLIKeyOwned = previous.CLIKeyOwned
 			metadata.CLIKeyFingerprint = previous.CLIKeyFingerprint
 		} else {
@@ -129,6 +130,9 @@ func saveManagedNetworkMetadata(stateDir string, metadata managedNetworkMetadata
 			}
 			if metadata.CLICredentialID == "" {
 				metadata.CLICredentialID = previous.CLICredentialID
+			}
+			if metadata.CLIConfigFingerprint == "" {
+				metadata.CLIConfigFingerprint = previous.CLIConfigFingerprint
 			}
 			if metadata.CLIKeyFingerprint == "" {
 				metadata.CLIKeyFingerprint = previous.CLIKeyFingerprint
@@ -181,7 +185,7 @@ func privateKeyFingerprint(path string) (string, error) {
 	return hex.EncodeToString(fingerprint[:]), nil
 }
 
-func markPendingCLIConfigOwned(stateDir, networkID string) error {
+func markCLIConfigOwned(stateDir, configDir, networkID string) error {
 	metadataPath := filepath.Join(stateDir, "managed", networkID+".yaml")
 	if _, err := os.Lstat(metadataPath); os.IsNotExist(err) {
 		return nil
@@ -192,14 +196,28 @@ func markPendingCLIConfigOwned(stateDir, networkID string) error {
 	if err != nil {
 		return err
 	}
-	if !metadata.CLIManaged || !metadata.CLIPending {
+	if !metadata.CLIManaged {
 		return nil
 	}
+	fingerprint, err := configFileFingerprint(filepath.Join(configDir, networkID+".yaml"))
+	if err != nil {
+		return err
+	}
 	metadata.CLIConfigOwned = true
+	metadata.CLIConfigFingerprint = fingerprint
 	if err := saveManagedNetworkMetadata(stateDir, metadata); err != nil {
 		return diagnostic.WithResource(errors.New("cannot save pending CLI configuration ownership"), metadataPath, "operation=write; reason=metadata_write_failed")
 	}
 	return nil
+}
+
+func configFileFingerprint(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", diagnostic.WithResource(errors.New("cannot inspect managed network configuration"), path, "operation=read; reason=config_unavailable")
+	}
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:]), nil
 }
 
 func writeConfigFile(path string, data []byte) error {

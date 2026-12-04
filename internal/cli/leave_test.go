@@ -364,6 +364,32 @@ func TestRunLeaveLocalOnlyRetriesVerifiedLegacyCleanup(t *testing.T) {
 	}
 }
 
+func TestLegacyCleanupMarkerDoesNotCollideWithDottedNetworkMetadata(t *testing.T) {
+	stateDir := t.TempDir()
+	const networkID = "office.edge"
+	if !config.ValidIdentifier(networkID) {
+		t.Fatal("test network ID is not a valid dotted identifier")
+	}
+	if err := saveManagedNetworkMetadata(stateDir, managedNetworkMetadata{Version: 1, APIURL: "https://api.example.test", NetworkID: networkID, NodeID: "agent-a", CLIManaged: true, CLIDeviceID: "device-a"}); err != nil {
+		t.Fatal(err)
+	}
+	markerPath := filepath.Join(stateDir, "managed", networkID+".leave-state")
+	if err := saveLegacyCleanupMarker(markerPath, legacyCleanupMarker{NetworkID: networkID, ConfigHash: "config", KeyHash: "key"}); err != nil {
+		t.Fatal(err)
+	}
+	legacyMarkerPath := filepath.Join(stateDir, "managed", networkID+".leave.yaml")
+	if err := saveLegacyCleanupMarker(legacyMarkerPath, legacyCleanupMarker{NetworkID: networkID, ConfigHash: "old-config", KeyHash: "old-key"}); err != nil {
+		t.Fatal(err)
+	}
+	networks, err := sameServiceManagedCLINetworks(stateDir, "https://api.example.test", "device-a")
+	if err != nil || len(networks) != 1 || networks[0] != networkID {
+		t.Fatalf("dotted network metadata scan = %v, %v", networks, err)
+	}
+	if _, err := os.Stat(markerPath); err != nil {
+		t.Fatalf("cleanup marker not saved outside YAML namespace: %v", err)
+	}
+}
+
 func TestRunLeaveLocalOnlyTokenOnlyDoesNotStopOfflineTunnel(t *testing.T) {
 	root := shortLeaveTestDir(t, "pm-leave-token-")
 	layout := paths.Layout{ConfigDir: filepath.Join(root, "config"), StateDir: filepath.Join(root, "state"), RuntimeDir: filepath.Join(root, "runtime")}
