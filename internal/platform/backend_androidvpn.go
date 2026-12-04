@@ -27,6 +27,8 @@ const (
 	androidVPNSocket       = "\x00peerimeter-vpn-v1"
 	androidVPNSocketLabel  = "abstract Unix socket peerimeter-vpn-v1"
 	androidVPNMessageLimit = 65_536
+	androidVPNStartRetry   = 3 * time.Second
+	androidVPNRetryPoll    = 100 * time.Millisecond
 )
 
 // AndroidVPN communicates with the Nix-on-Droid app over its private abstract socket.
@@ -300,6 +302,46 @@ func (backend androidVPNBackend) stopSession(ctx context.Context, networkID, ses
 	return nil
 }
 
+func (backend androidVPNBackend) startAfterActiveVPNRejection(ctx context.Context, desired Desired, sessionID string) (androidVPNResponse, error) {
+	response, err := backend.send(ctx, "START", desired, sessionID)
+	if !isAndroidVPNActiveRejection(err) {
+		return response, err
+	}
+	if response.receivedFD >= 0 {
+		closeAndroidVPNFD(response.receivedFD)
+		response.receivedFD = -1
+	}
+
+	retryDeadline := time.Now().Add(androidVPNStartRetry)
+	for {
+		remaining := time.Until(retryDeadline)
+		if remaining <= 0 {
+			return response, err
+		}
+		wait := min(androidVPNRetryPoll, remaining)
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return response, err
+		case <-timer.C:
+		}
+		response, err = backend.send(ctx, "START", desired, sessionID)
+		if !isAndroidVPNActiveRejection(err) {
+			return response, err
+		}
+		if response.receivedFD >= 0 {
+			closeAndroidVPNFD(response.receivedFD)
+			response.receivedFD = -1
+		}
+	}
+}
+
+func isAndroidVPNActiveRejection(err error) bool {
+	var rejection *androidVPNServiceRejection
+	return errors.As(err, &rejection) && strings.Contains(strings.ToLower(rejection.message), "another vpn is active")
+}
+
 func (session *androidVPNSession) Reconcile(ctx context.Context, desired Desired) error {
 	androidVPNSessionState.Lock()
 	defer androidVPNSessionState.Unlock()
@@ -366,7 +408,7 @@ func (session *androidVPNSession) Reconcile(ctx context.Context, desired Desired
 		}
 	}
 	if session.running {
-		if err := session.backend.stop(ctx, session.desired.Config.Network.ID, session.sessionID); err != nil {
+		if err := session.backend.stopSession(ctx, session.desired.Config.Network.ID, session.sessionID); err != nil {
 			session.pendingStopID = session.sessionID
 			session.restoreOnRestart = true
 			session.running = false
@@ -394,7 +436,7 @@ func (session *androidVPNSession) Reconcile(ctx context.Context, desired Desired
 	if err != nil {
 		return err
 	}
-	response, err := session.backend.send(ctx, "START", desired, sessionID)
+	response, err := session.backend.startAfterActiveVPNRejection(ctx, desired, sessionID)
 	if err != nil {
 		if response.receivedFD >= 0 {
 			closeAndroidVPNFD(response.receivedFD)
@@ -452,13 +494,16 @@ func (session *androidVPNSession) restoreAndroidVPNAfterFailedRestart(ctx contex
 	if err != nil {
 		return errors.Join(cause, fmt.Errorf("restore previous Android VPN session: %w", err))
 	}
-	response, err := session.backend.send(restoreCtx, "START", previous, sessionID)
+	response, err := session.backend.startAfterActiveVPNRejection(restoreCtx, previous, sessionID)
 	if err != nil {
 		if response.receivedFD >= 0 {
 			closeAndroidVPNFD(response.receivedFD)
 		}
 		if cleanupErr := session.cleanupFailedAndroidVPNStart(restoreCtx, previous.Config.Network.ID, sessionID, err); cleanupErr != nil {
 			return errors.Join(cause, fmt.Errorf("restore previous Android VPN session: %w", err), cleanupErr)
+		}
+		if sameAndroidVPNRejection(cause, err) {
+			return errors.Join(cause, errors.New("restore previous Android VPN session failed with the same rejection"))
 		}
 		return errors.Join(cause, fmt.Errorf("restore previous Android VPN session: %w", err))
 	}
@@ -485,6 +530,13 @@ func (session *androidVPNSession) restoreAndroidVPNAfterFailedRestart(ctx contex
 	androidVPNSessionState.active = session.generation
 	androidVPNSessionState.networkID = previous.Config.Network.ID
 	return cause
+}
+
+func sameAndroidVPNRejection(first, second error) bool {
+	var firstRejection, secondRejection *androidVPNServiceRejection
+	return errors.As(first, &firstRejection) &&
+		errors.As(second, &secondRejection) &&
+		firstRejection.message == secondRejection.message
 }
 
 func (session *androidVPNSession) cleanupAcceptedAndroidVPNStart(ctx context.Context, networkID, sessionID string) error {
