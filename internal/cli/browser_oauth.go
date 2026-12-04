@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sort"
 	"strings"
@@ -132,6 +133,14 @@ func runBrowserJoin(ctx context.Context, app *application, options joinOptions) 
 	if options.listenPortSet && (options.listenPort < 1 || options.listenPort > maxUDPPort) {
 		return errors.New("--listen-port must be between 1 and 65535")
 	}
+	resolvedNodeID, err := resolveNodeID(options.nodeID)
+	if err != nil {
+		return err
+	}
+	if !config.ValidIdentifier(resolvedNodeID) {
+		return errors.New("resolved node ID is invalid; use letters, numbers, dots, hyphens, or underscores")
+	}
+	options.nodeID = resolvedNodeID
 	deviceID, err := loadOrCreateCLIInstallationID(ctx, options.dirs)
 	if err != nil {
 		return err
@@ -140,10 +149,11 @@ func runBrowserJoin(ctx context.Context, app *application, options joinOptions) 
 	if err != nil {
 		return err
 	}
-	previousNetworks, err := sameServiceManagedCLINetworks(layout.StateDir, apiURL, deviceID)
+	previousScope, err := snapshotServiceManagedCLINetworkScope(layout.StateDir, apiURL, deviceID)
 	if err != nil {
-		return err
+		return fmt.Errorf("cannot safely determine this device's existing CLI scope; repair or restore the managed metadata and credential files, then rerun browser authorization: %w", err)
 	}
+	previousNetworks := cliScopeNetworkIDs(previousScope)
 	state, err := randomURLToken(32)
 	if err != nil {
 		return errors.New("could not create browser authorization state")
@@ -194,12 +204,12 @@ func runBrowserJoin(ctx context.Context, app *application, options joinOptions) 
 		return fmt.Errorf("cannot serialize network enrollment: %w", err)
 	}
 	defer joinLock.Close()
-	currentNetworks, err := sameServiceManagedCLINetworks(layout.StateDir, apiURL, deviceID)
+	currentScope, err := snapshotServiceManagedCLINetworkScope(layout.StateDir, apiURL, deviceID)
 	if err != nil {
-		return err
+		return fmt.Errorf("cannot safely verify this device's existing CLI scope; no credential exchange was performed. Repair or restore the managed metadata and credential files, then rerun browser authorization: %w", err)
 	}
-	if !sameNetworkList(previousNetworks, currentNetworks) {
-		return errors.New("managed network scope changed while browser authorization was open; no credential exchange was performed. Rerun join and approve every current network in the dashboard")
+	if !reflect.DeepEqual(previousScope, currentScope) {
+		return errors.New("managed network metadata or credential changed while browser authorization was open; no credential exchange was performed. Rerun join and approve every current network in the dashboard")
 	}
 	credential, err := exchangeCLIAuthCode(ctx, apiURL, callback.code, callbackURL, verifier, options.allowInsecureHTTP)
 	if err != nil {
@@ -245,37 +255,97 @@ func runBrowserJoin(ctx context.Context, app *application, options joinOptions) 
 		return preflightCLINetworkJoin(ctx, app.debug, candidate, bundle)
 	})
 
-	var joined []json.RawMessage
-	var registeredNetworks []string
-	for index, bundle := range registrationBundles {
+	joined, registeredNetworks, registrationFailures := attemptBrowserRegistrations(registrationBundles, func(index int, bundle serviceapi.JoinBundle) ([]byte, error) {
 		var output bytes.Buffer
 		previousOutput := app.out
 		app.out = &output
 		joinErr := runJoinBundleWithLock(ctx, app, registrationOptions[index], bundle, joinLock)
 		app.out = previousOutput
-		if output.Len() > 0 {
-			var result json.RawMessage
-			if json.Unmarshal(output.Bytes(), &result) == nil {
-				joined = append(joined, result)
-				var registration struct {
-					NetworkID string `json:"network_id"`
-				}
-				if json.Unmarshal(result, &registration) == nil && registration.NetworkID != "" {
-					registeredNetworks = append(registeredNetworks, registration.NetworkID)
-				}
-			}
-		}
-		if joinErr != nil {
-			return describeBrowserJoinFailure(bundle.NetworkID, registeredNetworks, errors.Join(joinErr, localPreflightErr, registrationPreflightErr, invalidateErr))
-		}
+		return output.Bytes(), joinErr
+	})
+	if len(registrationFailures) > 0 {
+		return summarizeBrowserJoinFailures(registeredNetworks, omittedNetworks, errors.Join(append(registrationFailures, localPreflightErr, registrationPreflightErr, invalidateErr)...))
 	}
 	if localPreflightErr != nil || registrationPreflightErr != nil || invalidateErr != nil {
-		return fmt.Errorf("eligible approved networks were registered (%s); other approved networks were skipped or need local credential cleanup; active networks omitted from the new scope: %s; pending networks omitted from the new scope: %s; resolve conflicts, then reauthorize or use leave --local-only: %w", strings.Join(registeredNetworks, ", "), strings.Join(omittedNetworks.active, ", "), strings.Join(omittedNetworks.pending, ", "), errors.Join(localPreflightErr, registrationPreflightErr, invalidateErr))
+		return fmt.Errorf("eligible approved networks were registered (%s); other approved networks were skipped or need local credential cleanup; active networks omitted from the new scope: %s; pending networks omitted from the new scope: %s. If a saved configuration or key lacks a verifiable fingerprint, the rotated credential may be saved while that file is retained; stop the tunnel, back up and inspect the file, then move unverified files out of config-dir before retrying: %w", strings.Join(registeredNetworks, ", "), strings.Join(omittedNetworks.active, ", "), strings.Join(omittedNetworks.pending, ", "), errors.Join(localPreflightErr, registrationPreflightErr, invalidateErr))
 	}
 	if len(omittedNetworks.active)+len(omittedNetworks.pending) > 0 {
 		return json.NewEncoder(app.out).Encode(map[string]any{"state": "registered", "credential_id": credential.CredentialID, "networks": joined, "locally_active_without_sync": omittedNetworks.active, "pending_without_sync": omittedNetworks.pending, "action_required": "reauthorize these networks to restore sync access, or use leave --local-only to remove their local enrollment"})
 	}
 	return json.NewEncoder(app.out).Encode(map[string]any{"state": "registered", "credential_id": credential.CredentialID, "networks": joined})
+}
+
+func summarizeBrowserJoinFailures(registeredNetworks []string, omitted omittedCLINetworks, cause error) error {
+	return fmt.Errorf("browser enrollment completed with per-network failures; locally completed networks: %s; active networks omitted from the new scope: %s; pending networks omitted from the new scope: %s; resolve each network result before retrying: %w", strings.Join(registeredNetworks, ", "), strings.Join(omitted.active, ", "), strings.Join(omitted.pending, ", "), cause)
+}
+
+func attemptBrowserRegistrations(bundles []serviceapi.JoinBundle, register func(int, serviceapi.JoinBundle) ([]byte, error)) ([]json.RawMessage, []string, []error) {
+	var joined []json.RawMessage
+	var registeredNetworks []string
+	var failures []error
+	for index, bundle := range bundles {
+		output, err := register(index, bundle)
+		var result json.RawMessage
+		if len(output) > 0 && json.Unmarshal(output, &result) == nil {
+			joined = append(joined, result)
+			var registration struct {
+				NetworkID string `json:"network_id"`
+			}
+			if json.Unmarshal(result, &registration) == nil && registration.NetworkID != "" {
+				registeredNetworks = append(registeredNetworks, registration.NetworkID)
+			}
+		}
+		if err != nil {
+			failures = append(failures, describeBrowserJoinFailure(bundle.NetworkID, registeredNetworks, err))
+		}
+	}
+	return joined, registeredNetworks, failures
+}
+
+type cliNetworkScopeEntry struct {
+	networkID           string
+	metadataFingerprint string
+	tokenFingerprint    string
+	tokenExists         bool
+}
+
+func snapshotServiceManagedCLINetworkScope(stateDir, apiURL, deviceID string) ([]cliNetworkScopeEntry, error) {
+	networkIDs, err := sameServiceManagedCLINetworks(stateDir, apiURL, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	scope := make([]cliNetworkScopeEntry, 0, len(networkIDs))
+	for _, networkID := range networkIDs {
+		metadataPath := filepath.Join(stateDir, "managed", networkID+".yaml")
+		metadata, err := secret.ReadProtectedText(metadataPath, maxCredentialFileBytes)
+		if err != nil {
+			return nil, diagnostic.WithResource(errors.New("cannot read CLI network scope metadata safely"), metadataPath, "operation=read; reason=metadata_unavailable")
+		}
+		entry := cliNetworkScopeEntry{networkID: networkID, metadataFingerprint: fingerprintText(metadata)}
+		tokenPath := filepath.Join(stateDir, "managed", networkID+".token")
+		token, err := secret.ReadProtectedText(tokenPath, maxCredentialFileBytes)
+		if err == nil {
+			entry.tokenExists = true
+			entry.tokenFingerprint = fingerprintText(token)
+		} else if _, statErr := os.Lstat(tokenPath); !os.IsNotExist(statErr) {
+			return nil, diagnostic.WithResource(errors.New("cannot read CLI network credential safely"), tokenPath, "operation=read; reason=credential_unavailable")
+		}
+		scope = append(scope, entry)
+	}
+	return scope, nil
+}
+
+func fingerprintText(value string) string {
+	digest := sha256.Sum256([]byte(value))
+	return base64.RawURLEncoding.EncodeToString(digest[:])
+}
+
+func cliScopeNetworkIDs(scope []cliNetworkScopeEntry) []string {
+	ids := make([]string, len(scope))
+	for index := range scope {
+		ids[index] = scope[index].networkID
+	}
+	return ids
 }
 
 func preflightBrowserRegistrationTargets(options []joinOptions, bundles []serviceapi.JoinBundle, listenPortRequested bool, preflight func(joinOptions, serviceapi.JoinBundle) error) ([]joinOptions, []serviceapi.JoinBundle, error) {
@@ -379,6 +449,9 @@ func sameServiceManagedCLINetworks(stateDir, apiURL, deviceID string) ([]string,
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".yaml") {
 			continue
 		}
+		if isLegacyCleanupMarkerEntry(managedDir, entry.Name()) {
+			continue
+		}
 		networkID := strings.TrimSuffix(entry.Name(), ".yaml")
 		if !config.ValidIdentifier(networkID) {
 			continue
@@ -393,6 +466,23 @@ func sameServiceManagedCLINetworks(stateDir, apiURL, deviceID string) ([]string,
 	}
 	sort.Strings(networks)
 	return networks, nil
+}
+
+func isLegacyCleanupMarkerEntry(managedDir, filename string) bool {
+	const suffix = ".leave.yaml"
+	if !strings.HasSuffix(filename, suffix) {
+		return false
+	}
+	networkID := strings.TrimSuffix(filename, suffix)
+	if !config.ValidIdentifier(networkID) {
+		return false
+	}
+	data, err := secret.ReadProtectedText(filepath.Join(managedDir, filename), maxCredentialFileBytes)
+	if err != nil {
+		return false
+	}
+	var marker legacyCleanupMarker
+	return json.Unmarshal([]byte(data), &marker) == nil && marker.NetworkID == networkID && marker.ConfigHash != "" && marker.KeyHash != ""
 }
 
 func sameNetworkList(first, second []string) bool {
@@ -603,7 +693,7 @@ func preflightCLIEnrollmentOwnership(layout paths.Layout, options joinOptions, b
 			return true, err
 		}
 		if err := validatePendingFileOwnership(layout.ConfigDir, bundle.NetworkID, metadata); err != nil {
-			return false, err
+			return canPersistCredentialAfterOwnershipFailure(metadata, err), err
 		}
 		nodeID, err := resolveNodeID(options.nodeID)
 		if err != nil {
@@ -654,8 +744,19 @@ func preflightCLIEnrollmentOwnership(layout paths.Layout, options joinOptions, b
 	return true, nil
 }
 
+func canPersistCredentialAfterOwnershipFailure(metadata managedNetworkMetadata, err error) bool {
+	if !metadata.CLIManaged || metadata.CLIDeviceID == "" {
+		return false
+	}
+	_, detail, ok := diagnostic.Resource(err)
+	if !ok {
+		return false
+	}
+	return strings.Contains(detail, "config_fingerprint_") || strings.Contains(detail, "key_fingerprint_")
+}
+
 func validatePendingFileOwnership(configDir, networkID string, metadata managedNetworkMetadata) error {
-	if !metadata.CLIPending {
+	if !metadata.CLIPending && !metadata.CLIConfigOwned && !metadata.CLIKeyOwned {
 		return nil
 	}
 	for _, candidate := range []struct {
@@ -666,25 +767,44 @@ func validatePendingFileOwnership(configDir, networkID string, metadata managedN
 		{path: filepath.Join(configDir, networkID+".yaml"), owned: metadata.CLIConfigOwned, name: "configuration"},
 		{path: filepath.Join(configDir, networkID+".key"), owned: metadata.CLIKeyOwned, name: "private key"},
 	} {
-		if _, err := os.Lstat(candidate.path); err == nil && !candidate.owned {
+		if _, err := os.Lstat(candidate.path); err == nil && metadata.CLIPending && !candidate.owned {
 			return diagnostic.WithResource(fmt.Errorf("pending enrollment does not own this existing network %s; it was preserved", candidate.name), candidate.path, "operation=compare; reason=pending_ownership_mismatch")
 		} else if err != nil && !os.IsNotExist(err) {
 			return diagnostic.WithResource(fmt.Errorf("cannot inspect pending network %s", candidate.name), candidate.path, "operation=inspect; reason=path_unavailable")
 		}
 	}
+	configPath := filepath.Join(configDir, networkID+".yaml")
+	if metadata.CLIConfigOwned {
+		if _, err := os.Lstat(configPath); err == nil {
+			if metadata.CLIConfigFingerprint == "" {
+				return diagnostic.WithResource(errors.New("managed enrollment has no recorded configuration identity; refusing to replace an unverified file"), configPath, "operation=compare; reason=config_fingerprint_missing")
+			}
+			fingerprint, err := configFileFingerprint(configPath)
+			if err != nil {
+				return err
+			}
+			if fingerprint != metadata.CLIConfigFingerprint {
+				return diagnostic.WithResource(errors.New("managed enrollment configuration changed; refusing to replace the user-modified file"), configPath, "operation=compare; reason=config_fingerprint_mismatch")
+			}
+		} else if !os.IsNotExist(err) {
+			return diagnostic.WithResource(errors.New("cannot inspect pending network configuration"), configPath, "operation=inspect; reason=path_unavailable")
+		}
+	}
 	keyPath := filepath.Join(configDir, networkID+".key")
 	if metadata.CLIKeyOwned {
-		if metadata.CLIKeyFingerprint == "" {
-			return diagnostic.WithResource(errors.New("pending enrollment has no recorded private-key identity; refusing to use an unverified key"), keyPath, "operation=compare; reason=key_fingerprint_missing")
-		}
 		if _, err := os.Lstat(keyPath); err == nil {
+			if metadata.CLIKeyFingerprint == "" {
+				return diagnostic.WithResource(errors.New("managed enrollment has no recorded private-key identity; refusing to use an unverified key"), keyPath, "operation=compare; reason=key_fingerprint_missing")
+			}
 			fingerprint, err := privateKeyFingerprint(keyPath)
 			if err != nil {
 				return err
 			}
 			if fingerprint != metadata.CLIKeyFingerprint {
-				return diagnostic.WithResource(errors.New("pending enrollment private key changed; refusing to use the replacement key"), keyPath, "operation=compare; reason=key_fingerprint_mismatch")
+				return diagnostic.WithResource(errors.New("managed enrollment private key changed; refusing to use the replacement key"), keyPath, "operation=compare; reason=key_fingerprint_mismatch")
 			}
+		} else if !os.IsNotExist(err) {
+			return diagnostic.WithResource(errors.New("cannot inspect managed enrollment private key"), keyPath, "operation=inspect; reason=path_unavailable")
 		}
 	}
 	return nil
@@ -764,7 +884,11 @@ func postJSON(ctx context.Context, apiURL, endpoint string, body []byte, allowHT
 }
 
 func validateServiceAPIURL(raw string, allowHTTP bool) (string, error) {
-	bundle := serviceapi.JoinBundle{Version: 1, APIURL: strings.TrimSpace(raw), NetworkID: "cli-auth", EnrollmentToken: "placeholder"}
+	apiURL := strings.TrimSpace(raw)
+	if apiURL != "" && !strings.Contains(apiURL, "://") {
+		apiURL = "https://" + apiURL
+	}
+	bundle := serviceapi.JoinBundle{Version: 1, APIURL: apiURL, NetworkID: "cli-auth", EnrollmentToken: "placeholder"}
 	data, err := json.Marshal(bundle)
 	if err != nil {
 		return "", errors.New("service API URL is invalid")

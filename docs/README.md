@@ -324,8 +324,8 @@ cat /secure/join-token.txt | sudo peerimeter-agent join
 sudo peerimeter-agent join --token-file /secure/join-token.txt
 # or pass the token directly
 sudo peerimeter-agent join --token 'BASE64URL_TOKEN'
-# or authorize this CLI from the dashboard
-sudo peerimeter-agent join --api-url https://service.example.test
+# or authorize this CLI from the dashboard (HTTPS is assumed if omitted)
+sudo peerimeter-agent join --api-url service.example.test
 # or start the no-token flow from a non-interactive POSIX shell
 sudo peerimeter-agent join --api-url https://service.example.test </dev/null
 ```
@@ -360,7 +360,8 @@ and the operator must stop/leave the network on the agent.
 
 For a development service using remote plain HTTP, pass `--allow-insecure-http`
 deliberately. HTTPS is required by default; local loopback HTTP is allowed for
-development. This opt-in sends enrollment or CLI credentials without TLS.
+development. If `--api-url` has no scheme, the CLI prepends `https://`. This
+opt-in sends enrollment or CLI credentials without TLS.
 
 `join` generates a local WireGuard key if needed, registers its public key and
 the default-route physical interface's addresses, then receives a tunnel IPv4
@@ -385,10 +386,19 @@ registration, repeat the same token and any original
 If a browser CLI credential receives HTTP 401, retry browser authorization with
 `join --api-url` for the same service and the same `--node-id`. The service
 rotates the credential for that CLI installation, and the agent can replace it
-without deleting the existing WireGuard key or configuration. A different
-credential cannot silently replace a saved local one. Use
+without deleting the existing WireGuard key or configuration. For a network
+join token that receives HTTP 401, obtain a fresh join token from the dashboard
+and retry `join` with the same `--node-id`; after registration succeeds, the new
+token is saved locally. Neither recovery requires `leave --local-only`. A
+different credential cannot silently replace a saved browser CLI credential. Use
 `peerimeter-agent leave <network-id> --local-only` before switching from a saved
 join token to browser enrollment, or when you intentionally need a local reset.
+For browser enrollments created before configuration fingerprints were stored,
+reauthorization can refresh the credential while retaining the existing
+configuration. If the CLI reports that it cannot verify that configuration,
+stop the tunnel, back up and inspect the network YAML and key, then move them
+out of `config-dir` before retrying browser authorization. `leave --local-only`
+retains unverified files and does not stop that tunnel automatically.
 That command does not contact the service. Check the dashboard and remove a
 stale peer before re-enrolling only when you are changing identity or replacing
 a server registration. After a successful re-enrollment, verify the active

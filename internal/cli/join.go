@@ -49,19 +49,20 @@ type peerEntry struct {
 }
 
 type managedNetworkMetadata struct {
-	Version           int    `json:"version" yaml:"version"`
-	APIURL            string `json:"api_url" yaml:"api_url"`
-	NetworkID         string `json:"network_id" yaml:"network_id"`
-	NodeID            string `json:"node_id" yaml:"node_id"`
-	CLIManaged        bool   `json:"cli_managed,omitempty" yaml:"cli_managed,omitempty"`
-	CLIDeviceID       string `json:"cli_device_id,omitempty" yaml:"cli_device_id,omitempty"`
-	CLICredentialID   string `json:"cli_credential_id,omitempty" yaml:"cli_credential_id,omitempty"`
-	CLIPending        bool   `json:"cli_pending,omitempty" yaml:"cli_pending,omitempty"`
-	CLIConfigOwned    bool   `json:"cli_config_owned,omitempty" yaml:"cli_config_owned,omitempty"`
-	CLIKeyOwned       bool   `json:"cli_key_owned,omitempty" yaml:"cli_key_owned,omitempty"`
-	CLIKeyFingerprint string `json:"cli_key_fingerprint,omitempty" yaml:"cli_key_fingerprint,omitempty"`
-	AllowInsecureHTTP bool   `json:"allow_insecure_http,omitempty" yaml:"allow_insecure_http,omitempty"`
-	Unregistered      bool   `json:"unregistered,omitempty" yaml:"unregistered,omitempty"`
+	Version              int    `json:"version" yaml:"version"`
+	APIURL               string `json:"api_url" yaml:"api_url"`
+	NetworkID            string `json:"network_id" yaml:"network_id"`
+	NodeID               string `json:"node_id" yaml:"node_id"`
+	CLIManaged           bool   `json:"cli_managed,omitempty" yaml:"cli_managed,omitempty"`
+	CLIDeviceID          string `json:"cli_device_id,omitempty" yaml:"cli_device_id,omitempty"`
+	CLICredentialID      string `json:"cli_credential_id,omitempty" yaml:"cli_credential_id,omitempty"`
+	CLIPending           bool   `json:"cli_pending,omitempty" yaml:"cli_pending,omitempty"`
+	CLIConfigOwned       bool   `json:"cli_config_owned,omitempty" yaml:"cli_config_owned,omitempty"`
+	CLIConfigFingerprint string `json:"cli_config_fingerprint,omitempty" yaml:"cli_config_fingerprint,omitempty"`
+	CLIKeyOwned          bool   `json:"cli_key_owned,omitempty" yaml:"cli_key_owned,omitempty"`
+	CLIKeyFingerprint    string `json:"cli_key_fingerprint,omitempty" yaml:"cli_key_fingerprint,omitempty"`
+	AllowInsecureHTTP    bool   `json:"allow_insecure_http,omitempty" yaml:"allow_insecure_http,omitempty"`
+	Unregistered         bool   `json:"unregistered,omitempty" yaml:"unregistered,omitempty"`
 }
 
 type joinRemoteRegistrationError struct {
@@ -153,10 +154,10 @@ func newJoinCommand(app *application) *cobra.Command {
 		}
 		return runJoin(cmd.Context(), app, joinOptions{nodeID: nodeID, operator: operator, token: token, tokenFile: selectedTokenFile, tokenFileSet: tokenFileSet, apiURL: apiURL, listenPort: listenPort, listenPortSet: cmd.Flags().Changed("listen-port"), allowInsecureHTTP: allowInsecureHTTP, dirs: dirs})
 	})}
-	cmd.Long = "Register this agent using a network-scoped join token or browser authorization. Tokens may be supplied with --token, --token-file, or stdin. With no token input, --api-url starts browser authorization; an interactive terminal prompts for the API URL. The node ID defaults to the machine hostname. Start a tunnel separately with run --config."
+	cmd.Long = "Register this agent using a network-scoped join token or browser authorization. Tokens may be supplied with --token, --token-file, or stdin. With no token input, --api-url starts browser authorization; an interactive terminal prompts for the API URL. API URLs without a scheme default to https://. The node ID defaults to the machine hostname. Start a tunnel separately with run --config."
 	cmd.Flags().StringVar(&token, "token", "", "Join token (prefer --token-file for sensitive values)")
 	cmd.Flags().StringVar(&tokenFile, "token-file", "-", "Read join token from this file, or - for stdin (default)")
-	cmd.Flags().StringVar(&apiURL, "api-url", "", "Service API URL for browser authorization")
+	cmd.Flags().StringVar(&apiURL, "api-url", "", "Service API URL for browser authorization (defaults to https:// when scheme is omitted)")
 	cmd.Flags().StringVar(&nodeID, "node-id", "", "Optional stable node ID (defaults to hostname)")
 	cmd.Flags().IntVar(&listenPort, "listen-port", 0, "WireGuard UDP listen port (allocated automatically when omitted)")
 	cmd.Flags().StringVar(&operator, "operator", "", "Authorized local username/UID or Windows account/SID")
@@ -309,6 +310,7 @@ func runJoinBundleWithLock(ctx context.Context, app *application, opts joinOptio
 			previousMetadata.CLICredentialID = ""
 			previousMetadata.CLIPending = false
 			previousMetadata.CLIConfigOwned = false
+			previousMetadata.CLIConfigFingerprint = ""
 			previousMetadata.CLIKeyOwned = false
 		}
 		previousMetadata.NodeID = nodeID
@@ -461,19 +463,13 @@ func persistJoinedNetworkState(layout paths.Layout, bundle serviceapi.JoinBundle
 		return err
 	}
 	configPath := filepath.Join(layout.ConfigDir, initial.Network.ID+".yaml")
-	cleanupConfigOnMarkerFailure := false
-	if _, statErr := os.Lstat(configPath); os.IsNotExist(statErr) {
-		if metadata, metadataErr := readManagedNetworkMetadata(layout.StateDir, initial.Network.ID); metadataErr == nil && metadata.CLIManaged && metadata.CLIPending && !metadata.CLIConfigOwned {
-			cleanupConfigOnMarkerFailure = true
-		}
+	previousConfig, configExisted, err := readExistingConfigForRollback(configPath)
+	if err != nil {
+		return err
 	}
-	if err := writeConfigFile(configPath, encoded); err != nil {
-		return errors.New("cannot securely update managed network configuration")
-	}
-	if err := markPendingCLIConfigOwned(layout.StateDir, initial.Network.ID); err != nil {
-		if cleanupConfigOnMarkerFailure {
-			return errors.Join(err, removeManagedFile(configPath))
-		}
+	if err := writeConfigAndMarkOwned(configPath, encoded, previousConfig, configExisted, func() error {
+		return markCLIConfigOwned(layout.StateDir, layout.ConfigDir, initial.Network.ID)
+	}); err != nil {
 		return err
 	}
 	if err := storeRegisteredCredential(filepath.Join(layout.StateDir, "managed", initial.Network.ID+".token"), bundle.EnrollmentToken); err != nil {
@@ -497,7 +493,52 @@ func persistJoinedNetworkState(layout paths.Layout, bundle serviceapi.JoinBundle
 		}
 		metadata.CLIKeyFingerprint = fingerprint
 	}
+	if metadata.CLIManaged && metadata.CLIConfigOwned {
+		fingerprint, err := configFileFingerprint(configPath)
+		if err != nil {
+			return err
+		}
+		metadata.CLIConfigFingerprint = fingerprint
+	}
 	return saveManagedNetworkMetadata(layout.StateDir, metadata)
+}
+
+func writeConfigAndMarkOwned(path string, data, previous []byte, existed bool, markOwned func() error) error {
+	if err := writeConfigFile(path, data); err != nil {
+		return errors.New("cannot securely update managed network configuration")
+	}
+	if err := markOwned(); err != nil {
+		return errors.Join(err, restoreConfigAfterJoinFailure(path, previous, existed))
+	}
+	return nil
+}
+
+func readExistingConfigForRollback(path string) ([]byte, bool, error) {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, diagnostic.WithResource(errors.New("cannot inspect existing network configuration"), path, "operation=inspect; reason=config_path_unavailable")
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, false, diagnostic.WithResource(errors.New("existing network configuration is not a regular file"), path, "operation=inspect; reason=unsafe_config_file")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false, diagnostic.WithResource(errors.New("cannot read existing network configuration"), path, "operation=read; reason=config_unavailable")
+	}
+	return data, true, nil
+}
+
+func restoreConfigAfterJoinFailure(path string, previous []byte, existed bool) error {
+	if !existed {
+		return removeManagedFile(path)
+	}
+	if err := writeConfigFile(path, previous); err != nil {
+		return diagnostic.WithResource(errors.New("cannot restore prior network configuration"), path, "operation=rollback; reason=config_restore_failed")
+	}
+	return nil
 }
 
 func readJoinToken(token, tokenFile string, stdin io.Reader) (string, error) {

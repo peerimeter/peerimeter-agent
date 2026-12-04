@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,6 +29,34 @@ func TestEligiblePeerEntriesExcludePeersWithoutUsableEndpoint(t *testing.T) {
 	}
 	if !reflect.DeepEqual(routes, []string{"10.90.0.2/32"}) {
 		t.Fatalf("routes = %#v, want only configured peer route", routes)
+	}
+}
+
+func TestWriteConfigAndMarkOwnedRollsBackOnMetadataFailure(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "network.yaml")
+	previous := []byte("network: old\n")
+	updated := []byte("network: new\n")
+	if err := writeConfigFile(path, previous); err != nil {
+		t.Fatal(err)
+	}
+	err := writeConfigAndMarkOwned(path, updated, previous, true, func() error { return errors.New("simulated metadata failure") })
+	if err == nil {
+		t.Fatal("metadata failure was ignored")
+	}
+	actual, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(actual, previous) {
+		t.Fatalf("configuration after rollback = %q, %v", actual, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	err = writeConfigAndMarkOwned(path, updated, nil, false, func() error { return errors.New("simulated metadata failure") })
+	if err == nil {
+		t.Fatal("metadata failure for fresh config was ignored")
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("fresh configuration remained after rollback: %v", err)
 	}
 }
 

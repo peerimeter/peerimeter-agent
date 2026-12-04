@@ -198,7 +198,8 @@ func runLocalOnlyLeave(ctx context.Context, layout paths.Layout, networkID, mana
 
 func runLocalOnlyLeaveWithNodeID(ctx context.Context, layout paths.Layout, networkID, managedDir, nodeIDOverride string, out io.Writer) error {
 	metadataPath := filepath.Join(managedDir, networkID+".yaml")
-	cleanupMarkerPath := filepath.Join(managedDir, networkID+".leave.yaml")
+	cleanupMarkerPath := filepath.Join(managedDir, networkID+".leave-state")
+	legacyCleanupMarkerPath := filepath.Join(managedDir, networkID+".leave.yaml")
 	if info, err := os.Lstat(managedDir); err == nil && !info.IsDir() {
 		return diagnostic.WithResource(errors.New("cannot inspect managed enrollment metadata"), metadataPath, "operation=inspect; reason=metadata_path_unavailable")
 	} else if err != nil && !os.IsNotExist(err) {
@@ -230,6 +231,15 @@ func runLocalOnlyLeaveWithNodeID(ctx context.Context, layout paths.Layout, netwo
 	marker, markerExists, err := readLegacyCleanupMarker(cleanupMarkerPath)
 	if err != nil {
 		return err
+	}
+	if !markerExists {
+		marker, markerExists, err = readLegacyCleanupMarker(legacyCleanupMarkerPath)
+		if err != nil {
+			return err
+		}
+		if markerExists {
+			cleanupMarkerPath = legacyCleanupMarkerPath
+		}
 	}
 	if markerExists {
 		managedEvidence = true
@@ -290,6 +300,21 @@ func runLocalOnlyLeaveWithNodeID(ctx context.Context, layout paths.Layout, netwo
 			}
 		} else if !os.IsNotExist(statErr) {
 			return diagnostic.WithResource(errors.New("cannot inspect managed WireGuard private key"), keyPath, "operation=inspect; reason=key_path_unavailable")
+		}
+	}
+	if metadataExists && metadata.CLIManaged && removeConfig {
+		configPath := filepath.Join(layout.ConfigDir, networkID+".yaml")
+		if _, statErr := os.Lstat(configPath); statErr == nil {
+			fingerprint, fingerprintErr := configFileFingerprint(configPath)
+			if fingerprintErr != nil {
+				return fingerprintErr
+			}
+			if metadata.CLIConfigFingerprint == "" || fingerprint != metadata.CLIConfigFingerprint {
+				removeConfig, removeKey, removeRuntimeConfig, stopNetwork = false, false, false, false
+				ambiguousLegacyConfig = true
+			}
+		} else if !os.IsNotExist(statErr) {
+			return diagnostic.WithResource(errors.New("cannot inspect managed network configuration"), configPath, "operation=inspect; reason=config_path_unavailable")
 		}
 	}
 	if markerExists {
@@ -409,7 +434,7 @@ func runLocalOnlyLeaveWithNodeID(ctx context.Context, layout paths.Layout, netwo
 	}
 	nextAction := "this command did not contact the service; verify the peer in the dashboard and remove it if it remains"
 	if ambiguousLegacyConfig {
-		nextAction = "local configuration and key were retained because managed ownership could not be verified; inspect and remove them manually if appropriate. This command did not contact the service; verify the peer in the dashboard and remove it if it remains"
+		nextAction = "local configuration and key were retained and the tunnel was left running because managed ownership could not be verified; stop the tunnel, back up and inspect those files, then move or remove them manually if appropriate. This command did not contact the service; verify the peer in the dashboard and remove it if it remains"
 	}
 	if markerExists || marker.ConfigHash != "" {
 		if err := removeManagedFile(cleanupMarkerPath); err != nil {

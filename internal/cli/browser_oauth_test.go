@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -116,6 +117,36 @@ func TestBrowserJoinRejectsInvalidListenPortBeforeAuthorization(t *testing.T) {
 	}
 }
 
+func TestBrowserJoinRejectsInvalidNodeIDBeforeAuthorization(t *testing.T) {
+	root := t.TempDir()
+	app := &application{out: io.Discard, promptOut: io.Discard, in: strings.NewReader("")}
+	err := runBrowserJoin(context.Background(), app, joinOptions{apiURL: "https://api.example.test", nodeID: "bad/id", dirs: paths.Options{ConfigDir: filepath.Join(root, "config"), StateDir: filepath.Join(root, "state")}})
+	if err == nil || !strings.Contains(err.Error(), "node ID") {
+		t.Fatalf("invalid node ID error = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "state")); !os.IsNotExist(err) {
+		t.Fatalf("browser authorization state was created before node ID validation: %v", err)
+	}
+}
+
+func TestAttemptBrowserRegistrationsContinuesAfterFailure(t *testing.T) {
+	bundles := []serviceapi.JoinBundle{{NetworkID: "network-a"}, {NetworkID: "network-b"}, {NetworkID: "network-c"}}
+	var attempted []string
+	joined, registered, failures := attemptBrowserRegistrations(bundles, func(_ int, bundle serviceapi.JoinBundle) ([]byte, error) {
+		attempted = append(attempted, bundle.NetworkID)
+		if bundle.NetworkID == "network-b" {
+			return nil, errors.New("registration failed")
+		}
+		return []byte(`{"state":"registered","network_id":"` + bundle.NetworkID + `"}`), nil
+	})
+	if !reflect.DeepEqual(attempted, []string{"network-a", "network-b", "network-c"}) {
+		t.Fatalf("registration attempts = %v", attempted)
+	}
+	if len(joined) != 2 || !reflect.DeepEqual(registered, []string{"network-a", "network-c"}) || len(failures) != 1 || !strings.Contains(failures[0].Error(), "network-b") {
+		t.Fatalf("registration results = %v, %v, %v", joined, registered, failures)
+	}
+}
+
 func TestBrowserListenPortMovesToFirstNetworkThatPassesPreflight(t *testing.T) {
 	options := []joinOptions{{listenPort: 52001}, {listenPort: 52001}, {listenPort: 52001}}
 	bundles := []serviceapi.JoinBundle{{NetworkID: "network-a"}, {NetworkID: "network-b"}, {NetworkID: "network-c"}}
@@ -141,10 +172,13 @@ func TestValidateServiceAPIURLUsesJoinBundleRules(t *testing.T) {
 		value     string
 		allowHTTP bool
 		wantError bool
+		wantURL   string
 	}{
-		{name: "HTTPS", value: "https://api.example.test/base"},
-		{name: "loopback HTTP", value: "http://127.0.0.1:8080", allowHTTP: false},
-		{name: "explicit HTTP opt in", value: "http://api.example.test", allowHTTP: true},
+		{name: "HTTPS", value: "https://api.example.test/base", wantURL: "https://api.example.test/base"},
+		{name: "missing scheme defaults to HTTPS", value: "api.example.test/base", wantURL: "https://api.example.test/base"},
+		{name: "missing scheme with port defaults to HTTPS", value: "api.example.test:8443", wantURL: "https://api.example.test:8443"},
+		{name: "loopback HTTP", value: "http://127.0.0.1:8080", allowHTTP: false, wantURL: "http://127.0.0.1:8080"},
+		{name: "explicit HTTP opt in", value: "http://api.example.test", allowHTTP: true, wantURL: "http://api.example.test"},
 		{name: "remote HTTP requires opt in", value: "http://api.example.test", wantError: true},
 		{name: "userinfo rejected", value: "https://user:pass@api.example.test", wantError: true},
 		{name: "query rejected", value: "https://api.example.test/?token=secret", wantError: true},
@@ -152,9 +186,12 @@ func TestValidateServiceAPIURLUsesJoinBundleRules(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := validateServiceAPIURL(test.value, test.allowHTTP)
+			got, err := validateServiceAPIURL(test.value, test.allowHTTP)
 			if (err != nil) != test.wantError {
 				t.Fatalf("validateServiceAPIURL() error = %v, wantError %t", err, test.wantError)
+			}
+			if err == nil && got != test.wantURL {
+				t.Fatalf("validateServiceAPIURL() = %q, want %q", got, test.wantURL)
 			}
 		})
 	}
@@ -274,14 +311,14 @@ func TestPendingCLIMetadataMakesFreshMultiNetworkRetryIdentifiable(t *testing.T)
 			t.Fatalf("retry identity preflight for %s: %v", networkID, err)
 		}
 	}
-	if err := saveManagedNetworkMetadata(stateDir, managedNetworkMetadata{Version: 1, APIURL: bundles[0].APIURL, NetworkID: ids[0], NodeID: "agent-a", CLIManaged: true, CLIDeviceID: "device-id", CLICredentialID: "credential-id", CLIConfigOwned: true, CLIKeyOwned: true}); err != nil {
+	if err := saveManagedNetworkMetadata(stateDir, managedNetworkMetadata{Version: 1, APIURL: bundles[0].APIURL, NetworkID: ids[0], NodeID: "agent-a", CLIManaged: true, CLIDeviceID: "device-id", CLICredentialID: "credential-id", CLIConfigOwned: true, CLIConfigFingerprint: strings.Repeat("b", 64), CLIKeyOwned: true}); err != nil {
 		t.Fatalf("save completed network metadata: %v", err)
 	}
 	completed, err := readManagedNetworkMetadata(stateDir, ids[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !completed.CLIManaged || completed.CLIPending || completed.CLICredentialID != "credential-id" || !completed.CLIConfigOwned || !completed.CLIKeyOwned {
+	if !completed.CLIManaged || completed.CLIPending || completed.CLICredentialID != "credential-id" || !completed.CLIConfigOwned || completed.CLIConfigFingerprint != strings.Repeat("b", 64) || !completed.CLIKeyOwned {
 		t.Fatalf("completed metadata lost CLI context or stayed pending: %#v", completed)
 	}
 }
@@ -728,6 +765,14 @@ func TestBrowserJoinStaticCollisionUpdatesOnlyExistingManagedCredential(t *testi
 	if err := writeConfigFile(configB, configBytes); err != nil {
 		t.Fatal(err)
 	}
+	beforeConfigB, err := os.ReadFile(configB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeKeyB, err := os.ReadFile(keyB)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	bundles := []serviceapi.JoinBundle{
 		{APIURL: "https://api.example.test", NetworkID: "network-a"},
@@ -765,15 +810,94 @@ func TestBrowserJoinStaticCollisionUpdatesOnlyExistingManagedCredential(t *testi
 	if err != nil || strings.TrimSpace(storedA) != "pmcli_rotated" {
 		t.Fatalf("existing same-service credential = %q, %v", storedA, err)
 	}
-	for _, path := range []string{configB, keyB} {
-		if _, err := os.Stat(path); err != nil {
-			t.Fatalf("offline static file %s was changed or removed: %v", path, err)
-		}
+	afterConfigB, err := os.ReadFile(configB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterKeyB, err := os.ReadFile(keyB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(beforeConfigB, afterConfigB) || !bytes.Equal(beforeKeyB, afterKeyB) {
+		t.Fatal("foreign offline configuration or key changed during collision handling")
 	}
 	for _, path := range []string{filepath.Join(layout.StateDir, "managed", "offline-b.token"), filepath.Join(layout.StateDir, "managed", "offline-b.yaml")} {
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
 			t.Fatalf("static collision created managed ownership file %s (err=%v)", path, err)
 		}
+	}
+}
+
+func TestPendingCLIRetryRejectsModifiedOwnedConfiguration(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	stateDir := filepath.Join(root, "state")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(configDir, "network-a.yaml")
+	if err := writeConfigFile(configPath, []byte("network: original\n")); err != nil {
+		t.Fatal(err)
+	}
+	fingerprint, err := configFileFingerprint(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveManagedNetworkMetadata(stateDir, managedNetworkMetadata{Version: 1, APIURL: "https://api.example.test", NetworkID: "network-a", NodeID: "agent-a", CLIManaged: true, CLIPending: true, CLIConfigOwned: true, CLIConfigFingerprint: fingerprint}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeConfigFile(configPath, []byte("network: user-edited\n")); err != nil {
+		t.Fatal(err)
+	}
+	err = validatePendingFileOwnership(configDir, "network-a", managedNetworkMetadata{CLIPending: true, CLIConfigOwned: true, CLIConfigFingerprint: fingerprint})
+	if err == nil || !strings.Contains(err.Error(), "configuration changed") {
+		t.Fatalf("modified pending config validation = %v", err)
+	}
+}
+
+func TestLegacyBrowserMetadataRefreshesCredentialWithoutReplacingUnverifiedConfig(t *testing.T) {
+	root := t.TempDir()
+	layout := paths.Layout{ConfigDir: filepath.Join(root, "config"), StateDir: filepath.Join(root, "state"), RuntimeDir: filepath.Join(root, "runtime")}
+	if err := os.MkdirAll(layout.ConfigDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(layout.ConfigDir, "network-a.yaml")
+	if err := writeConfigFile(configPath, []byte("user-managed: keep\n")); err != nil {
+		t.Fatal(err)
+	}
+	beforeConfig, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata := managedNetworkMetadata{Version: 1, APIURL: "https://api.example.test", NetworkID: "network-a", NodeID: "agent-a", CLIManaged: true, CLIDeviceID: "device-a", CLICredentialID: "credential-old", CLIConfigOwned: true}
+	if err := saveManagedNetworkMetadata(layout.StateDir, metadata); err != nil {
+		t.Fatal(err)
+	}
+	tokenPath := filepath.Join(layout.StateDir, "managed", "network-a.token")
+	if err := saveManagedToken(tokenPath, "pmcli_old"); err != nil {
+		t.Fatal(err)
+	}
+	bundle := serviceapi.JoinBundle{APIURL: metadata.APIURL, NetworkID: metadata.NetworkID, EnrollmentToken: "pmcli_new"}
+	ids, options, bundles, blocker := selectSafeCLINetworks(layout, []joinOptions{{nodeID: "agent-a"}}, []serviceapi.JoinBundle{bundle}, metadata.CLIDeviceID)
+	if blocker == nil || len(ids) != 1 || ids[0] != metadata.NetworkID {
+		t.Fatalf("legacy safe selection = %v, %v; want credential-only recovery", ids, blocker)
+	}
+	if err := savePendingCLINetworkMetadata(layout.StateDir, ids, options, bundles, metadata.CLIDeviceID, "credential-new"); err != nil {
+		t.Fatal(err)
+	}
+	if err := storeManagedCLICredential(layout.StateDir, ids, bundle.EnrollmentToken); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := secret.ReadProtectedText(tokenPath, maxCredentialFileBytes)
+	if err != nil || strings.TrimSpace(stored) != "pmcli_new" {
+		t.Fatalf("legacy reauthorization credential = %q, %v", stored, err)
+	}
+	if err := preflightCLINetworkJoin(context.Background(), false, joinOptions{nodeID: "agent-a", dirs: paths.Options{ConfigDir: layout.ConfigDir, StateDir: layout.StateDir, RuntimeDir: layout.RuntimeDir}}, bundle); err == nil || !strings.Contains(err.Error(), "configuration identity") {
+		t.Fatalf("unverified legacy config was not blocked from replacement: %v", err)
+	}
+	afterConfig, err := os.ReadFile(configPath)
+	if err != nil || !bytes.Equal(beforeConfig, afterConfig) {
+		t.Fatalf("unverified legacy configuration changed: %q, %v", afterConfig, err)
 	}
 }
 
@@ -1001,6 +1125,28 @@ func TestBrowserScopeSnapshotDetectsConcurrentChanges(t *testing.T) {
 	if sameNetworkList([]string{"network-a"}, []string{"network-a", "network-b"}) {
 		t.Fatal("newly managed network was not detected before credential exchange")
 	}
+	stateDir := t.TempDir()
+	metadata := managedNetworkMetadata{Version: 1, APIURL: "https://api.example.test", NetworkID: "network-a", NodeID: "agent-a", CLIManaged: true, CLIDeviceID: "device-a", CLICredentialID: "credential-a"}
+	if err := saveManagedNetworkMetadata(stateDir, metadata); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveManagedToken(filepath.Join(stateDir, "managed", "network-a.token"), "pmcli_old"); err != nil {
+		t.Fatal(err)
+	}
+	before, err := snapshotServiceManagedCLINetworkScope(stateDir, metadata.APIURL, metadata.CLIDeviceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := secret.ReplaceProtectedText(filepath.Join(stateDir, "managed", "network-a.token"), "pmcli_new"); err != nil {
+		t.Fatal(err)
+	}
+	after, err := snapshotServiceManagedCLINetworkScope(stateDir, metadata.APIURL, metadata.CLIDeviceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reflect.DeepEqual(before, after) {
+		t.Fatal("credential rotation without network membership change was not detected")
+	}
 }
 
 func TestBrowserJoinPreflightRequiresMetadataToReplacePartialCLICredential(t *testing.T) {
@@ -1106,8 +1252,8 @@ func TestBrowserPreflightDefersStaleRevocationKeyForUnregisteredEnrollment(t *te
 	err := preflightCLINetworkJoinWithUnderlay(context.Background(), false, joinOptions{nodeID: "new-agent", dirs: dirs}, serviceapi.JoinBundle{Version: 1, APIURL: server.URL, NetworkID: "network-a", EnrollmentToken: "pmcli_same"}, func(context.Context) (discovery.Underlay, error) {
 		return discovery.Underlay{Name: "test", Addresses: []string{"192.0.2.1"}}, nil
 	})
-	if err != nil && strings.Contains(err.Error(), "self-unregistration key") {
-		t.Fatalf("preflight rejected stale revocation key before reset: %v", err)
+	if err != nil {
+		t.Fatalf("preflight failed despite successful network lookup and synthetic underlay: %v", err)
 	}
 	select {
 	case path := <-lookup:
@@ -1167,6 +1313,15 @@ func TestBrowserJoinFailureReportsRemoteRegistrationProgress(t *testing.T) {
 	partial := describeBrowserJoinFailure("network-b", []string{"network-a"}, errors.New("registration failed"))
 	if !strings.Contains(partial.Error(), "rerun browser authorization") || strings.Contains(partial.Error(), "--token-file") {
 		t.Fatalf("partial retry message = %v, want browser reauthorization guidance", partial)
+	}
+}
+
+func TestBrowserJoinFailureReportsOmittedScope(t *testing.T) {
+	err := summarizeBrowserJoinFailures([]string{"network-a"}, omittedCLINetworks{active: []string{"network-b"}, pending: []string{"network-c"}}, errors.New("network D failed"))
+	for _, expected := range []string{"network-a", "network-b", "network-c", "network D failed"} {
+		if !strings.Contains(err.Error(), expected) {
+			t.Fatalf("partial enrollment error %q omitted %q", err, expected)
+		}
 	}
 }
 
