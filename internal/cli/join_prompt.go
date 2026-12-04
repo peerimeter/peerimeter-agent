@@ -11,6 +11,7 @@ import (
 	"charm.land/bubbles/v2/list"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"golang.org/x/term"
 
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
@@ -169,6 +170,16 @@ func newAPIURLPromptModel(suggestions []apiURLSuggestion, color bool) apiURLProm
 	delegate := list.NewDefaultDelegate()
 	delegate.ShowDescription = true
 	delegate.SetSpacing(0)
+	if !color {
+		delegate.Styles = list.DefaultItemStyles{
+			NormalTitle:   lipgloss.NewStyle().Padding(0, 0, 0, 2),
+			NormalDesc:    lipgloss.NewStyle().Padding(0, 0, 0, 2),
+			SelectedTitle: lipgloss.NewStyle().Border(lipgloss.NormalBorder(), false, false, false, true).Padding(0, 0, 0, 1),
+			SelectedDesc:  lipgloss.NewStyle().Border(lipgloss.NormalBorder(), false, false, false, true).Padding(0, 0, 0, 1),
+			DimmedTitle:   lipgloss.NewStyle().Padding(0, 0, 0, 2),
+			DimmedDesc:    lipgloss.NewStyle().Padding(0, 0, 0, 2),
+		}
+	}
 	menu := list.New(items, delegate, 80, 10)
 	menu.SetShowTitle(false)
 	menu.SetShowFilter(false)
@@ -176,13 +187,20 @@ func newAPIURLPromptModel(suggestions []apiURLSuggestion, color bool) apiURLProm
 	menu.SetShowPagination(false)
 	menu.SetShowStatusBar(false)
 	menu.SetFilteringEnabled(false)
-	menu.Styles = list.DefaultStyles(color)
+	if color {
+		menu.Styles = list.DefaultStyles(true)
+	} else {
+		menu.Styles = list.Styles{}
+	}
 
 	input := textinput.New()
 	input.Prompt = ""
-	input.CharLimit = maxAPIURLLength
+	input.CharLimit = maxAPIURLLength + 1
 	input.SetValue("https://")
 	input.CursorEnd()
+	if !color {
+		input.SetStyles(textinput.Styles{})
+	}
 	return apiURLPromptModel{menu: menu, input: input}
 }
 

@@ -3,6 +3,7 @@ package cli
 import (
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -51,10 +52,21 @@ func TestConfiguredAPIURLSuggestionsGroupNetworksByService(t *testing.T) {
 
 func TestAPIURLPromptSelectsSavedService(t *testing.T) {
 	model := newAPIURLPromptModel([]apiURLSuggestion{{apiURL: "http://api.example.test", networks: []string{"network-a"}, allowInsecureHTTP: true}}, false)
+	if model.input.CharLimit != maxAPIURLLength+1 {
+		t.Fatalf("custom URL character limit = %d, want %d to detect oversized input", model.input.CharLimit, maxAPIURLLength+1)
+	}
 	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
 	result := updated.(apiURLPromptModel)
 	if !result.done || result.selection.apiURL != "http://api.example.test" || !result.selection.allowInsecureHTTP {
 		t.Fatalf("saved service selection = %#v, want the first configured API URL", result)
+	}
+}
+
+func TestAPIURLPromptRejectsOversizedCustomEntry(t *testing.T) {
+	finished := apiURLPromptModel{done: true, mode: apiURLPromptText}
+	finished.input.SetValue("https://" + strings.Repeat("a", maxAPIURLLength))
+	if _, err := selectedAPIURL(finished); err == nil {
+		t.Fatal("oversized custom API URL was accepted")
 	}
 }
 
