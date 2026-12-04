@@ -124,6 +124,28 @@ func TestJoinResultUsesConsoleOutputByDefault(t *testing.T) {
 	}
 }
 
+func TestBrowserEnrollmentRendersPerNetworkPeerCounts(t *testing.T) {
+	var output bytes.Buffer
+	raw := []byte(`{"state":"registered","networks":[{"network_id":"home-test","node_id":"zeroN6","tunnel_address":"10.0.0.2","peer_count":2},{"network_id":"home-test2","node_id":"zeroN6","tunnel_address":"10.0.0.3","peer_count":1}]}`)
+	if err := renderResponse(&output, raw, false, 80); err != nil {
+		t.Fatal(err)
+	}
+	got := output.String()
+	for _, want := range []string{
+		"Joined network home-test as zeroN6 (10.0.0.2); 2 peers configured.",
+		"Joined network home-test2 as zeroN6 (10.0.0.3); 1 peer configured.",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("renderResponse() = %q; want it to contain %q", got, want)
+		}
+	}
+	for _, unwanted := range []string{"Interface", "Listen port", "No peers configured"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("renderResponse() = %q; must not contain %q", got, unwanted)
+		}
+	}
+}
+
 func TestDefaultNodeIDDropsLocalDomainSuffix(t *testing.T) {
 	id, err := defaultNodeID("zero-m5-max.localdomain")
 	if err != nil || id != "zero-m5-max" {
