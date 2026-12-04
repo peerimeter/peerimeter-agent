@@ -297,6 +297,9 @@ func attemptBrowserRegistrations(bundles []serviceapi.JoinBundle, register func(
 		}
 		if err != nil {
 			failures = append(failures, describeBrowserJoinFailure(bundle.NetworkID, registeredNetworks, err))
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				break
+			}
 		}
 	}
 	return joined, registeredNetworks, failures
