@@ -2,6 +2,7 @@ package cli
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -113,6 +114,27 @@ func saveManagedNetworkMetadata(stateDir string, metadata managedNetworkMetadata
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return errors.New("cannot create protected managed state directory")
 	}
+	if previous, err := readManagedNetworkMetadata(stateDir, metadata.NetworkID); err == nil && previous.CLIManaged && previous.NodeID == metadata.NodeID && sameServiceEndpoint(previous.APIURL, metadata.APIURL) {
+		if !metadata.CLIManaged {
+			metadata.CLIManaged = true
+			metadata.CLIDeviceID = previous.CLIDeviceID
+			metadata.CLICredentialID = previous.CLICredentialID
+			metadata.CLIPending = previous.CLIPending
+			metadata.CLIConfigOwned = previous.CLIConfigOwned
+			metadata.CLIKeyOwned = previous.CLIKeyOwned
+			metadata.CLIKeyFingerprint = previous.CLIKeyFingerprint
+		} else {
+			if metadata.CLIDeviceID == "" {
+				metadata.CLIDeviceID = previous.CLIDeviceID
+			}
+			if metadata.CLICredentialID == "" {
+				metadata.CLICredentialID = previous.CLICredentialID
+			}
+			if metadata.CLIKeyFingerprint == "" {
+				metadata.CLIKeyFingerprint = previous.CLIKeyFingerprint
+			}
+		}
+	}
 	data, err := yaml.Marshal(metadata)
 	if err != nil {
 		return errors.New("cannot encode managed service metadata")
@@ -120,6 +142,62 @@ func saveManagedNetworkMetadata(stateDir string, metadata managedNetworkMetadata
 	path := filepath.Join(dir, metadata.NetworkID+".yaml")
 	if err := writeConfigFile(path, data); err != nil {
 		return errors.New("cannot securely save managed network metadata")
+	}
+	return nil
+}
+
+func markPendingCLIKeyOwned(stateDir, configDir, networkID string) error {
+	metadataPath := filepath.Join(stateDir, "managed", networkID+".yaml")
+	if _, err := os.Lstat(metadataPath); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return diagnostic.WithResource(errors.New("cannot inspect pending CLI metadata"), metadataPath, "operation=inspect; reason=metadata_path_unavailable")
+	}
+	metadata, err := readManagedNetworkMetadata(stateDir, networkID)
+	if err != nil {
+		return err
+	}
+	if !metadata.CLIManaged || !metadata.CLIPending {
+		return nil
+	}
+	fingerprint, err := privateKeyFingerprint(filepath.Join(configDir, networkID+".key"))
+	if err != nil {
+		return err
+	}
+	metadata.CLIKeyOwned = true
+	metadata.CLIKeyFingerprint = fingerprint
+	if err := saveManagedNetworkMetadata(stateDir, metadata); err != nil {
+		return diagnostic.WithResource(errors.New("cannot save pending CLI key ownership"), metadataPath, "operation=write; reason=metadata_write_failed")
+	}
+	return nil
+}
+
+func privateKeyFingerprint(path string) (string, error) {
+	key, err := secret.Load(path)
+	if err != nil {
+		return "", diagnostic.WithResource(errors.New("cannot inspect managed WireGuard private key"), path, "operation=read; reason=key_unavailable")
+	}
+	fingerprint := sha256.Sum256(key[:])
+	return hex.EncodeToString(fingerprint[:]), nil
+}
+
+func markPendingCLIConfigOwned(stateDir, networkID string) error {
+	metadataPath := filepath.Join(stateDir, "managed", networkID+".yaml")
+	if _, err := os.Lstat(metadataPath); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return diagnostic.WithResource(errors.New("cannot inspect pending CLI metadata"), metadataPath, "operation=inspect; reason=metadata_path_unavailable")
+	}
+	metadata, err := readManagedNetworkMetadata(stateDir, networkID)
+	if err != nil {
+		return err
+	}
+	if !metadata.CLIManaged || !metadata.CLIPending {
+		return nil
+	}
+	metadata.CLIConfigOwned = true
+	if err := saveManagedNetworkMetadata(stateDir, metadata); err != nil {
+		return diagnostic.WithResource(errors.New("cannot save pending CLI configuration ownership"), metadataPath, "operation=write; reason=metadata_write_failed")
 	}
 	return nil
 }

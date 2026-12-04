@@ -324,11 +324,43 @@ cat /secure/join-token.txt | sudo peerimeter-agent join
 sudo peerimeter-agent join --token-file /secure/join-token.txt
 # or pass the token directly
 sudo peerimeter-agent join --token 'BASE64URL_TOKEN'
+# or authorize this CLI from the dashboard
+sudo peerimeter-agent join --api-url https://service.example.test
+# or start the no-token flow from a non-interactive POSIX shell
+sudo peerimeter-agent join --api-url https://service.example.test </dev/null
 ```
 
-By default, `--token-file -` reads from standard input. `--token` and an
-explicit `--token-file` cannot be used together. The default output is a short
-console summary; pass `--json` for machine-readable output.
+With no token input or `--api-url`, an interactive terminal prompts for the
+service API URL and starts browser authorization. Non-interactive automation
+can pass `--api-url` to use the same flow, or provide a token through
+`--token`, `--token-file`, or standard input. Token input takes precedence over
+`--api-url`; `--token` and an explicit `--token-file` cannot be used together.
+The dashboard asks the signed-in administrator to select one or more existing
+networks and approve a named CLI credential. The CLI uses a short-lived,
+single-use authorization code with PKCE and a callback bound to an ephemeral
+IPv4 loopback port. If the system cannot open a browser, it prints the
+authorization URL for manual use. That URL does not contain the resulting
+credential. The default output is a short console summary; pass `--json` for
+machine-readable output.
+
+Browser enrollment stores the dedicated revocable service credential in the
+agent's protected state directory, in a protected `.token` file for each
+approved network, alongside that network's managed metadata. Each file holds
+the same CLI credential, which is scoped to the complete set of networks
+approved in the latest browser enrollment. Reauthorizing the same installation
+replaces its scope, so approve every existing network whose sync access should
+continue. If a network is omitted, its stale local CLI token is removed while
+its configuration and running tunnel remain; reauthorize it or use
+`leave --local-only` to remove its local enrollment. An enrollment token remains
+scoped to one network. Revoking the CLI credential blocks future API authentication but does not stop an
+existing tunnel or delete node registrations. An agent may continue using its
+cached configuration while offline and after a sync is rejected. To remove
+access fully, an administrator must delete the network's peer registrations
+and the operator must stop/leave the network on the agent.
+
+For a development service using remote plain HTTP, pass `--allow-insecure-http`
+deliberately. HTTPS is required by default; local loopback HTTP is allowed for
+development. This opt-in sends enrollment or CLI credentials without TLS.
 
 `join` generates a local WireGuard key if needed, registers its public key and
 the default-route physical interface's addresses, then receives a tunnel IPv4
@@ -336,7 +368,7 @@ address from the network's API-configured CIDR. It selects a peer's LAN address
 when the reported CIDRs overlap; otherwise it uses that peer's STUN-observed
 public UDP mapping. It saves the managed configuration as
 `<config-dir>/<network-id>.yaml`, the peer's WireGuard private key as
-`<config-dir>/<network-id>.key`, and the enrollment token as
+`<config-dir>/<network-id>.key`, and the enrollment token or CLI credential as
 `<state-dir>/managed/<network-id>.token`, then exits without
 starting a tunnel. To start every registered network, run
 `sudo peerimeter-agent daemon --config-dir /etc/peerimeter` on Linux or macOS.
@@ -346,12 +378,22 @@ directory and runs the daemon. The daemon syncs each joined network at startup
 and every five minutes afterward by default, and detects added or removed
 network YAML files while it is running.
 The `.key` file is the peer's long-lived WireGuard private key; the `.token`
-file is the network-scoped credential used to authenticate sync requests. The
+file is a protected network-scoped credential used to authenticate sync requests. The
 YAML file records the network and points to the private key. To refresh
 registration, repeat the same token and any original
 `--node-id` and `--listen-port` values.
-If the service rejects the enrollment token with HTTP 401, get a fresh
-network join token from an administrator and run `join` again. The normal error
+If a browser CLI credential receives HTTP 401, retry browser authorization with
+`join --api-url` for the same service and the same `--node-id`. The service
+rotates the credential for that CLI installation, and the agent can replace it
+without deleting the existing WireGuard key or configuration. A different
+credential cannot silently replace a saved local one. Use
+`peerimeter-agent leave <network-id> --local-only` before switching from a saved
+join token to browser enrollment, or when you intentionally need a local reset.
+That command does not contact the service. Check the dashboard and remove a
+stale peer before re-enrolling only when you are changing identity or replacing
+a server registration. After a successful re-enrollment, verify the active
+peer and keep it; reusing the same node ID updates its existing record. The
+normal error
 does not include response details; `--debug` adds the sanitized service URL,
 request method, status, or transport failure category without printing the
 token or 401 response body.
@@ -378,11 +420,19 @@ snapshot before leaving so the daemon cannot load it again.
 If `service.yaml` is invalid, repair it or move it out of `config-dir` before
 retrying `leave`.
 
-Join tokens require HTTPS by default, while HTTP URLs on `localhost` or a
-loopback IP are allowed automatically for local development. For a non-local
-service using plain HTTP, pass `--allow-insecure-http` to `join`. This sends the
-shared enrollment token without TLS and should only be used on a trusted
-network.
+If the service credential has been revoked or the service is unreachable, use
+`peerimeter-agent leave <network-id> --local-only` to stop a managed local
+tunnel and remove enrollment-owned configuration, key, credential, and metadata
+without making an API request. It retains configuration or keys whose ownership
+cannot be verified. The command cannot determine the
+server peer state; check the dashboard and remove the peer if it is still
+registered.
+
+Join tokens and CLI credentials require HTTPS by default, while HTTP URLs on
+`localhost` or a loopback IP are allowed automatically for local development.
+For a non-local service using plain HTTP, pass `--allow-insecure-http` to
+`join`. This sends enrollment or CLI credentials without TLS and should only be
+used on a trusted network.
 
 The dashboard uses the service-wide API key for management. An agent's join
 token is scoped to its selected network. STUN is probed on the configured WireGuard
@@ -481,8 +531,8 @@ verification during [managed endpoint recovery](#managed-endpoint-recovery).
 | `wg` / `wg show` | WireGuard interfaces, peers, and available path health. `--network` selects one |
 | `stop` | Stop all configured tunnels; `--network` selects one |
 | `sync` | Refresh all joined network registrations and peer lists; `--network-id` selects one |
-| `join` | Enroll this agent and save a managed YAML, private key and token |
-| `leave <network-id>` | Stop the selected tunnel, unregister this node, and remove its local enrollment |
+| `join` | Enroll with a token or browser authorization; save managed YAML, private key and protected credential |
+| `leave <network-id>` | Stop and remove local enrollment; unregister remotely by default, or skip service contact with `--local-only` |
 | `run` | Run configured tunnels; `--manage-hosts=false` disables hosts-file updates |
 | `daemon` | Run configured tunnels, sync joined networks and watch config-dir for changes |
 

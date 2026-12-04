@@ -296,8 +296,11 @@ func TestHelpAllListsHiddenCommands(t *testing.T) {
 	if code != 0 || infoErr != "" || json.Unmarshal([]byte(infoJSON), &infoData) != nil || len(infoData.Version) != 3 || len(infoData.Environment) == 0 || len(infoData.Directories) < 4 {
 		t.Fatalf("info --json omitted version, environment or directory data: %d %q %s", code, infoJSON, infoErr)
 	}
-	if code, joinHelp, joinErr := invoke(t, "join", "--help"); code != 0 || joinErr != "" || !strings.Contains(joinHelp, "stdin") || !strings.Contains(joinHelp, "hostname") || !strings.Contains(joinHelp, "--allow-insecure-http") || strings.Contains(joinHelp, "--run ") {
+	if code, joinHelp, joinErr := invoke(t, "join", "--help"); code != 0 || joinErr != "" || !strings.Contains(joinHelp, "stdin") || !strings.Contains(joinHelp, "hostname") || !strings.Contains(joinHelp, "--api-url") || !strings.Contains(joinHelp, "--allow-insecure-http") || strings.Contains(joinHelp, "--run ") {
 		t.Fatalf("join help has unexpected arguments or is missing stdin/hostname behavior: %d %q %s", code, joinHelp, joinErr)
+	}
+	if code, leaveHelp, leaveErr := invoke(t, "leave", "--help"); code != 0 || leaveErr != "" || !strings.Contains(leaveHelp, "--local-only") || !strings.Contains(leaveHelp, "dashboard") {
+		t.Fatalf("leave help omitted local-only behavior: %d %q %s", code, leaveHelp, leaveErr)
 	}
 }
 

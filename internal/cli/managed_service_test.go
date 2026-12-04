@@ -1,17 +1,81 @@
 package cli
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
 	"github.com/peerimeter/peerimeter-agent/internal/secret"
 )
+
+func TestDaemonRecoveryClientReloadsRotatedCredential(t *testing.T) {
+	authorization := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authorization <- r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"version":1,"id":"network-a","name":"A","cidr":"10.80.0.0/24"}`)
+	}))
+	defer server.Close()
+	stateDir := t.TempDir()
+	if err := saveManagedNetworkMetadata(stateDir, managedNetworkMetadata{Version: 1, APIURL: server.URL, NetworkID: "network-a", NodeID: "agent-a", CLIManaged: true}); err != nil {
+		t.Fatal(err)
+	}
+	tokenPath := filepath.Join(stateDir, "managed", "network-a.token")
+	if err := saveManagedToken(tokenPath, "pmcli_old"); err != nil {
+		t.Fatal(err)
+	}
+	layout := paths.Layout{StateDir: stateDir}
+	oldClient, err := managedServiceClient(serviceConfigOptions{networkID: "network-a"}, layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovery := daemonRecovery{client: oldClient}
+	if err := secret.ReplaceProtectedText(tokenPath, "pmcli_new"); err != nil {
+		t.Fatal(err)
+	}
+	if err := refreshDaemonRecoveryClient(&recovery, serviceConfigOptions{networkID: "network-a"}, layout); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recovery.client.GetNetwork(context.Background(), "network-a"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-authorization:
+		if got != "Bearer pmcli_new" {
+			t.Fatalf("recovery request authorization = %q, want rotated credential", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("recovery request authorization was not captured")
+	}
+}
+
+func TestManagedMetadataInterimSavePreservesPendingCLIOwnership(t *testing.T) {
+	stateDir := t.TempDir()
+	initial := managedNetworkMetadata{Version: 1, APIURL: "https://api.example.test", NetworkID: "network-a", NodeID: "agent-a", CLIManaged: true, CLIDeviceID: "device-a", CLICredentialID: "credential-a", CLIPending: true, CLIKeyOwned: true, CLIConfigOwned: true, CLIKeyFingerprint: strings.Repeat("a", 64)}
+	if err := saveManagedNetworkMetadata(stateDir, initial); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveManagedNetworkMetadata(stateDir, managedNetworkMetadata{Version: 1, APIURL: initial.APIURL, NetworkID: initial.NetworkID, NodeID: initial.NodeID}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readManagedNetworkMetadata(stateDir, initial.NetworkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.CLIManaged || !got.CLIPending || got.CLIDeviceID != initial.CLIDeviceID || got.CLICredentialID != initial.CLICredentialID || !got.CLIKeyOwned || !got.CLIConfigOwned || got.CLIKeyFingerprint != initial.CLIKeyFingerprint {
+		t.Fatalf("interim metadata lost browser enrollment state: %#v", got)
+	}
+}
 
 func TestSyncConfigPathMatchesRunningAgent(t *testing.T) {
 	runtimePath := filepath.Join(t.TempDir(), "active.yaml")

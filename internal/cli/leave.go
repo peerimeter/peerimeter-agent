@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,25 +28,27 @@ func newLeaveCommand(app *application) *cobra.Command {
 	var dirs paths.Options
 	var nodeID, apiURL string
 	var allowInsecureHTTP bool
+	var localOnly bool
 	cmd := &cobra.Command{
 		Use:   "leave <network-id>",
 		Short: "Stop and remove this agent's local enrollment for a network",
-		Long:  "Stop the selected network, unregister this node from the service, and remove its local configuration, private key, and enrollment credentials.",
+		Long:  "Stop the selected network, unregister this node from the service, and remove its local configuration, private key, and enrollment credentials. Use --local-only to remove local files without contacting the service; check the dashboard to confirm whether the server peer record still needs removal.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return app.handleResponse(func(cmd *cobra.Command) error {
-				return runLeave(cmd.Context(), args[0], nodeID, apiURL, allowInsecureHTTP, dirs, app.out, app.debug)
+				return runLeave(cmd.Context(), args[0], nodeID, apiURL, allowInsecureHTTP, localOnly, dirs, app.out, app.debug)
 			})(cmd, args)
 		},
 	}
 	cmd.Flags().StringVar(&nodeID, "node-id", "", "Node ID (required when legacy enrollment metadata is missing)")
 	cmd.Flags().StringVar(&apiURL, "api-url", "", "Service API URL (required when legacy enrollment metadata is missing)")
 	cmd.Flags().BoolVar(&allowInsecureHTTP, "allow-insecure-http", false, "Allow an HTTP API URL for trusted local development services")
+	cmd.Flags().BoolVar(&localOnly, "local-only", false, "Remove local network files without contacting the service; remove the peer in the dashboard")
 	directoryFlags(cmd, &dirs)
 	return cmd
 }
 
-func runLeave(ctx context.Context, networkID, nodeIDOverride, apiURL string, allowInsecureHTTP bool, dirs paths.Options, out io.Writer, debug bool) error {
+func runLeave(ctx context.Context, networkID, nodeIDOverride, apiURL string, allowInsecureHTTP, localOnly bool, dirs paths.Options, out io.Writer, debug bool) error {
 	installstate.TrustSudoUserForRun()
 	secret.TrustSudoUser()
 	if !config.ValidIdentifier(networkID) {
@@ -64,6 +67,9 @@ func runLeave(ctx context.Context, networkID, nodeIDOverride, apiURL string, all
 		return fmt.Errorf("serialize network leave: %w", err)
 	}
 	defer lock.Close()
+	if localOnly {
+		return runLocalOnlyLeaveWithNodeID(ctx, layout, networkID, managedDir, nodeIDOverride, out)
+	}
 	metadataPath := filepath.Join(managedDir, networkID+".yaml")
 	var metadata managedNetworkMetadata
 	var nodeID string
@@ -184,6 +190,356 @@ func runLeave(ctx context.Context, networkID, nodeIDOverride, apiURL string, all
 		"network_id":         networkID,
 		"remote_node_record": "revoked",
 	})
+}
+
+func runLocalOnlyLeave(ctx context.Context, layout paths.Layout, networkID, managedDir string, out io.Writer) error {
+	return runLocalOnlyLeaveWithNodeID(ctx, layout, networkID, managedDir, "", out)
+}
+
+func runLocalOnlyLeaveWithNodeID(ctx context.Context, layout paths.Layout, networkID, managedDir, nodeIDOverride string, out io.Writer) error {
+	metadataPath := filepath.Join(managedDir, networkID+".yaml")
+	cleanupMarkerPath := filepath.Join(managedDir, networkID+".leave.yaml")
+	if info, err := os.Lstat(managedDir); err == nil && !info.IsDir() {
+		return diagnostic.WithResource(errors.New("cannot inspect managed enrollment metadata"), metadataPath, "operation=inspect; reason=metadata_path_unavailable")
+	} else if err != nil && !os.IsNotExist(err) {
+		return diagnostic.WithResource(errors.New("cannot inspect managed enrollment metadata"), metadataPath, "operation=inspect; reason=metadata_path_unavailable")
+	}
+	managedEvidence := false
+	remoteStatus := "unknown"
+	var metadata managedNetworkMetadata
+	metadataExists := false
+	if _, err := os.Lstat(metadataPath); err == nil {
+		metadata, err = readManagedNetworkMetadata(layout.StateDir, networkID)
+		if err != nil {
+			return err
+		}
+		if metadata.NetworkID != networkID || !config.ValidIdentifier(metadata.NodeID) {
+			return errors.New("managed network metadata does not match the requested network")
+		}
+		if nodeIDOverride != "" && nodeIDOverride != metadata.NodeID {
+			return errors.New("--node-id does not match the saved enrollment")
+		}
+		managedEvidence = true
+		metadataExists = true
+		if metadata.Unregistered {
+			remoteStatus = "previously_revoked"
+		}
+	} else if !os.IsNotExist(err) {
+		return diagnostic.WithResource(errors.New("cannot inspect managed enrollment metadata"), metadataPath, "operation=inspect; reason=metadata_path_unavailable")
+	}
+	marker, markerExists, err := readLegacyCleanupMarker(cleanupMarkerPath)
+	if err != nil {
+		return err
+	}
+	if markerExists {
+		managedEvidence = true
+	}
+	tokenPath := filepath.Join(managedDir, networkID+".token")
+	tokenExists := false
+	if _, err := os.Lstat(tokenPath); err == nil {
+		managedEvidence = true
+		tokenExists = true
+		if _, err := secret.ReadProtectedText(tokenPath, maxCredentialFileBytes); err != nil {
+			return diagnostic.WithResource(errors.New("managed CLI credential is not readable safely"), tokenPath, "operation=read; reason=missing_or_unsafe_file")
+		}
+	} else if !os.IsNotExist(err) {
+		return diagnostic.WithResource(errors.New("cannot inspect managed CLI credential"), tokenPath, "operation=inspect; reason=credential_path_unavailable")
+	}
+	revocationPath := filepath.Join(managedDir, networkID+".revoke")
+	revocationExists := false
+	if _, err := os.Lstat(revocationPath); err == nil {
+		managedEvidence = true
+		revocationExists = true
+	} else if !os.IsNotExist(err) {
+		return diagnostic.WithResource(errors.New("cannot inspect managed revocation key"), revocationPath, "operation=inspect; reason=key_path_unavailable")
+	}
+	if !managedEvidence {
+		return errors.New("no managed enrollment evidence exists for this network; static configurations are not removed by leave --local-only")
+	}
+	if err := installstate.CheckDirectory(managedDir); err != nil {
+		return err
+	}
+	stateLayout := networkLayout(layout, networkID)
+	removeConfig := metadataExists && (!metadata.CLIPending || metadata.CLIConfigOwned)
+	removeKey := metadataExists && (!metadata.CLIPending || metadata.CLIKeyOwned)
+	removeRuntimeConfig := metadataExists && (!metadata.CLIPending || metadata.CLIConfigOwned)
+	stopNetwork := removeConfig
+	ambiguousLegacyConfig := false
+	configWasPresent := false
+	if revocationExists && !metadataExists && !markerExists && !tokenExists {
+		for _, suffix := range []string{".yaml", ".key"} {
+			path := filepath.Join(layout.ConfigDir, networkID+suffix)
+			if _, statErr := os.Lstat(path); statErr == nil {
+				ambiguousLegacyConfig = true
+			} else if !os.IsNotExist(statErr) {
+				return diagnostic.WithResource(errors.New("cannot inspect local network file without ownership metadata"), path, "operation=inspect; reason=path_unavailable")
+			}
+		}
+	}
+	if metadataExists && metadata.CLIManaged && removeKey {
+		keyPath := filepath.Join(layout.ConfigDir, networkID+".key")
+		if _, statErr := os.Lstat(keyPath); statErr == nil {
+			if metadata.CLIKeyFingerprint == "" {
+				removeConfig, removeKey, removeRuntimeConfig, stopNetwork = false, false, false, false
+				ambiguousLegacyConfig = true
+			} else if fingerprint, keyErr := privateKeyFingerprint(keyPath); keyErr != nil {
+				return keyErr
+			} else if fingerprint != metadata.CLIKeyFingerprint {
+				removeConfig, removeKey, removeRuntimeConfig, stopNetwork = false, false, false, false
+				ambiguousLegacyConfig = true
+			}
+		} else if !os.IsNotExist(statErr) {
+			return diagnostic.WithResource(errors.New("cannot inspect managed WireGuard private key"), keyPath, "operation=inspect; reason=key_path_unavailable")
+		}
+	}
+	if markerExists {
+		if err := validateLegacyCleanupMarker(layout.ConfigDir, networkID, marker); err != nil {
+			return err
+		}
+		removeConfig, removeKey, removeRuntimeConfig, stopNetwork = true, true, true, true
+		configWasPresent = true
+	} else if !metadataExists && tokenExists {
+		configPath := filepath.Join(layout.ConfigDir, networkID+".yaml")
+		keyPath := filepath.Join(layout.ConfigDir, networkID+".key")
+		_, configErr := os.Lstat(configPath)
+		_, keyErr := os.Lstat(keyPath)
+		configPresent := configErr == nil
+		keyPresent := keyErr == nil
+		if configErr != nil && !os.IsNotExist(configErr) {
+			return diagnostic.WithResource(errors.New("cannot inspect legacy network configuration"), configPath, "operation=inspect; reason=config_path_unavailable")
+		}
+		if keyErr != nil && !os.IsNotExist(keyErr) {
+			return diagnostic.WithResource(errors.New("cannot inspect legacy network key"), keyPath, "operation=inspect; reason=key_path_unavailable")
+		}
+		if configPresent && keyPresent && validateVerifiedLegacyEnrollment(layout.ConfigDir, networkID) == nil && !managedTokenIsCLI(tokenPath) {
+			removeConfig, removeKey, removeRuntimeConfig, stopNetwork = true, true, true, true
+			configWasPresent = true
+			marker, err = createLegacyCleanupMarker(layout.ConfigDir, networkID)
+			if err != nil {
+				return err
+			}
+			if err := saveLegacyCleanupMarker(cleanupMarkerPath, marker); err != nil {
+				return err
+			}
+		} else if configPresent || keyPresent {
+			ambiguousLegacyConfig = true
+		}
+	}
+	if removeConfig {
+		if err := validateLeaveConfiguration(layout.ConfigDir, networkID); err != nil {
+			return err
+		}
+		if err := rejectMatchingServiceSnapshot(layout.ConfigDir, networkID); err != nil {
+			return err
+		}
+	}
+	if removeConfig {
+		configPath := filepath.Join(layout.ConfigDir, networkID+".yaml")
+		if _, statErr := os.Lstat(configPath); statErr == nil {
+			configWasPresent = true
+		} else if !os.IsNotExist(statErr) {
+			return diagnostic.WithResource(errors.New("cannot inspect network configuration before cleanup"), configPath, "operation=inspect; reason=config_path_unavailable")
+		}
+	}
+	if removeKey {
+		if err := rejectSharedNetworkKey(layout.ConfigDir, networkID); err != nil {
+			return err
+		}
+	}
+	removalPaths := []string{filepath.Join(managedDir, networkID+".token"), filepath.Join(managedDir, networkID+".revoke")}
+	if removeConfig {
+		removalPaths = append(removalPaths, filepath.Join(layout.ConfigDir, networkID+".yaml"))
+	}
+	if removeKey {
+		removalPaths = append(removalPaths, filepath.Join(layout.ConfigDir, networkID+".key"))
+	}
+	if removeRuntimeConfig && stateLayout.StateDir != layout.StateDir {
+		removalPaths = append(removalPaths, filepath.Join(stateLayout.StateDir, "network.yaml"))
+	}
+	for _, path := range removalPaths {
+		if err := validateManagedFileForRemoval(path); err != nil {
+			return err
+		}
+	}
+	var stateGuard *local.Guard
+	if stopNetwork {
+		var err error
+		stateLayout, stateGuard, err = stopManagedNetwork(ctx, layout, networkID)
+		if err != nil {
+			return err
+		}
+		if stateGuard != nil {
+			defer stateGuard.Close()
+		}
+	}
+	filesToRemove := make([]string, 0, 4)
+	if removeConfig {
+		filesToRemove = append(filesToRemove, filepath.Join(layout.ConfigDir, networkID+".yaml"))
+	}
+	if removeKey {
+		filesToRemove = append(filesToRemove, filepath.Join(layout.ConfigDir, networkID+".key"))
+	}
+	for _, path := range filesToRemove {
+		if err := removeManagedFile(path); err != nil {
+			return err
+		}
+	}
+	if removeRuntimeConfig && stateLayout.StateDir != layout.StateDir {
+		if err := removeManagedFile(filepath.Join(stateLayout.StateDir, "network.yaml")); err != nil {
+			return err
+		}
+		_ = os.Remove(stateLayout.StateDir)
+		_ = os.Remove(stateLayout.RuntimeDir)
+	}
+	for _, path := range []string{filepath.Join(managedDir, networkID+".token"), filepath.Join(managedDir, networkID+".revoke")} {
+		if err := removeManagedFile(path); err != nil {
+			return err
+		}
+	}
+	if metadataExists {
+		if err := removeManagedFile(metadataPath); err != nil {
+			return err
+		}
+	}
+	localConfigState := "not_present"
+	if removeConfig && configWasPresent {
+		localConfigState = "removed"
+	} else if ambiguousLegacyConfig || hasUnownedPendingFiles(layout.ConfigDir, networkID, metadata) {
+		localConfigState = "retained"
+	}
+	nextAction := "this command did not contact the service; verify the peer in the dashboard and remove it if it remains"
+	if ambiguousLegacyConfig {
+		nextAction = "local configuration and key were retained because managed ownership could not be verified; inspect and remove them manually if appropriate. This command did not contact the service; verify the peer in the dashboard and remove it if it remains"
+	}
+	if markerExists || marker.ConfigHash != "" {
+		if err := removeManagedFile(cleanupMarkerPath); err != nil {
+			return err
+		}
+	}
+	return json.NewEncoder(out).Encode(map[string]string{
+		"state":              "left_local_only",
+		"network_id":         networkID,
+		"remote_node_record": remoteStatus,
+		"local_config":       localConfigState,
+		"next_action":        nextAction,
+	})
+}
+
+func validateVerifiedLegacyEnrollment(configDir, networkID string) error {
+	if err := validateLeaveConfiguration(configDir, networkID); err != nil {
+		return err
+	}
+	keyPath := filepath.Join(configDir, networkID+".key")
+	if _, err := secret.Load(keyPath); err != nil {
+		return err
+	}
+	for _, path := range []string{filepath.Join(configDir, networkID+".yaml"), keyPath} {
+		if err := validateManagedFileForRemoval(path); err != nil {
+			return err
+		}
+	}
+	if err := rejectMatchingServiceSnapshot(configDir, networkID); err != nil {
+		return err
+	}
+	return rejectSharedNetworkKey(configDir, networkID)
+}
+
+type legacyCleanupMarker struct {
+	NetworkID  string `json:"network_id"`
+	ConfigHash string `json:"config_hash"`
+	KeyHash    string `json:"key_hash"`
+}
+
+func createLegacyCleanupMarker(configDir, networkID string) (legacyCleanupMarker, error) {
+	var marker legacyCleanupMarker
+	marker.NetworkID = networkID
+	for path, target := range map[string]*string{
+		filepath.Join(configDir, networkID+".yaml"): &marker.ConfigHash,
+		filepath.Join(configDir, networkID+".key"):  &marker.KeyHash,
+	} {
+		if err := validateManagedFileForRemoval(path); err != nil {
+			return legacyCleanupMarker{}, err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return legacyCleanupMarker{}, diagnostic.WithResource(errors.New("cannot read verified legacy enrollment file"), path, "operation=read; reason=cleanup_marker_failed")
+		}
+		digest := sha256.Sum256(data)
+		*target = fmt.Sprintf("%x", digest[:])
+	}
+	return marker, nil
+}
+
+func saveLegacyCleanupMarker(path string, marker legacyCleanupMarker) error {
+	data, err := json.Marshal(marker)
+	if err != nil {
+		return errors.New("cannot encode verified legacy cleanup state")
+	}
+	return saveManagedToken(path, string(data))
+}
+
+func readLegacyCleanupMarker(path string) (legacyCleanupMarker, bool, error) {
+	data, err := secret.ReadProtectedText(path, maxCredentialFileBytes)
+	if err != nil {
+		if _, statErr := os.Lstat(path); os.IsNotExist(statErr) {
+			return legacyCleanupMarker{}, false, nil
+		}
+		return legacyCleanupMarker{}, false, diagnostic.WithResource(errors.New("legacy cleanup state is not readable safely"), path, "operation=read; reason=cleanup_marker_unavailable")
+	}
+	var marker legacyCleanupMarker
+	if err := json.Unmarshal([]byte(data), &marker); err != nil || !config.ValidIdentifier(marker.NetworkID) || marker.ConfigHash == "" || marker.KeyHash == "" {
+		return legacyCleanupMarker{}, false, diagnostic.WithResource(errors.New("legacy cleanup state is invalid"), path, "operation=decode; reason=cleanup_marker_invalid")
+	}
+	return marker, true, nil
+}
+
+func validateLegacyCleanupMarker(configDir, networkID string, marker legacyCleanupMarker) error {
+	if marker.NetworkID != networkID {
+		return errors.New("legacy cleanup state does not match the requested network")
+	}
+	for _, candidate := range []struct{ path, expected string }{
+		{filepath.Join(configDir, networkID+".yaml"), marker.ConfigHash},
+		{filepath.Join(configDir, networkID+".key"), marker.KeyHash},
+	} {
+		if err := validateManagedFileForRemoval(candidate.path); err != nil {
+			return err
+		}
+		data, err := os.ReadFile(candidate.path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return diagnostic.WithResource(errors.New("cannot inspect verified legacy enrollment file"), candidate.path, "operation=read; reason=cleanup_retry_failed")
+		}
+		digest := sha256.Sum256(data)
+		if fmt.Sprintf("%x", digest[:]) != candidate.expected {
+			return diagnostic.WithResource(errors.New("legacy enrollment file changed during cleanup; refusing to remove it"), candidate.path, "operation=compare; reason=content_changed")
+		}
+	}
+	return nil
+}
+
+func managedTokenIsCLI(path string) bool {
+	token, err := secret.ReadProtectedText(path, maxCredentialFileBytes)
+	return err == nil && strings.HasPrefix(strings.TrimSpace(token), "pmcli_")
+}
+
+func hasUnownedPendingFiles(configDir, networkID string, metadata managedNetworkMetadata) bool {
+	if !metadata.CLIPending {
+		return false
+	}
+	for _, candidate := range []struct {
+		path  string
+		owned bool
+	}{
+		{path: filepath.Join(configDir, networkID+".yaml"), owned: metadata.CLIConfigOwned},
+		{path: filepath.Join(configDir, networkID+".key"), owned: metadata.CLIKeyOwned},
+	} {
+		if _, err := os.Lstat(candidate.path); err == nil && !candidate.owned {
+			return true
+		}
+	}
+	return false
 }
 
 func validateLeaveConfiguration(configDir, networkID string) error {
