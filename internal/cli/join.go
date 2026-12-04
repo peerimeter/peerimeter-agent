@@ -53,9 +53,24 @@ type managedNetworkMetadata struct {
 	APIURL            string `json:"api_url" yaml:"api_url"`
 	NetworkID         string `json:"network_id" yaml:"network_id"`
 	NodeID            string `json:"node_id" yaml:"node_id"`
+	CLIManaged        bool   `json:"cli_managed,omitempty" yaml:"cli_managed,omitempty"`
+	CLIDeviceID       string `json:"cli_device_id,omitempty" yaml:"cli_device_id,omitempty"`
+	CLICredentialID   string `json:"cli_credential_id,omitempty" yaml:"cli_credential_id,omitempty"`
+	CLIPending        bool   `json:"cli_pending,omitempty" yaml:"cli_pending,omitempty"`
+	CLIConfigOwned    bool   `json:"cli_config_owned,omitempty" yaml:"cli_config_owned,omitempty"`
+	CLIKeyOwned       bool   `json:"cli_key_owned,omitempty" yaml:"cli_key_owned,omitempty"`
+	CLIKeyFingerprint string `json:"cli_key_fingerprint,omitempty" yaml:"cli_key_fingerprint,omitempty"`
 	AllowInsecureHTTP bool   `json:"allow_insecure_http,omitempty" yaml:"allow_insecure_http,omitempty"`
 	Unregistered      bool   `json:"unregistered,omitempty" yaml:"unregistered,omitempty"`
 }
+
+type joinRemoteRegistrationError struct {
+	state string
+	err   error
+}
+
+func (failure *joinRemoteRegistrationError) Error() string { return failure.err.Error() }
+func (failure *joinRemoteRegistrationError) Unwrap() error { return failure.err }
 
 func defaultNodeID(hostname string) (string, error) {
 	id := strings.TrimSpace(hostname)
@@ -116,25 +131,51 @@ func refreshManagedPeers(options managedPeerRefreshOptions) (config.Config, erro
 }
 
 func newJoinCommand(app *application) *cobra.Command {
-	var nodeID, operator, token, tokenFile string
+	var nodeID, operator, token, tokenFile, apiURL string
 	var allowInsecureHTTP bool
 	var listenPort int
 	var dirs paths.Options
 	cmd := &cobra.Command{Use: "join", Short: "Register this agent with a service-managed network", Args: noArguments, RunE: app.handleResponse(func(cmd *cobra.Command) error {
-		if token != "" && cmd.Flags().Changed("token-file") {
+		tokenFileSet := cmd.Flags().Changed("token-file")
+		if cmd.Flags().Changed("token") && token == "" {
+			return errors.New("explicit --token cannot be empty")
+		}
+		if token != "" && tokenFileSet {
 			return errors.New("--token and --token-file cannot be used together")
 		}
-		return runJoin(cmd.Context(), app, joinOptions{nodeID: nodeID, operator: operator, token: token, tokenFile: tokenFile, listenPort: listenPort, listenPortSet: cmd.Flags().Changed("listen-port"), allowInsecureHTTP: allowInsecureHTTP, dirs: dirs})
+		selectedTokenFile, promptForAPIURL := selectJoinTokenInput(token, tokenFile, tokenFileSet, isTerminalInput(app.in), apiURL)
+		if promptForAPIURL {
+			var err error
+			apiURL, err = promptAPIURL(app.in, app.promptOut)
+			if err != nil {
+				return err
+			}
+		}
+		return runJoin(cmd.Context(), app, joinOptions{nodeID: nodeID, operator: operator, token: token, tokenFile: selectedTokenFile, tokenFileSet: tokenFileSet, apiURL: apiURL, listenPort: listenPort, listenPortSet: cmd.Flags().Changed("listen-port"), allowInsecureHTTP: allowInsecureHTTP, dirs: dirs})
 	})}
-	cmd.Long = "Register this agent using a network-scoped Base64URL token and save its managed configuration. The token is read from stdin by default. The network ID comes from the token; the node ID defaults to the machine hostname. Start a tunnel separately with run --config."
+	cmd.Long = "Register this agent using a network-scoped join token or browser authorization. Tokens may be supplied with --token, --token-file, or stdin. With no token input, --api-url starts browser authorization; an interactive terminal prompts for the API URL. The node ID defaults to the machine hostname. Start a tunnel separately with run --config."
 	cmd.Flags().StringVar(&token, "token", "", "Join token (prefer --token-file for sensitive values)")
 	cmd.Flags().StringVar(&tokenFile, "token-file", "-", "Read join token from this file, or - for stdin (default)")
+	cmd.Flags().StringVar(&apiURL, "api-url", "", "Service API URL for browser authorization")
 	cmd.Flags().StringVar(&nodeID, "node-id", "", "Optional stable node ID (defaults to hostname)")
 	cmd.Flags().IntVar(&listenPort, "listen-port", 0, "WireGuard UDP listen port (allocated automatically when omitted)")
 	cmd.Flags().StringVar(&operator, "operator", "", "Authorized local username/UID or Windows account/SID")
-	cmd.Flags().BoolVar(&allowInsecureHTTP, "allow-insecure-http", false, "Allow HTTP API URLs outside localhost (sends the enrollment token without TLS)")
+	cmd.Flags().BoolVar(&allowInsecureHTTP, "allow-insecure-http", false, "Allow non-local HTTP API URLs (sends credentials without TLS)")
 	directoryFlags(cmd, &dirs)
 	return cmd
+}
+
+func selectJoinTokenInput(token, tokenFile string, tokenFileSet, terminal bool, apiURL string) (selectedTokenFile string, promptURL bool) {
+	if token != "" {
+		return "", false
+	}
+	if tokenFileSet {
+		return tokenFile, false
+	}
+	if terminal {
+		return "", apiURL == ""
+	}
+	return "-", false
 }
 
 type joinOptions struct {
@@ -142,6 +183,8 @@ type joinOptions struct {
 	operator          string
 	token             string
 	tokenFile         string
+	tokenFileSet      bool
+	apiURL            string
 	listenPort        int
 	listenPortSet     bool
 	allowInsecureHTTP bool
@@ -149,14 +192,37 @@ type joinOptions struct {
 }
 
 func runJoin(ctx context.Context, app *application, opts joinOptions) error {
+	if opts.tokenFileSet && opts.tokenFile == "" {
+		return errors.New("--token-file requires a file path or - for stdin")
+	}
+	if opts.token == "" && opts.tokenFile == "" && !opts.tokenFileSet {
+		return runBrowserJoin(ctx, app, opts)
+	}
 	token, err := readJoinToken(opts.token, opts.tokenFile, app.in)
 	if err != nil {
+		if errors.Is(err, errEmptyJoinToken) {
+			if opts.tokenFileSet {
+				return errors.New("explicit join token file is empty")
+			}
+			if opts.apiURL != "" && !opts.tokenFileSet {
+				return runBrowserJoin(ctx, app, opts)
+			}
+			return errors.New("no join token was provided; use --api-url for browser enrollment or provide --token/--token-file")
+		}
 		return err
 	}
 	bundle, err := serviceapi.DecodeJoinTokenWithInsecureHTTP(token, opts.allowInsecureHTTP)
 	if err != nil {
 		return err
 	}
+	return runJoinBundle(ctx, app, opts, bundle)
+}
+
+func runJoinBundle(ctx context.Context, app *application, opts joinOptions, bundle serviceapi.JoinBundle) error {
+	return runJoinBundleWithLock(ctx, app, opts, bundle, nil)
+}
+
+func runJoinBundleWithLock(ctx context.Context, app *application, opts joinOptions, bundle serviceapi.JoinBundle, existingLock io.Closer) error {
 	client := serviceapi.NewWithDebug(bundle, app.debug)
 	networkID := bundle.NetworkID
 	layout, err := paths.Resolve(opts.dirs)
@@ -164,7 +230,7 @@ func runJoin(ctx context.Context, app *application, opts joinOptions) error {
 		return err
 	}
 	if err := os.MkdirAll(layout.ConfigDir, 0o700); err != nil {
-		return errors.New("cannot create protected agent configuration directory")
+		return diagnostic.WithResource(errors.New("cannot create protected agent configuration directory"), layout.ConfigDir, "operation=create; reason=directory_unavailable")
 	}
 	if err := localJoinDirectory(layout.ConfigDir); err != nil {
 		return err
@@ -172,23 +238,12 @@ func runJoin(ctx context.Context, app *application, opts joinOptions) error {
 	if err := local.ValidateOperator(opts.operator); err != nil {
 		return err
 	}
-	joinLock, err := acquireJoinLock(ctx, layout.StateDir)
-	if err != nil {
-		return fmt.Errorf("cannot serialize network enrollment: %w", err)
-	}
-	defer joinLock.Close()
-	opts.listenPort, err = resolveOrAllocateJoinPort(opts, layout, networkID)
-	if err != nil {
-		return err
-	}
-	network, err := client.GetNetwork(ctx, networkID)
-	if err != nil {
-		return err
-	}
-	keyPath := filepath.Join(layout.ConfigDir, networkID+".key")
-	_, publicText, err := loadOrGenerateNetworkKey(keyPath)
-	if err != nil {
-		return err
+	if existingLock == nil {
+		joinLock, err := acquireJoinLock(ctx, layout.StateDir)
+		if err != nil {
+			return fmt.Errorf("cannot serialize network enrollment: %w", err)
+		}
+		defer joinLock.Close()
 	}
 	nodeID, err := resolveNodeID(opts.nodeID)
 	if err != nil {
@@ -206,10 +261,55 @@ func runJoin(ctx context.Context, app *application, opts joinOptions) error {
 			return errors.New("cannot inspect existing managed network metadata")
 		}
 	}
+	tokenPath := filepath.Join(layout.StateDir, "managed", networkID+".token")
+	_, tokenStatErr := os.Lstat(tokenPath)
+	if tokenStatErr != nil && !os.IsNotExist(tokenStatErr) {
+		return diagnostic.WithResource(errors.New("cannot inspect saved managed service credential"), tokenPath, tokenStatErr.Error())
+	}
+	if tokenStatErr == nil {
+		existingToken, readErr := secret.ReadProtectedText(tokenPath, maxCredentialFileBytes)
+		if readErr != nil {
+			return diagnostic.WithResource(errors.New("existing managed service credential is not readable safely"), tokenPath, "operation=read; reason=missing_or_unsafe_file")
+		}
+		if err := validateSavedCredentialForJoin(tokenPath, existingToken, bundle.EnrollmentToken, previousMetadataErr == nil && previousMetadata.CLIManaged); err != nil {
+			return err
+		}
+	}
+	if previousMetadataErr == nil && previousMetadata.CLIPending {
+		if err := validatePendingFileOwnership(layout.ConfigDir, networkID, previousMetadata); err != nil {
+			return err
+		}
+	}
+	opts.listenPort, err = resolveOrAllocateJoinPort(opts, layout, networkID)
+	if err != nil {
+		return err
+	}
+	network, err := client.GetNetwork(ctx, networkID)
+	if err != nil {
+		return err
+	}
+	keyPath := filepath.Join(layout.ConfigDir, networkID+".key")
+	_, publicText, keyCreated, err := loadOrGenerateNetworkKey(keyPath)
+	if err != nil {
+		return err
+	}
+	if keyCreated {
+		if err := markPendingCLIKeyOwned(layout.StateDir, layout.ConfigDir, networkID); err != nil {
+			return errors.Join(err, removeManagedFile(keyPath))
+		}
+	}
 	revocationKeyPath := filepath.Join(layout.StateDir, "managed", networkID+".revoke")
 	if previousMetadataErr == nil && previousMetadata.Unregistered {
 		if err := removeManagedFile(revocationKeyPath); err != nil {
 			return err
+		}
+		if previousMetadata.NodeID != nodeID {
+			previousMetadata.CLIManaged = false
+			previousMetadata.CLIDeviceID = ""
+			previousMetadata.CLICredentialID = ""
+			previousMetadata.CLIPending = false
+			previousMetadata.CLIConfigOwned = false
+			previousMetadata.CLIKeyOwned = false
 		}
 		previousMetadata.NodeID = nodeID
 		previousMetadata.APIURL = bundle.APIURL
@@ -242,16 +342,6 @@ func runJoin(ctx context.Context, app *application, opts joinOptions) error {
 		Version: 1, AgentCLIVersion: Version, PublicKey: publicText, RevocationKey: revocationKey, ListenPort: opts.listenPort, PrimaryInterface: underlay.Name,
 		LocalAddresses: underlay.Addresses, PublicEndpoint: publicEndpoint,
 	}
-	tokenPath := filepath.Join(layout.StateDir, "managed", networkID+".token")
-	_, tokenStatErr := os.Lstat(tokenPath)
-	if tokenStatErr != nil && !os.IsNotExist(tokenStatErr) {
-		return diagnostic.WithResource(errors.New("cannot inspect saved managed service credential"), tokenPath, tokenStatErr.Error())
-	}
-	if tokenStatErr == nil {
-		if _, err := secret.ReadProtectedText(tokenPath, maxCredentialFileBytes); err != nil {
-			return diagnostic.WithResource(errors.New("existing managed service credential is not readable safely"), tokenPath, "operation=read; reason=missing_or_unsafe_file")
-		}
-	}
 	registered, err := client.RegisterNode(ctx, networkID, nodeID, registration)
 	if errors.Is(err, serviceapi.ErrPublicEndpointConflict) {
 		fmt.Fprintf(os.Stderr, "Public endpoint %s is already registered in this network; trying another WireGuard listen port\n", publicEndpoint)
@@ -273,31 +363,78 @@ func runJoin(ctx context.Context, app *application, opts joinOptions) error {
 		}
 	}
 	if err != nil {
-		return err
+		if errors.Is(err, serviceapi.ErrPublicEndpointConflict) {
+			return err
+		}
+		return &joinRemoteRegistrationError{state: "unknown", err: err}
 	}
-	if err := storeManagedToken(tokenPath, bundle.EnrollmentToken); err != nil {
-		return fmt.Errorf("node was registered but managed service credential could not be saved: %w", err)
+	if err := storeRegisteredCredential(tokenPath, bundle.EnrollmentToken); err != nil {
+		return &joinRemoteRegistrationError{state: "registered", err: fmt.Errorf("node was registered but managed service credential could not be saved: %w", err)}
 	}
 	if err := saveManagedNetworkMetadata(layout.StateDir, managedNetworkMetadata{
 		Version: 1, APIURL: bundle.APIURL, NetworkID: networkID, NodeID: nodeID, AllowInsecureHTTP: opts.allowInsecureHTTP,
 	}); err != nil {
-		return fmt.Errorf("node was registered but managed enrollment metadata could not be saved: %w", err)
+		return &joinRemoteRegistrationError{state: "registered", err: fmt.Errorf("node was registered but managed enrollment metadata could not be saved: %w", err)}
 	}
 	address, err := netip.ParseAddr(registered.TunnelAddress)
 	prefix, prefixErr := netip.ParsePrefix(network.CIDR)
 	if err != nil || prefixErr != nil || !prefix.Contains(address) {
-		return errors.New("service assigned a tunnel address outside the network CIDR")
+		return &joinRemoteRegistrationError{state: "registered", err: errors.New("service assigned a tunnel address outside the network CIDR")}
 	}
 	desired := config.Config{Version: 1, Mode: "static", Network: config.Network{ID: network.ID, Name: network.Name, CIDR: network.CIDR}, Interface: config.Interface{PrivateKeyFile: keyPath, Address: []string{address.String() + "/32"}, ListenPort: opts.listenPort}}
 	initial, err := refreshManagedPeers(managedPeerRefreshOptions{ctx: ctx, client: client, networkID: networkID, nodeID: nodeID, underlay: underlay.Addresses, desired: desired})
 	if err != nil {
-		return err
+		return &joinRemoteRegistrationError{state: "registered", err: err}
 	}
 	if err := persistJoinedNetworkState(layout, bundle, nodeID, opts.allowInsecureHTTP, initial); err != nil {
-		return err
+		return &joinRemoteRegistrationError{state: "registered", err: err}
 	}
 	if err := json.NewEncoder(app.out).Encode(map[string]any{"state": "registered", "network_id": networkID, "node_id": nodeID, "tunnel_address": registered.TunnelAddress, "peer_count": len(initial.Peers)}); err != nil {
-		return err
+		return &joinRemoteRegistrationError{state: "registered", err: err}
+	}
+	return nil
+}
+
+func validateSavedCredentialForJoin(path, existing, incoming string, cliManaged bool) error {
+	if !cliManaged && !strings.HasPrefix(strings.TrimSpace(existing), "pmcli_") {
+		return nil
+	}
+	return validateSavedManagedCredential(path, incoming)
+}
+
+func storeRegisteredCredential(path, credential string) error {
+	previous, err := secret.ReadProtectedText(path, maxCredentialFileBytes)
+	if err == nil {
+		previous = strings.TrimSpace(previous)
+		if previous == credential {
+			return nil
+		}
+		if strings.HasPrefix(previous, "pmcli_") || strings.HasPrefix(credential, "pmcli_") {
+			return diagnostic.WithResource(errors.New("a different managed CLI credential is already stored for this network"), path, "operation=compare; reason=credential_mismatch")
+		}
+		if err := secret.ReplaceProtectedText(path, credential); err != nil {
+			return diagnostic.WithResource(errors.New("cannot replace registered network credential"), path, "operation=write; reason=credential_update_failed")
+		}
+		return nil
+	}
+	if _, statErr := os.Lstat(path); statErr == nil {
+		return diagnostic.WithResource(errors.New("existing managed service credential is not readable safely"), path, "operation=read; reason=missing_or_unsafe_file")
+	} else if !os.IsNotExist(statErr) {
+		return diagnostic.WithResource(errors.New("cannot inspect saved managed service credential"), path, "operation=inspect; reason=credential_path_unavailable")
+	}
+	if err := saveManagedToken(path, credential); err != nil {
+		return diagnostic.WithResource(errors.New("cannot save registered network credential"), path, "operation=write; reason=credential_store_failed")
+	}
+	return nil
+}
+
+func validateSavedManagedCredential(path, expected string) error {
+	existing, err := secret.ReadProtectedText(path, maxCredentialFileBytes)
+	if err != nil {
+		return diagnostic.WithResource(errors.New("existing managed service credential is not readable safely"), path, "operation=read; reason=missing_or_unsafe_file")
+	}
+	if strings.TrimSpace(existing) != expected {
+		return diagnostic.WithResource(errors.New("a different managed service credential is already stored for this network"), path, "operation=compare; reason=credential_mismatch")
 	}
 	return nil
 }
@@ -324,16 +461,43 @@ func persistJoinedNetworkState(layout paths.Layout, bundle serviceapi.JoinBundle
 		return err
 	}
 	configPath := filepath.Join(layout.ConfigDir, initial.Network.ID+".yaml")
+	cleanupConfigOnMarkerFailure := false
+	if _, statErr := os.Lstat(configPath); os.IsNotExist(statErr) {
+		if metadata, metadataErr := readManagedNetworkMetadata(layout.StateDir, initial.Network.ID); metadataErr == nil && metadata.CLIManaged && metadata.CLIPending && !metadata.CLIConfigOwned {
+			cleanupConfigOnMarkerFailure = true
+		}
+	}
 	if err := writeConfigFile(configPath, encoded); err != nil {
 		return errors.New("cannot securely update managed network configuration")
 	}
-	if err := saveManagedToken(filepath.Join(layout.StateDir, "managed", initial.Network.ID+".token"), bundle.EnrollmentToken); err != nil {
+	if err := markPendingCLIConfigOwned(layout.StateDir, initial.Network.ID); err != nil {
+		if cleanupConfigOnMarkerFailure {
+			return errors.Join(err, removeManagedFile(configPath))
+		}
 		return err
 	}
-	return saveManagedNetworkMetadata(layout.StateDir, managedNetworkMetadata{
+	if err := storeRegisteredCredential(filepath.Join(layout.StateDir, "managed", initial.Network.ID+".token"), bundle.EnrollmentToken); err != nil {
+		return err
+	}
+	metadata := managedNetworkMetadata{
 		Version: 1, APIURL: bundle.APIURL, NetworkID: initial.Network.ID, NodeID: nodeID,
 		AllowInsecureHTTP: allowInsecureHTTP,
-	})
+	}
+	if previous, err := readManagedNetworkMetadata(layout.StateDir, initial.Network.ID); err == nil && previous.CLIManaged && previous.NodeID == nodeID && sameServiceEndpoint(previous.APIURL, bundle.APIURL) {
+		metadata.CLIManaged = true
+		metadata.CLIDeviceID = previous.CLIDeviceID
+		metadata.CLICredentialID = previous.CLICredentialID
+		metadata.CLIConfigOwned = true
+		metadata.CLIKeyOwned = true
+	}
+	if metadata.CLIManaged && metadata.CLIKeyOwned {
+		fingerprint, err := privateKeyFingerprint(filepath.Join(layout.ConfigDir, initial.Network.ID+".key"))
+		if err != nil {
+			return err
+		}
+		metadata.CLIKeyFingerprint = fingerprint
+	}
+	return saveManagedNetworkMetadata(layout.StateDir, metadata)
 }
 
 func readJoinToken(token, tokenFile string, stdin io.Reader) (string, error) {
@@ -359,30 +523,34 @@ func readJoinToken(token, tokenFile string, stdin io.Reader) (string, error) {
 	}
 	token = strings.TrimSpace(string(data))
 	if token == "" {
-		return "", errors.New("join token is empty")
+		return "", errEmptyJoinToken
 	}
 	return token, nil
 }
 
-func loadOrGenerateNetworkKey(keyPath string) ([32]byte, string, error) {
+var errEmptyJoinToken = errors.New("join token is empty")
+
+func loadOrGenerateNetworkKey(keyPath string) ([32]byte, string, bool, error) {
 	private, err := secret.Load(keyPath)
+	created := false
 	if err != nil {
 		if _, statErr := os.Lstat(keyPath); statErr == nil {
-			return [32]byte{}, "", err
+			return [32]byte{}, "", false, err
 		}
 		private, err = secret.Generate()
 		if err != nil {
-			return [32]byte{}, "", err
+			return [32]byte{}, "", false, err
 		}
 		if err := secret.WriteNew(keyPath, private); err != nil {
-			return [32]byte{}, "", err
+			return [32]byte{}, "", false, err
 		}
+		created = true
 	}
 	public, err := secret.Public(private)
 	if err != nil {
-		return [32]byte{}, "", err
+		return [32]byte{}, "", false, err
 	}
-	return private, base64.StdEncoding.EncodeToString(public[:]), nil
+	return private, base64.StdEncoding.EncodeToString(public[:]), created, nil
 }
 
 func resolveNodeID(nodeID string) (string, error) {
@@ -446,7 +614,7 @@ func storeManagedToken(path, token string) error {
 		if strings.TrimSpace(existing) == token {
 			return nil
 		}
-		return secret.ReplaceProtectedText(path, token)
+		return errors.New("a different managed service credential is already stored")
 	}
 	if _, statErr := os.Lstat(path); statErr == nil {
 		return diagnostic.WithResource(errors.New("existing managed service credential is not readable safely"), path, "operation=read; reason=missing_or_unsafe_file")

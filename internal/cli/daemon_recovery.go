@@ -100,7 +100,15 @@ func runDaemonNetwork(options daemonNetworkOptions) {
 		attempts:          make(map[string]time.Time), lastHealth: make(map[string]string), previousAttempts: make(map[string]platform.PeerRecovery),
 		canRecover: canRecover,
 	}
+	refreshRecoveryClient := func() bool {
+		if err := refreshDaemonRecoveryClient(&recovery, serviceConfigOptions{networkID: networkID, debug: debug}, layout); err != nil {
+			slog.Warn("daemon recovery credential refresh failed", "network_id", networkID, "error", err)
+			return false
+		}
+		return true
+	}
 	recovery.bootstrap(ctx)
+	startupHistoryPending := recovery.canRecover
 	periodic := time.NewTicker(interval)
 	defer periodic.Stop()
 	poll := time.NewTicker(recoveryPollInterval)
@@ -111,8 +119,9 @@ func runDaemonNetwork(options daemonNetworkOptions) {
 		}
 	}
 	runSync()
-	if recovery.canRecover {
+	if startupHistoryPending && refreshRecoveryClient() {
 		recovery.revalidatePrevious(ctx)
+		startupHistoryPending = false
 	}
 	for {
 		select {
@@ -121,9 +130,24 @@ func runDaemonNetwork(options daemonNetworkOptions) {
 		case <-periodic.C:
 			runSync()
 		case <-poll.C:
-			recovery.poll(ctx)
+			if refreshRecoveryClient() {
+				if startupHistoryPending {
+					recovery.revalidatePrevious(ctx)
+					startupHistoryPending = false
+				}
+				recovery.poll(ctx)
+			}
 		}
 	}
+}
+
+func refreshDaemonRecoveryClient(recovery *daemonRecovery, options serviceConfigOptions, layout paths.Layout) error {
+	latest, err := managedServiceClient(options, layout)
+	if err != nil {
+		return err
+	}
+	recovery.client = latest
+	return nil
 }
 
 func (loop *daemonRecovery) revalidatePrevious(ctx context.Context) {
