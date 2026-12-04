@@ -26,7 +26,7 @@ peer health warnings. Supported environment variables:
 For example, to run with the embedded userspace engine on Linux:
 
 ```sh
-sudo env PEERIMETER_WG_ENGINE=userspace peerimeter-agent run --config /absolute/path/to/peer.yaml
+sudo env PEERIMETER_WG_ENGINE=userspace /usr/local/bin/peerimeter-agent run --config /absolute/path/to/peer.yaml
 ```
 
 On Android, set both `PEERIMETER_WG_ENGINE=userspace` and
