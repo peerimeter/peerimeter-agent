@@ -26,12 +26,12 @@ import (
 
 func TestPromptAPIURLReadsOneLine(t *testing.T) {
 	var output strings.Builder
-	got, err := promptAPIURL(strings.NewReader(" https://api.example.test/base \nignored"), &output)
+	got, err := promptAPIURL(strings.NewReader(" https://api.example.test/base \nignored"), &output, nil, false)
 	if err != nil {
 		t.Fatalf("promptAPIURL() error = %v", err)
 	}
-	if got != "https://api.example.test/base" {
-		t.Fatalf("promptAPIURL() = %q", got)
+	if got.apiURL != "https://api.example.test/base" {
+		t.Fatalf("promptAPIURL() = %q", got.apiURL)
 	}
 	if !strings.Contains(output.String(), "Peerimeter API URL:") {
 		t.Fatalf("prompt was not shown: %q", output.String())
@@ -39,9 +39,16 @@ func TestPromptAPIURLReadsOneLine(t *testing.T) {
 }
 
 func TestPromptAPIURLRejectsEmptyInput(t *testing.T) {
-	_, err := promptAPIURL(strings.NewReader("\n"), io.Discard)
+	_, err := promptAPIURL(strings.NewReader("\n"), io.Discard, nil, false)
 	if err == nil || !strings.Contains(err.Error(), "--api-url") {
 		t.Fatalf("promptAPIURL() error = %v, want actionable guidance", err)
+	}
+}
+
+func TestPromptAPIURLRejectsTooLongInput(t *testing.T) {
+	_, err := promptAPIURL(strings.NewReader(strings.Repeat("a", maxAPIURLLength+1)), io.Discard, nil, false)
+	if err == nil || !strings.Contains(err.Error(), "too long") {
+		t.Fatalf("promptAPIURL() error = %v, want URL length error", err)
 	}
 }
 
@@ -52,22 +59,19 @@ func TestSelectJoinTokenInputPrecedence(t *testing.T) {
 		tokenFile     string
 		tokenFileSet  bool
 		terminal      bool
-		apiURL        string
 		wantTokenFile string
-		wantPromptURL bool
 	}{
 		{name: "explicit token skips default stdin", token: "bundle", tokenFile: "-", wantTokenFile: ""},
-		{name: "explicit token file wins", tokenFile: "token.txt", tokenFileSet: true, terminal: true, apiURL: "https://api.example.test", wantTokenFile: "token.txt"},
-		{name: "terminal prompts without API URL", terminal: true, wantPromptURL: true},
-		{name: "terminal API URL starts browser", terminal: true, apiURL: "https://api.example.test"},
-		{name: "piped stdin precedes API URL", apiURL: "https://api.example.test", wantTokenFile: "-"},
+		{name: "explicit token file wins", tokenFile: "token.txt", tokenFileSet: true, terminal: true, wantTokenFile: "token.txt"},
+		{name: "terminal input selects browser flow", terminal: true},
+		{name: "piped stdin selects token flow", wantTokenFile: "-"},
 		{name: "noninteractive defaults to stdin", wantTokenFile: "-"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			gotFile, gotPrompt := selectJoinTokenInput(test.token, test.tokenFile, test.tokenFileSet, test.terminal, test.apiURL)
-			if gotFile != test.wantTokenFile || gotPrompt != test.wantPromptURL {
-				t.Fatalf("selectJoinTokenInput() = (%q, %t), want (%q, %t)", gotFile, gotPrompt, test.wantTokenFile, test.wantPromptURL)
+			gotFile := selectJoinTokenInput(test.token, test.tokenFile, test.tokenFileSet, test.terminal)
+			if gotFile != test.wantTokenFile {
+				t.Fatalf("selectJoinTokenInput() = %q, want %q", gotFile, test.wantTokenFile)
 			}
 		})
 	}

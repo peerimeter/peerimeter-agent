@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -96,35 +95,22 @@ func isTerminalInput(reader io.Reader) bool {
 	return ok && term.IsTerminal(int(file.Fd()))
 }
 
-func promptAPIURL(reader io.Reader, output io.Writer) (string, error) {
-	if _, err := fmt.Fprint(output, "Peerimeter API URL: "); err != nil {
-		return "", fmt.Errorf("display API URL prompt: %w", err)
-	}
-	line, err := bufio.NewReader(io.LimitReader(reader, 4097)).ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return "", errors.New("could not read service API URL")
-	}
-	if len(line) > 4096 {
-		return "", errors.New("service API URL is too long")
-	}
-	apiURL := strings.TrimSpace(line)
-	if apiURL == "" {
-		return "", errors.New("service API URL is required; pass --api-url to continue")
-	}
-	return apiURL, nil
-}
-
 func runBrowserJoin(ctx context.Context, app *application, options joinOptions) error {
 	apiURL := options.apiURL
 	if apiURL == "" {
 		if !isTerminalInput(app.in) {
 			return errors.New("browser enrollment needs a terminal or --api-url; provide --token/--token-file for automation")
 		}
-		var err error
-		apiURL, err = promptAPIURL(app.in, app.promptOut)
+		suggestions, err := configuredAPIURLSuggestions(options.dirs)
 		if err != nil {
 			return err
 		}
+		selection, err := promptAPIURL(app.in, app.promptOut, suggestions, shouldColor(app.promptOut, app.color))
+		if err != nil {
+			return err
+		}
+		apiURL = selection.apiURL
+		options.allowInsecureHTTP = options.allowInsecureHTTP || selection.allowInsecureHTTP
 	}
 	apiURL, err := validateServiceAPIURL(apiURL, options.allowInsecureHTTP)
 	if err != nil {
