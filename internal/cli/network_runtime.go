@@ -11,6 +11,7 @@ import (
 	"sort"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"github.com/peerimeter/peerimeter-agent/internal/local"
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
 	"github.com/peerimeter/peerimeter-agent/internal/platform"
@@ -111,19 +112,26 @@ func readNetworkSnapshots(ctx context.Context, layout paths.Layout, requestedID 
 	snapshots := make([]platform.Snapshot, 0, len(runtimes))
 	var failures []error
 	for _, runtime := range runtimes {
-		var output bufferWriter
-		if err := local.Request(ctx, runtime.layout.RuntimeDir, "status", &output); err != nil {
+		snapshot, err := readNetworkSnapshot(ctx, runtime.layout.RuntimeDir)
+		if err != nil {
 			failures = append(failures, fmt.Errorf("network %q: %w", runtime.networkID, err))
-			continue
-		}
-		var snapshot platform.Snapshot
-		if err := json.Unmarshal(output.Bytes(), &snapshot); err != nil {
-			failures = append(failures, fmt.Errorf("network %q: cannot decode local status", runtime.networkID))
 			continue
 		}
 		snapshots = append(snapshots, snapshot)
 	}
 	return snapshots, errors.Join(failures...)
+}
+
+func readNetworkSnapshot(ctx context.Context, runtimeDir string) (platform.Snapshot, error) {
+	var output bufferWriter
+	if err := local.Request(ctx, runtimeDir, "status", &output); err != nil {
+		return platform.Snapshot{}, err
+	}
+	var snapshot platform.Snapshot
+	if err := json.Unmarshal(output.Bytes(), &snapshot); err != nil {
+		return platform.Snapshot{}, diagnostic.WithResource(fmt.Errorf("cannot decode local status: %w", err), runtimeDir, "operation=decode; reason=invalid_local_status")
+	}
+	return snapshot, nil
 }
 
 func writeStatusSnapshots(out io.Writer, snapshots []platform.Snapshot, serviceStatus service.Status, inspectionErr error) error {

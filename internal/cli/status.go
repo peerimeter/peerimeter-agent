@@ -1,12 +1,15 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"time"
 
+	"github.com/peerimeter/peerimeter-agent/internal/local"
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
 	"github.com/peerimeter/peerimeter-agent/internal/platform"
 	"github.com/peerimeter/peerimeter-agent/internal/service"
@@ -32,7 +35,11 @@ func newStatusCommand(app *application) *cobra.Command {
 			if networkID != "" {
 				return errors.New("Android VPN supports one active network; --network is not needed")
 			}
-			snapshot, err := app.backend.Inspect(cmd.Context())
+			layout, err := paths.Resolve(options)
+			if err != nil {
+				return err
+			}
+			snapshot, err := readAndroidVPNStatusSnapshot(cmd.Context(), layout, app.backend.Inspect)
 			if err != nil {
 				return err
 			}
@@ -89,6 +96,28 @@ func newStatusCommand(app *application) *cobra.Command {
 	cmd.Flags().BoolVar(&watch, "watch", false, "Continuously refresh until interrupted")
 	cmd.Flags().DurationVar(&interval, "interval", 2*time.Second, "Refresh interval for --watch")
 	return cmd
+}
+
+func readAndroidVPNStatusSnapshot(ctx context.Context, layout paths.Layout, fallback func(context.Context) (platform.Snapshot, error)) (platform.Snapshot, error) {
+	runtimes, err := networkRuntimeLayouts(ctx, layout, "")
+	if err != nil {
+		return platform.Snapshot{}, err
+	}
+	for _, runtime := range runtimes {
+		identity, err := local.GetIdentity(ctx, runtime.layout.RuntimeDir)
+		if err != nil {
+			if ctx.Err() != nil {
+				return platform.Snapshot{}, ctx.Err()
+			}
+			continue
+		}
+		snapshot, err := readNetworkSnapshot(ctx, runtime.layout.RuntimeDir)
+		if err != nil {
+			return platform.Snapshot{}, fmt.Errorf("network %q: %w", identity.NetworkID, err)
+		}
+		return snapshot, nil
+	}
+	return fallback(ctx)
 }
 
 func interactiveTerminal(cmd *cobra.Command, out io.Writer) bool {
