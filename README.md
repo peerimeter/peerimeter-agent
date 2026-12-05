@@ -23,12 +23,18 @@ peer health warnings. Supported environment variables:
 | `PEERIMETER_ALLOW_INSECURE_DIRS` | `1` or `true` skips strict installation-directory ownership, permission and ACL checks; default is off. Symbolic-link and private-key checks remain enabled. |
 | `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` | On non-root Unix runs, absolute paths override the respective XDG base directories used for config, state, and runtime files. |
 
-For example, to run with the embedded userspace engine on Linux:
+For example, to run with the embedded userspace engine on Linux after a
+system-wide installation:
 
 ```sh
 sudo env PEERIMETER_WG_ENGINE=userspace /usr/local/bin/peerimeter-agent run --config /absolute/path/to/peer.yaml
 ```
 
+For a per-user installation, use its executable path:
+
+```sh
+sudo env PEERIMETER_WG_ENGINE=userspace "$HOME/.local/bin/peerimeter-agent" run --config /absolute/path/to/peer.yaml
+```
 On Android, set both `PEERIMETER_WG_ENGINE=userspace` and
 `PEERIMETER_WG_BACKEND=android-vpn`. See the
 [platform details](docs/README.md).
