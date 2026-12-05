@@ -13,6 +13,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/peerimeter/peerimeter-agent/internal/local"
+	"github.com/peerimeter/peerimeter-agent/internal/paths"
 	"github.com/peerimeter/peerimeter-agent/internal/platform"
 )
 
@@ -62,6 +63,60 @@ func TestStatusIntervalRequiresWatch(t *testing.T) {
 	code, _, stderr := invoke(t, "status", "--interval", "1s")
 	if code == 0 || !strings.Contains(stderr, "--interval requires --watch") {
 		t.Fatalf("expected interval validation error, got code=%d stderr=%q", code, stderr)
+	}
+}
+
+func TestAndroidVPNStatusPrefersRunningDaemonSnapshot(t *testing.T) {
+	tempDir := os.TempDir()
+	if runtime.GOOS != "windows" {
+		tempDir = "/tmp"
+	}
+	root, err := os.MkdirTemp(tempDir, "pma-android-status-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(root)
+	runtimeDir := filepath.Join(root, "runtime")
+	if err := os.MkdirAll(filepath.Join(runtimeDir, "networks", "home-test"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	peer := platform.PeerState{PublicKey: "peer-public", AllowedIPs: []string{"10.80.0.2/32"}}
+	closeServer, err := local.Serve(context.Background(), runtimeDir, local.Operations{
+		NetworkID: "home-test",
+		Snapshot: func(context.Context) (platform.Snapshot, error) {
+			return platform.Snapshot{NetworkID: "home-test", NetworkName: "Home", InterfaceName: "pm-home-test", ListenPort: 51820, State: "connected", Peers: []platform.PeerState{peer}}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeServer()
+
+	fallbackCalled := false
+	snapshot, err := readAndroidVPNStatusSnapshot(context.Background(), paths.Layout{RuntimeDir: runtimeDir}, func(context.Context) (platform.Snapshot, error) {
+		fallbackCalled = true
+		return platform.Snapshot{State: "connected"}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fallbackCalled {
+		t.Fatal("Android companion status was used despite an active local agent daemon")
+	}
+	if snapshot.NetworkID != "home-test" || snapshot.InterfaceName != "pm-home-test" || snapshot.ListenPort != 51820 || len(snapshot.Peers) != 1 || snapshot.Peers[0].PublicKey != peer.PublicKey {
+		t.Fatalf("daemon status snapshot = %#v; want network, interface, port, and peer from daemon", snapshot)
+	}
+}
+
+func TestAndroidVPNStatusFallsBackWhenNoLocalDaemonRuns(t *testing.T) {
+	called := false
+	want := platform.Snapshot{State: "connected"}
+	snapshot, err := readAndroidVPNStatusSnapshot(context.Background(), paths.Layout{RuntimeDir: filepath.Join(t.TempDir(), "runtime")}, func(context.Context) (platform.Snapshot, error) {
+		called = true
+		return want, nil
+	})
+	if err != nil || !called || snapshot.State != want.State {
+		t.Fatalf("Android companion fallback snapshot = %#v, %v; called=%t", snapshot, err, called)
 	}
 }
 
