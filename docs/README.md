@@ -255,6 +255,22 @@ restores the recorded files after the installed process exits. Uninstall refuses
 to proceed while recovery is pending.
 Recovery is operator-triggered rather than an automatic boot action.
 
+### Managed remote updates
+
+The service can queue an exact stable release update for a managed node. Only
+an eligible native service installed with `service install` on supported Linux,
+macOS, or Windows architectures advertises this capability. Static/offline
+agents and foreground `daemon` or `run` processes do not receive remote jobs.
+The agent verifies the service-pinned artifact digest, applies the update with
+the installed service privileges, and restarts the service. Windows reports
+completion only after its replacement helper commits the files and confirms
+service readiness; a rollback remains a failed update.
+
+The service may restart the managed tunnel during installation. A job that
+cannot start or complete is reported as failed and can be retried from the
+dashboard. Use `service status` and `peerimeter-agent version` after the job to
+confirm the running installation.
+
 ### Publishing a release
 
 Push release commits to `main` to start **Peerimeter CI and Release**. The

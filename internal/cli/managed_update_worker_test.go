@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sync"
 	"testing"
@@ -19,6 +20,7 @@ import (
 
 type managedUpdateAPIFake struct {
 	reports []serviceapi.AgentUpdateReport
+	err     error
 }
 
 func (fake *managedUpdateAPIFake) ClaimAgentUpdate(context.Context, string, string, string, string, ed25519.PrivateKey) (*serviceapi.AgentUpdateJob, error) {
@@ -27,7 +29,7 @@ func (fake *managedUpdateAPIFake) ClaimAgentUpdate(context.Context, string, stri
 
 func (fake *managedUpdateAPIFake) ReportAgentUpdate(_ context.Context, _, _ string, report serviceapi.AgentUpdateReport, _ ed25519.PrivateKey) error {
 	fake.reports = append(fake.reports, report)
-	return nil
+	return fake.err
 }
 
 func TestManagedUpdateClaimLockPreventsDuplicateHelpers(t *testing.T) {
@@ -45,6 +47,33 @@ func TestManagedUpdateClaimLockPreventsDuplicateHelpers(t *testing.T) {
 	defer firstRelease()
 	if _, err := worker.acquireClaimLock(); !errors.Is(err, errManagedUpdateClaimLocked) {
 		t.Fatalf("second claim lock error = %v, want locked", err)
+	}
+}
+
+func TestManagedUpdateStatusAdvancesThroughServiceStates(t *testing.T) {
+	receipt := managedUpdateReceipt{State: "downloading"}
+	var reported []string
+	err := advanceManagedUpdateStatus(context.Background(), &receipt, "succeeded", "", "v1.2.3", func(_ context.Context, state, _, resultVersion string) error {
+		reported = append(reported, state)
+		if state == "succeeded" && resultVersion != "v1.2.3" {
+			t.Fatalf("success result_version = %q", resultVersion)
+		}
+		return nil
+	}, func(updated managedUpdateReceipt) error {
+		if updated.State != receipt.State {
+			t.Fatalf("persisted state = %q, in-memory state = %q", updated.State, receipt.State)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"verifying", "installing", "restarting", "succeeded"}
+	if !reflect.DeepEqual(reported, want) {
+		t.Fatalf("reported state sequence = %v, want %v", reported, want)
+	}
+	if receipt.State != "succeeded" {
+		t.Fatalf("terminal receipt state = %q", receipt.State)
 	}
 }
 
@@ -231,9 +260,6 @@ func TestManagedUpdateReceiptRecoveryReportsFailureAfterHelperExit(t *testing.T)
 		},
 		State: "installing", CreatedAt: time.Now(), HelperFinished: true, HelperError: "update_failed", HelperID: "0123456789abcdef01234567", ReservationID: "0123456789abcdef01234567",
 	}
-	if err := installstate.WritePrivate(worker.receiptPath(), []byte("{}\n")); err != nil {
-		t.Fatal(err)
-	}
 	if err := worker.writeReceipt(receipt); err != nil {
 		t.Fatal(err)
 	}
@@ -342,6 +368,114 @@ func TestManagedUpdateHelperReceiptBindsPathTagDigestAndID(t *testing.T) {
 				t.Fatal("invalid helper receipt was accepted")
 			}
 		})
+	}
+}
+
+func TestManagedUpdateReceiptCleanupPreservesReplacementJob(t *testing.T) {
+	stateDir := t.TempDir()
+	managedDir := filepath.Join(stateDir, "managed")
+	if err := os.Mkdir(managedDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	fixture := newSelfUpdateFixture(t, false)
+	worker := &managedUpdateWorker{stateDir: stateDir, networkID: "net-a", nodeID: "node-a", installDir: fixture.install}
+	first := testManagedUpdateReceipt("job-first")
+	second := testManagedUpdateReceipt("job-second")
+	if err := worker.writeReceipt(first); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := installstate.WritePrivate(worker.receiptPath(), append(data, '\n')); err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.removeManagedUpdateReceipt(worker.receiptPath(), first.Job.ID); err != nil {
+		t.Fatal(err)
+	}
+	current, err := loadManagedUpdateReceipt(worker.receiptPath(), second.HelperID, "v1.2.3", second.Job.ArtifactSHA256)
+	if err != nil || current.Job.ID != second.Job.ID {
+		t.Fatalf("replacement receipt = %+v, %v; want %s", current, err, second.Job.ID)
+	}
+}
+
+func TestManagedUpdateClaimBindingFailureRetainsReportReceipt(t *testing.T) {
+	stateDir := t.TempDir()
+	managedDir := filepath.Join(stateDir, "managed")
+	if err := os.Mkdir(managedDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	fixture := newSelfUpdateFixture(t, false)
+	worker := &managedUpdateWorker{stateDir: stateDir, networkID: "net-a", nodeID: "node-a", installDir: fixture.install}
+	const ownerID = "0123456789abcdef01234567"
+	job := testManagedUpdateReceipt("job-claimed").Job
+	job.Attempt = 2
+	if reserved, err := worker.reserveInstallationUpdate(ownerID); err != nil || !reserved {
+		t.Fatalf("reserve update = %t, %v", reserved, err)
+	}
+	lock, err := installstate.Lock(fixture.install)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &managedUpdateAPIFake{err: errors.New("report temporarily unavailable")}
+	if err := worker.bindClaimedUpdateWithin(context.Background(), ownerID, job, fake, ed25519.PrivateKey{}, 20*time.Millisecond); err == nil {
+		t.Fatal("claim binding unexpectedly succeeded under a held inventory lock")
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.reports) != 1 || fake.reports[0].State != "failed" || fake.reports[0].Attempt != job.Attempt {
+		t.Fatalf("fallback failure report = %#v", fake.reports)
+	}
+	data, err := os.ReadFile(worker.receiptPath())
+	if err != nil {
+		t.Fatalf("claimed job receipt was not retained: %v", err)
+	}
+	var receipt managedUpdateReceipt
+	if err := json.Unmarshal(data, &receipt); err != nil || receipt.Job.ID != job.ID || receipt.HelperError != "update_handoff_failed" {
+		t.Fatalf("retained claim receipt = %+v, %v", receipt, err)
+	}
+}
+
+func testManagedUpdateReceipt(jobID string) managedUpdateReceipt {
+	const helperID = "0123456789abcdef01234567"
+	return managedUpdateReceipt{
+		Version: 1, HelperID: helperID, ReservationID: helperID, State: "downloading", CreatedAt: time.Now(),
+		Job: serviceapi.AgentUpdateJob{ID: jobID, Version: 1, Attempt: 1, NetworkID: "net-a", NodeID: "node-a", ReleaseTag: "v1.2.3", OS: runtime.GOOS, Arch: runtime.GOARCH, ArtifactSHA256: "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789", State: "downloading", ExpiresAt: time.Now().Add(time.Hour), QueuedAt: time.Now(), ClaimedAt: time.Now(), UpdatedAt: time.Now()},
+	}
+}
+
+func TestWaitForWindowsManagedUpdateRequiresCommittedResult(t *testing.T) {
+	fixture := newSelfUpdateFixture(t, false)
+	inv, err := installstate.Load(fixture.install)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resultPath := filepath.Join(inv.LockDir, "managed-update.result.json")
+	writeResult := func(result windowsUpdateResult) {
+		t.Helper()
+		data, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := installstate.WritePrivate(resultPath, append(data, '\n')); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeResult(windowsUpdateResult{State: "pending", HelperReady: true})
+	done := make(chan error, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	go func() { done <- waitForWindowsManagedUpdate(ctx, fixture.install, resultPath, "v1.2.3") }()
+	time.Sleep(150 * time.Millisecond)
+	writeResult(windowsUpdateResult{State: "updated", UpdatedVersion: "v1.2.3"})
+	if err := <-done; err != nil {
+		t.Fatalf("committed update was rejected: %v", err)
+	}
+	writeResult(windowsUpdateResult{State: "pending", Message: "recovery pending"})
+	if err := waitForWindowsManagedUpdate(context.Background(), fixture.install, resultPath, "v1.2.3"); err == nil {
+		t.Fatal("accepted a Windows update with rollback recovery pending")
 	}
 }
 

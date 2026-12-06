@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/xml"
@@ -41,7 +42,7 @@ func scheduleManagedAgentUpdate(installDir, receiptPath, tag, digest, id string)
 	switch runtime.GOOS {
 	case "linux":
 		unit := "peerimeter-agent-update-" + id
-		cmd := exec.CommandContext(ctx, "systemd-run", "--quiet", "--collect", "--unit="+unit, "--property=Type=oneshot", "--", executable, args[0], args[1], args[2], args[3], args[4])
+		cmd := exec.CommandContext(ctx, "systemd-run", "--quiet", "--no-block", "--collect", "--unit="+unit, "--property=Type=oneshot", "--", executable, args[0], args[1], args[2], args[3], args[4])
 		if err := cmd.Run(); err != nil {
 			return errors.New("systemd could not start the managed update helper")
 		}
@@ -190,7 +191,7 @@ func quoteWindowsCommandArg(value string) string {
 	return result.String()
 }
 
-func runManagedUpdateRunner(ctx context.Context, args []string) error {
+func runManagedUpdateRunner(ctx context.Context, args []string) (runErr error) {
 	if len(args) != 4 {
 		return errors.New("invalid managed update helper arguments")
 	}
@@ -209,6 +210,7 @@ func runManagedUpdateRunner(ctx context.Context, args []string) error {
 	if err != nil {
 		return errors.New("cannot lock managed update helper")
 	}
+	defer func() { runErr = errors.Join(runErr, cleanupManagedUpdateRunner(id)) }()
 	defer runnerLock.Close()
 	executable, err := os.Executable()
 	if err != nil {
@@ -242,12 +244,11 @@ func runManagedUpdateRunner(ctx context.Context, args []string) error {
 		}
 	}
 	updateErr := runManagedSelfUpdate(ctx, filepath.Dir(executable), tag, digest, progress)
-	runErr := updateErr
+	runErr = updateErr
 	if err := finishManagedUpdateReceipt(receiptPath, id, runErr); err != nil {
 		runErr = errors.Join(runErr, err)
 	}
-	cleanupErr := cleanupManagedUpdateRunner(id)
-	return errors.Join(runErr, cleanupErr)
+	return runErr
 }
 
 func validateManagedUpdateReservation(installDir, receiptPath string, receipt managedUpdateReceipt) error {
@@ -273,8 +274,9 @@ func validateManagedUpdateReservation(installDir, receiptPath string, receipt ma
 }
 
 func runManagedSelfUpdate(ctx context.Context, installDir, tag, digest string, progress *selfUpdateProgress) error {
-	return selfUpdateAt(selfUpdateOptions{
-		ctx: ctx, out: io.Discard, jsonOutput: true, installDir: installDir,
+	var output bytes.Buffer
+	err := selfUpdateAt(selfUpdateOptions{
+		ctx: ctx, out: &output, jsonOutput: true, installDir: installDir,
 		currentVersion: Version, targetVersion: tag, expectedDigest: digest,
 		goos: runtime.GOOS, goarch: runtime.GOARCH,
 		deps: selfUpdateDeps{
@@ -283,6 +285,68 @@ func runManagedSelfUpdate(ctx context.Context, installDir, tag, digest string, p
 			yes: true, progress: progress,
 		},
 	})
+	if err != nil || runtime.GOOS != "windows" {
+		return err
+	}
+	var result selfUpdateResult
+	if err := json.Unmarshal(output.Bytes(), &result); err != nil || result.State != "scheduled" || result.ResultFile == "" {
+		return errors.New("Windows update helper did not return a valid completion receipt")
+	}
+	return waitForWindowsManagedUpdate(ctx, installDir, result.ResultFile, tag)
+}
+
+func waitForWindowsManagedUpdate(ctx context.Context, installDir, resultPath, targetVersion string) error {
+	inv, err := installstate.Load(installDir)
+	if err != nil {
+		return errors.New("cannot load Windows update inventory")
+	}
+	canonicalResult, err := installstate.Canonical(resultPath)
+	if err != nil || !pathWithin(inv.LockDir, canonicalResult) {
+		return errors.New("Windows update result is outside the protected installation lock directory")
+	}
+	deadline := time.NewTimer(30 * time.Minute)
+	defer deadline.Stop()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		privateErr := installstate.CheckPrivateFile(canonicalResult)
+		data, readErr := []byte(nil), privateErr
+		if privateErr == nil {
+			data, readErr = os.ReadFile(canonicalResult)
+		}
+		if readErr == nil {
+			var result windowsUpdateResult
+			if json.Unmarshal(data, &result) != nil {
+				return errors.New("Windows update completion receipt is invalid")
+			}
+			switch result.State {
+			case "updated":
+				if result.UpdatedVersion != targetVersion {
+					return errors.New("Windows update helper committed an unexpected version")
+				}
+				return nil
+			case "failed":
+				return errors.New("Windows update helper failed before committing the replacement")
+			case "pending":
+				if !result.HelperReady && result.Message != "" {
+					return errors.New("Windows update helper left recovery pending")
+				}
+			default:
+				return errors.New("Windows update helper returned an unknown completion state")
+			}
+		} else if !errors.Is(readErr, os.ErrNotExist) {
+			return errors.New("cannot read Windows update completion receipt")
+		} else if verifyUpdatedBinary(ctx, filepath.Join(installDir, "peerimeter-agent.exe"), targetVersion) == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return errors.New("Windows update helper did not finish before the recovery deadline")
+		case <-ticker.C:
+		}
+	}
 }
 
 func finishManagedUpdateReceipt(path, id string, runErr error) error {
@@ -298,7 +362,7 @@ func finishManagedUpdateReceipt(path, id string, runErr error) error {
 	if err != nil {
 		return errors.New("cannot encode managed update receipt result")
 	}
-	return installstate.WritePrivate(path, append(encoded, '\n'))
+	return writeManagedUpdateReceipt(path, receipt.Job.ID, append(encoded, '\n'))
 }
 
 func loadManagedUpdateReceipt(path, id, tag, digest string) (managedUpdateReceipt, error) {

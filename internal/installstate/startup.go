@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // Startup remembers whether this process began as a registered installation.
@@ -37,7 +38,7 @@ func CaptureStartup(dir string) (*Startup, error) {
 	if err != nil {
 		return nil, err
 	}
-	lease, err := Lock(canonical)
+	lease, err := lockStartupInventory(canonical)
 	if err != nil {
 		return nil, err
 	}
@@ -54,6 +55,17 @@ func CaptureStartup(dir string) (*Startup, error) {
 		return nil, err
 	}
 	return startup, nil
+}
+
+func lockStartupInventory(dir string) (io.Closer, error) {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		lock, err := Lock(dir)
+		if err == nil || !errors.Is(err, ErrLockBusy) || time.Now().After(deadline) {
+			return lock, err
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 }
 func (s *Startup) Check() error {
 	info, err := os.Stat(s.executable)

@@ -887,7 +887,7 @@ func RegisterProfile(dir string, p Profile) error {
 	} else if err != nil {
 		return err
 	}
-	lock, err := Lock(dir)
+	lock, err := lockStartupInventory(dir)
 	if err != nil {
 		return err
 	}
