@@ -75,6 +75,10 @@ type NodeRegistration struct {
 	AuthType             string             `json:"auth_type,omitempty"`
 	CLIDeviceID          string             `json:"cli_device_id,omitempty"`
 	AgentUpdateSupported bool               `json:"agent_update_supported"`
+	WireGuardEngine      string             `json:"wireguard_engine,omitempty"`
+	WireGuardBackend     string             `json:"wireguard_backend,omitempty"`
+	STUNSocket           string             `json:"stun_socket,omitempty"`
+	TermuxAppVersion     string             `json:"termux_app_version,omitempty"`
 	MTU                  int                `json:"mtu,omitempty"`
 	KeepAlive            *int               `json:"keepalive,omitempty"`
 	IPv6                 *NodeIPv6Status    `json:"ipv6,omitempty"`
@@ -361,6 +365,9 @@ func validNodeRegistration(registration NodeRegistration) bool {
 	if !validOptionalRuntimeLabel(registration.Arch) {
 		return false
 	}
+	if !validOptionalRuntimeLabel(registration.WireGuardEngine) || !validOptionalRuntimeLabel(registration.WireGuardBackend) || !validOptionalRuntimeLabel(registration.STUNSocket) || !validOptionalRuntimeVersion(registration.TermuxAppVersion) {
+		return false
+	}
 	if !validAuthType(registration.AuthType) {
 		return false
 	}
@@ -382,6 +389,18 @@ func validNodeRegistration(registration NodeRegistration) bool {
 	if registration.PublicEndpoint != "" {
 		endpoint, err := netip.ParseAddrPort(registration.PublicEndpoint)
 		if err != nil || endpoint.Port() == 0 || !endpoint.Addr().IsGlobalUnicast() || endpoint.Addr().Zone() != "" || endpoint.Addr().Is4In6() {
+			return false
+		}
+	}
+	return true
+}
+
+func validOptionalRuntimeVersion(value string) bool {
+	if len(value) > 64 || strings.TrimSpace(value) != value {
+		return false
+	}
+	for _, char := range value {
+		if char < 0x20 || char > 0x7e {
 			return false
 		}
 	}

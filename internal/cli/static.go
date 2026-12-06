@@ -192,6 +192,7 @@ func staticCommandWithBackground(options staticCommandOptions) error {
 		}, RefreshInterval: refresh, ConfigPath: path, ReplaceConfig: replaceConfig, Background: background,
 		OnConfigApplied: options.onConfigApplied, BeforeReload: options.beforeReload, AfterReload: options.afterReload,
 		AgentUpdateSupported: options.agentUpdateSupported,
+		TermuxAppVersion:     currentManagedRuntimeTelemetry(backend).termuxAppVersion,
 	})
 }
 
