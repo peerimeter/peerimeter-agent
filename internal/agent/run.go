@@ -65,6 +65,7 @@ type ManagedOptions struct {
 	BeforeReload         func()
 	AfterReload          func()
 	AgentUpdateSupported bool
+	TermuxAppVersion     string
 }
 
 // RunManaged exposes only protected local control after the native tunnel starts.
@@ -126,7 +127,7 @@ func RunManagedWithBackground(ctx context.Context, options ManagedOptions) (resu
 		}
 	}
 	publicKey := managedPublicKey(desired.PrivateKey)
-	closeControl, quiesceControl, err = local.ServeWithQuiesce(ctx, dir, local.Operations{Operator: operator, InstanceID: instanceID, NetworkID: desired.Config.Network.ID, ConfigPath: configPath, PublicKey: publicKey, HostsFileManaged: &hostsEnabled, AgentUpdateSupported: options.AgentUpdateSupported, BeforeListen: beforeServe, OnClose: onClose,
+	closeControl, quiesceControl, err = local.ServeWithQuiesce(ctx, dir, local.Operations{Operator: operator, InstanceID: instanceID, NetworkID: desired.Config.Network.ID, ConfigPath: configPath, PublicKey: publicKey, HostsFileManaged: &hostsEnabled, AgentUpdateSupported: options.AgentUpdateSupported, RuntimeDescription: backendDescription, TermuxAppVersion: options.TermuxAppVersion, BeforeListen: beforeServe, OnClose: onClose,
 		Config: func() ([]byte, error) {
 			return runner.configJSON()
 		},

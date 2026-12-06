@@ -203,6 +203,10 @@ func syncManagedNetwork(ctx context.Context, app *application, opts syncOptions,
 	if identity.PublicKey == "" {
 		return 0, errors.New("running agent did not report its public key; restart it with the updated agent before syncing")
 	}
+	runtimeTelemetry := managedRuntimeTelemetry{
+		wireGuardEngine: identity.WireGuardEngine, wireGuardBackend: identity.WireGuardBackend,
+		stunSocket: identity.STUNSocket, termuxAppVersion: identity.TermuxAppVersion,
+	}
 	_, err = syncConfigPath(opts.configPath, identity.ConfigPath)
 	if err != nil {
 		return 0, err
@@ -256,7 +260,7 @@ func syncManagedNetwork(ctx context.Context, app *application, opts syncOptions,
 	registered, err := refreshManagedRegistration(managedRegistrationOptions{
 		ctx: ctx, client: client, networkID: networkID, nodeID: nodeID, publicKey: identity.PublicKey,
 		underlay: underlay, desired: current, revocationKeyFile: filepath.Join(layout.StateDir, "managed", networkID+".revoke"),
-		hostsFileManaged: identity.HostsFileManaged, keepAlive: desiredKeepAlive, backend: app.backend, authType: authType, cliDeviceID: cliDeviceID,
+		hostsFileManaged: identity.HostsFileManaged, keepAlive: desiredKeepAlive, backend: app.backend, runtimeTelemetry: &runtimeTelemetry, authType: authType, cliDeviceID: cliDeviceID,
 		agentUpdateSupported: identity.AgentUpdateSupported,
 	})
 	if err != nil {

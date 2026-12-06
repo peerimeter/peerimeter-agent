@@ -84,6 +84,12 @@ traffic. Startup logs include the selected `backend`, `wireguard_engine`, and
 `stun_socket` fields; `shared-wireguard-socket` means STUN uses the active
 WireGuard UDP socket.
 
+Managed peer registrations report the selected WireGuard engine, backend, and
+STUN socket type for the dashboard's peer details. On Termux, the agent also
+reports `TERMUX_APP__VERSION_NAME` when that environment value is available and
+safe to send. Registrations include the join authentication type; they never
+include the join token or CLI device ID in peer listings.
+
 Managed remote update jobs are handled only by an eligible native service
 installed with `service install` on supported Linux, macOS, and Windows
 architectures. The service verifies the exact stable release artifact digest,

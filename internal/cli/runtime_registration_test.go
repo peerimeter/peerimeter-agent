@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
+	"github.com/peerimeter/peerimeter-agent/internal/platform"
 )
 
 func TestManagedSyncAuthIdentityKeepsSafeCredentialDiagnostics(t *testing.T) {
@@ -17,6 +18,25 @@ func TestManagedSyncAuthIdentityKeepsSafeCredentialDiagnostics(t *testing.T) {
 	wantPath := filepath.Join(stateDir, "managed", "net-a.token")
 	if !ok || resource != wantPath || detail != "operation=read; reason=credential_unavailable" {
 		t.Fatalf("credential diagnostic = %q, %q, %v", resource, detail, ok)
+	}
+}
+
+func TestCurrentManagedRuntimeTelemetry(t *testing.T) {
+	t.Setenv("TERMUX_APP__VERSION_NAME", "0.118.0")
+
+	backend := platform.Native()
+	got := currentManagedRuntimeTelemetry(backend)
+	want := platform.DescribeBackend(backend)
+	if got.wireGuardEngine != want.WireGuardEngine || got.wireGuardBackend != want.Name || got.stunSocket != want.STUNSocket {
+		t.Fatalf("runtime telemetry = %+v, want backend description %+v", got, want)
+	}
+	if got.termuxAppVersion != "0.118.0" {
+		t.Fatalf("Termux app version = %q", got.termuxAppVersion)
+	}
+
+	t.Setenv("TERMUX_APP__VERSION_NAME", "bad\nvalue")
+	if got := termuxAppVersion(); got != "" {
+		t.Fatalf("unsafe Termux app version = %q, want omitted", got)
 	}
 }
 
