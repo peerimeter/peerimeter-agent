@@ -63,6 +63,10 @@ On Android, set both `PEERIMETER_WG_ENGINE=userspace` and
 | `check-update` | Check whether a newer version is available |
 | `self-update` | Update an installed agent to the latest stable release |
 
+Peer endpoint-observation and recovery-attempt timestamps shown by `wg` use
+the CLI process's local time in `YYYY-MM-DD HH:mm:ss` format; the timezone
+offset is omitted.
+
 Managed `join` rejects a public `IP:port` already registered by another node
 in the network and retries STUN with higher WireGuard listen ports, starting
 at the previous port plus one. Requests to the service also retry transient
