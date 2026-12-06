@@ -574,7 +574,9 @@ handshake and byte counters alongside the path health. JSON exposes
 `path_health.state`, `path_health.evidence`, and, when available,
 `path_health.endpoint_observed_at` and `path_health.last_verified_handshake`.
 The observation time comes from the local runtime's first sample of the
-effective WireGuard endpoint.
+effective WireGuard endpoint. `wg` formats endpoint-observation and last
+recovery-attempt timestamps in the CLI process's local time as
+`YYYY-MM-DD HH:mm:ss`; it omits the timezone offset.
 
 - `healthy` means the agent observed a new WireGuard handshake while tracking
   that endpoint, within the last three minutes.
