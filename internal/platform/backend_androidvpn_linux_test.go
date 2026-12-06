@@ -84,6 +84,96 @@ func TestAndroidVPNBackendUsesMockedAppSocket(t *testing.T) {
 	}
 }
 
+func TestAndroidVPNForceStopRetriesOwnedStopRequest(t *testing.T) {
+	for index, test := range []struct {
+		name             string
+		active           uint64
+		pendingSessionID string
+		pendingStopID    string
+		wantSessionID    string
+	}{
+		{name: "pending start with no active generation", active: 0, pendingSessionID: "pending-start", wantSessionID: "pending-start"},
+		{name: "timed out stop retries the same session", active: 41, pendingStopID: "pending-stop", wantSessionID: "pending-stop"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			listener, err := net.Listen("unix", fmt.Sprintf("@peerimeter-vpn-force-test-%d-%d", os.Getpid(), index))
+			if err != nil {
+				t.Fatalf("listen on mocked Android VPN socket: %v", err)
+			}
+			t.Cleanup(func() { _ = listener.Close() })
+			requests := serveMockAndroidVPNWithState(t, listener, 1, true)
+			backend := androidVPNBackend{socketName: listener.Addr().String()}
+
+			androidVPNSessionState.Lock()
+			previousGeneration := androidVPNSessionState.generation
+			previousActive := androidVPNSessionState.active
+			previousNetworkID := androidVPNSessionState.networkID
+			generation := uint64(41)
+			androidVPNSessionState.generation = generation
+			androidVPNSessionState.active = test.active
+			androidVPNSessionState.networkID = "home-test"
+			androidVPNSessionState.Unlock()
+			t.Cleanup(func() {
+				androidVPNSessionState.Lock()
+				androidVPNSessionState.generation = previousGeneration
+				androidVPNSessionState.active = previousActive
+				androidVPNSessionState.networkID = previousNetworkID
+				androidVPNSessionState.Unlock()
+			})
+
+			session := &androidVPNSession{
+				backend:    backend,
+				desired:    Desired{Config: config.Config{Network: config.Network{ID: "home-test"}}},
+				generation: generation, sessionID: "current-session", pendingSessionID: test.pendingSessionID,
+				pendingStopID: test.pendingStopID,
+			}
+			if err := session.ForceStop(context.Background()); err != nil {
+				t.Fatalf("force stop owned Android session: %v", err)
+			}
+			request := receiveAndroidVPNTestRequest(t, requests)
+			if request.Operation != "STOP" || request.SessionID != test.wantSessionID || request.NetworkID != "home-test" {
+				t.Fatalf("session-bound stop request = %+v", request)
+			}
+		})
+	}
+}
+
+func TestAndroidVPNForceStopDoesNotStopReplacementWithPendingStart(t *testing.T) {
+	androidVPNSessionState.Lock()
+	previousGeneration := androidVPNSessionState.generation
+	previousActive := androidVPNSessionState.active
+	previousNetworkID := androidVPNSessionState.networkID
+	generation := previousGeneration + 1
+	androidVPNSessionState.generation = generation + 1
+	androidVPNSessionState.active = generation + 1
+	androidVPNSessionState.networkID = "home-test"
+	androidVPNSessionState.Unlock()
+	t.Cleanup(func() {
+		androidVPNSessionState.Lock()
+		androidVPNSessionState.generation = previousGeneration
+		androidVPNSessionState.active = previousActive
+		androidVPNSessionState.networkID = previousNetworkID
+		androidVPNSessionState.Unlock()
+	})
+
+	session := &androidVPNSession{
+		backend:    androidVPNBackend{socketName: "invalid-socket"},
+		desired:    Desired{Config: config.Config{Network: config.Network{ID: "home-test"}}},
+		generation: generation, pendingSessionID: "stale-pending-start",
+	}
+	if err := session.ForceStop(context.Background()); err != nil {
+		t.Fatalf("old session force stop = %v", err)
+	}
+	if session.pendingSessionID != "" || !session.closed {
+		t.Fatal("superseded pending session was not discarded safely")
+	}
+	androidVPNSessionState.Lock()
+	defer androidVPNSessionState.Unlock()
+	if androidVPNSessionState.active != generation+1 || androidVPNSessionState.networkID != "home-test" {
+		t.Fatal("old pending session force stop disturbed replacement generation")
+	}
+}
+
 func TestAndroidUserspaceStartRequestsTunnelMTUFromCompanion(t *testing.T) {
 	listener, err := net.Listen("unix", fmt.Sprintf("@peerimeter-vpn-mtu-test-%d", os.Getpid()))
 	if err != nil {

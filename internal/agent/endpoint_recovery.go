@@ -324,7 +324,7 @@ func (runner *managedRunner) beginRecovery(ctx context.Context, offers []Recover
 		}
 		probes[peer.PublicKey] = recoveryProbe{
 			RecoveryPeer: offer, publicKey: peer.PublicKey, destination: destination, initialEndpoint: current.Endpoint,
-			initialHandshake: current.LastHandshake,
+			initialHandshake: current.LastHandshake, initialRxBytes: current.ReceivedBytes,
 		}
 	}
 	if len(probes) == 0 {
@@ -336,7 +336,13 @@ func (runner *managedRunner) beginRecovery(ctx context.Context, offers []Recover
 	if err := runner.session.Reconcile(ctx, next); err != nil {
 		return base, nil, err
 	}
+	// Start after Reconcile so a handshake on the previous endpoint cannot
+	// verify the candidate while configuration is being applied.
 	started := time.Now()
+	for key, probe := range probes {
+		probe.startedAt = started
+		probes[key] = probe
+	}
 	runner.peerHealth.invalidateChangedEndpoints(base.Config.Peers, next.Config.Peers)
 	// Begin observing the temporary path before any probe can produce a handshake.
 	armed, err := runner.observeSnapshotLocked(ctx, runner.session.Snapshot)
@@ -345,11 +351,19 @@ func (runner *managedRunner) beginRecovery(ctx context.Context, offers []Recover
 		defer cancel()
 		return base, nil, errors.Join(err, runner.session.Reconcile(cleanup, base))
 	}
+	armedPeers := make(map[string]struct{}, len(armed.Peers))
 	for _, peer := range armed.Peers {
+		armedPeers[peer.PublicKey] = struct{}{}
 		if probe, ok := probes[peer.PublicKey]; ok {
-			probe.startedAt = started
+			// Counters can increase on the previous endpoint before Reconcile
+			// installs the candidate, so only count traffic after this snapshot.
 			probe.initialRxBytes = peer.ReceivedBytes
 			probes[peer.PublicKey] = probe
+		}
+	}
+	for key := range probes {
+		if _, ok := armedPeers[key]; !ok {
+			delete(probes, key)
 		}
 	}
 	for key, probe := range probes {

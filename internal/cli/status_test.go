@@ -66,7 +66,7 @@ func TestStatusIntervalRequiresWatch(t *testing.T) {
 	}
 }
 
-func TestAndroidVPNStatusPrefersRunningDaemonSnapshot(t *testing.T) {
+func TestAndroidVPNCommandsPreferRunningDaemonSnapshot(t *testing.T) {
 	tempDir := os.TempDir()
 	if runtime.GOOS != "windows" {
 		tempDir = "/tmp"
@@ -93,7 +93,7 @@ func TestAndroidVPNStatusPrefersRunningDaemonSnapshot(t *testing.T) {
 	defer closeServer()
 
 	fallbackCalled := false
-	snapshot, err := readAndroidVPNStatusSnapshot(context.Background(), paths.Layout{RuntimeDir: runtimeDir}, func(context.Context) (platform.Snapshot, error) {
+	snapshot, err := readAndroidVPNSnapshot(context.Background(), paths.Layout{RuntimeDir: runtimeDir}, func(context.Context) (platform.Snapshot, error) {
 		fallbackCalled = true
 		return platform.Snapshot{State: "connected"}, nil
 	})
@@ -108,10 +108,44 @@ func TestAndroidVPNStatusPrefersRunningDaemonSnapshot(t *testing.T) {
 	}
 }
 
+func TestAndroidVPNWGUsesRunningDaemonPeers(t *testing.T) {
+	tempDir := os.TempDir()
+	if runtime.GOOS != "windows" {
+		tempDir = "/tmp"
+	}
+	root, err := os.MkdirTemp(tempDir, "pmwg-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(root)
+	runtimeDir := filepath.Join(root, "runtime")
+	if err := os.MkdirAll(filepath.Join(runtimeDir, "networks", "home-test"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	peer := platform.PeerState{PublicKey: "peer-public", AllowedIPs: []string{"10.80.0.2/32"}}
+	closeServer, err := local.Serve(context.Background(), runtimeDir, local.Operations{
+		NetworkID: "home-test",
+		Snapshot: func(context.Context) (platform.Snapshot, error) {
+			return platform.Snapshot{NetworkID: "home-test", InterfaceName: "pm-home-test", ListenPort: 51820, State: "connected", Peers: []platform.PeerState{peer}}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeServer()
+
+	var out, stderr bytes.Buffer
+	code := execute(context.Background(), []string{"wg", "--json", "--runtime-dir", runtimeDir}, &out, &stderr, platform.AndroidVPN())
+	var peers []platform.PeerState
+	if code != 0 || stderr.Len() != 0 || json.Unmarshal(out.Bytes(), &peers) != nil || len(peers) != 1 || peers[0].PublicKey != peer.PublicKey {
+		t.Fatalf("Android wg output: code=%d stdout=%s stderr=%s", code, out.String(), stderr.String())
+	}
+}
+
 func TestAndroidVPNStatusFallsBackWhenNoLocalDaemonRuns(t *testing.T) {
 	called := false
 	want := platform.Snapshot{State: "connected"}
-	snapshot, err := readAndroidVPNStatusSnapshot(context.Background(), paths.Layout{RuntimeDir: filepath.Join(t.TempDir(), "runtime")}, func(context.Context) (platform.Snapshot, error) {
+	snapshot, err := readAndroidVPNSnapshot(context.Background(), paths.Layout{RuntimeDir: filepath.Join(t.TempDir(), "runtime")}, func(context.Context) (platform.Snapshot, error) {
 		called = true
 		return want, nil
 	})

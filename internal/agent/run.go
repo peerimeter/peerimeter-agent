@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/netip"
@@ -32,9 +33,13 @@ func Run(ctx context.Context, backend platform.Backend, desired platform.Desired
 		return err
 	}
 	<-ctx.Done()
-	cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	cleanupTimeout := 10 * time.Second
+	if platform.IsAndroidVPN(backend) {
+		cleanupTimeout = 15 * time.Second
+	}
+	cleanup, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
 	defer cancel()
-	if err := session.Close(cleanup); err != nil {
+	if err := closeSessionWithFallback(cleanup, backend, session, desired.Config.Network.ID); err != nil {
 		return errors.Join(errors.New("native tunnel cleanup failed"), err)
 	}
 	return nil
@@ -94,12 +99,24 @@ func RunManagedWithBackground(ctx context.Context, options ManagedOptions) (resu
 	if runner.onConfigApplied != nil {
 		runner.onConfigApplied(desired.Config)
 	}
+	var closeControl func() error
+	var quiesceControl func()
 	defer func() {
-		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
+		if quiesceControl != nil {
+			quiesceControl()
+		}
+		cleanupTimeout := 10 * time.Second
+		if platform.IsAndroidVPN(backend) {
+			cleanupTimeout = 15 * time.Second
+		}
+		cleanup, done := context.WithTimeout(context.Background(), cleanupTimeout)
 		defer done()
 		result = errors.Join(result, runner.closeSession(cleanup))
 		if hostsEnabled && runner.hostsManaged {
 			result = errors.Join(result, hostfile.RemoveNetworkAt(runner.hostsFilePath, desired.Config.Network.ID))
+		}
+		if closeControl != nil {
+			result = errors.Join(result, closeControl())
 		}
 	}()
 	if hostsEnabled {
@@ -108,7 +125,7 @@ func RunManagedWithBackground(ctx context.Context, options ManagedOptions) (resu
 		}
 	}
 	publicKey := managedPublicKey(desired.PrivateKey)
-	closeControl, err := local.Serve(ctx, dir, local.Operations{Operator: operator, InstanceID: instanceID, NetworkID: desired.Config.Network.ID, ConfigPath: configPath, PublicKey: publicKey, HostsFileManaged: &hostsEnabled, BeforeListen: beforeServe, OnClose: onClose,
+	closeControl, quiesceControl, err = local.ServeWithQuiesce(ctx, dir, local.Operations{Operator: operator, InstanceID: instanceID, NetworkID: desired.Config.Network.ID, ConfigPath: configPath, PublicKey: publicKey, HostsFileManaged: &hostsEnabled, BeforeListen: beforeServe, OnClose: onClose,
 		Config: func() ([]byte, error) {
 			return runner.configJSON()
 		},
@@ -124,7 +141,6 @@ func RunManagedWithBackground(ctx context.Context, options ManagedOptions) (resu
 	if err != nil {
 		return err
 	}
-	defer func() { result = errors.Join(result, closeControl()) }()
 	var workers sync.WaitGroup
 	defer workers.Wait()
 	workers.Add(1)
@@ -158,6 +174,53 @@ func RunManagedWithBackground(ctx context.Context, options ManagedOptions) (resu
 	return nil
 }
 
+func closeSessionWithFallback(ctx context.Context, backend platform.Backend, session platform.Session, networkID string) error {
+	closeTimeout := 10 * time.Second
+	stopper, supportsForceStop := session.(platform.SessionForceStopper)
+	if supportsForceStop {
+		closeTimeout = 5 * time.Second
+	}
+	var closeErr error
+	if session != nil {
+		closeCtx, cancelClose := context.WithTimeout(ctx, closeTimeout)
+		closeErr = session.Close(closeCtx)
+		cancelClose()
+	}
+	if !supportsForceStop {
+		return closeErr
+	}
+
+	inspectCtx, cancelInspect := context.WithTimeout(ctx, 2*time.Second)
+	snapshot, inspectErr := backend.Inspect(inspectCtx)
+	cancelInspect()
+	// The Android companion reports active VPN sessions as connected or up.
+	// Close errors here indicate an unconfirmed companion stop; its disconnected
+	// state confirms that local resources and the remote tunnel are stopped.
+	if inspectErr == nil && snapshot.State != "connected" && snapshot.State != "up" {
+		return nil
+	}
+
+	slog.Warn("Android VPN tunnel remains active after graceful stop; retrying session-bound stop", "network_id", networkID, "close_error", closeErr, "inspect_error", inspectErr)
+	stopCtx, cancelStop := context.WithTimeout(ctx, 5*time.Second)
+	stopErr := stopper.ForceStop(stopCtx)
+	cancelStop()
+	if stopErr != nil {
+		return errors.Join(closeErr, fmt.Errorf("retry Android VPN session stop: %w", stopErr))
+	}
+
+	verifyCtx, cancelVerify := context.WithTimeout(ctx, 2*time.Second)
+	defer cancelVerify()
+	stopped, err := backend.Inspect(verifyCtx)
+	if err != nil {
+		return fmt.Errorf("verify Android VPN tunnel stopped after force stop: %w", err)
+	}
+	if stopped.State == "connected" || stopped.State == "up" {
+		return errors.New("Android VPN tunnel is still active after force stop")
+	}
+	slog.Info("Android VPN tunnel stopped after session-bound stop retry", "network_id", networkID)
+	return nil
+}
+
 const (
 	restartStartReserve    = 2 * time.Second
 	restartFallbackReserve = 2 * time.Second
@@ -188,10 +251,7 @@ type managedRunner struct {
 func (runner *managedRunner) closeSession(ctx context.Context) error {
 	runner.mu.Lock()
 	defer runner.mu.Unlock()
-	if runner.session == nil {
-		return nil
-	}
-	return runner.session.Close(ctx)
+	return closeSessionWithFallback(ctx, runner.backend, runner.session, runner.currentDesired.Config.Network.ID)
 }
 
 func (runner *managedRunner) ensureSessionLocked(ctx context.Context) error {

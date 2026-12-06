@@ -117,3 +117,39 @@ func TestAndroidEndpointRecoveryRequiresUserspaceEngine(t *testing.T) {
 		t.Fatal("Android userspace VPN should run endpoint recovery through its active socket")
 	}
 }
+
+func TestAndroidSessionForceStopDoesNotStopReplacementGeneration(t *testing.T) {
+	androidVPNSessionState.Lock()
+	previousGeneration := androidVPNSessionState.generation
+	previousActive := androidVPNSessionState.active
+	previousNetworkID := androidVPNSessionState.networkID
+	replacementGeneration := previousGeneration + 2
+	androidVPNSessionState.generation = replacementGeneration
+	androidVPNSessionState.active = replacementGeneration
+	androidVPNSessionState.networkID = "home-test"
+	oldGeneration := replacementGeneration - 1
+	androidVPNSessionState.Unlock()
+	t.Cleanup(func() {
+		androidVPNSessionState.Lock()
+		androidVPNSessionState.generation = previousGeneration
+		androidVPNSessionState.active = previousActive
+		androidVPNSessionState.networkID = previousNetworkID
+		androidVPNSessionState.Unlock()
+	})
+
+	session := &androidVPNSession{
+		backend:    androidVPNBackend{socketName: "invalid-socket"},
+		desired:    Desired{Config: config.Config{Network: config.Network{ID: "home-test"}}},
+		generation: oldGeneration,
+		sessionID:  "old-session",
+		running:    true,
+	}
+	if err := session.ForceStop(context.Background()); err != nil {
+		t.Fatalf("old session force stop = %v", err)
+	}
+	androidVPNSessionState.Lock()
+	defer androidVPNSessionState.Unlock()
+	if androidVPNSessionState.active != replacementGeneration || androidVPNSessionState.networkID != "home-test" {
+		t.Fatal("old session force stop disturbed replacement generation")
+	}
+}

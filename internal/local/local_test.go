@@ -4,12 +4,17 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"github.com/peerimeter/peerimeter-agent/internal/platform"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/peerimeter/peerimeter-agent/internal/platform"
 )
 
 func TestPrepareDirectoryErrorIncludesPath(t *testing.T) {
@@ -204,5 +209,102 @@ func TestRuntimeCloseCallbackRunsOnceAndErrorIsReported(t *testing.T) {
 	}
 	if closed.Load() != 1 {
 		t.Fatal("runtime cleanup callback ran more than once")
+	}
+}
+
+func TestRuntimeCloseWaitsForActiveReloadAndRejectsNewOperations(t *testing.T) {
+	dir, err := os.MkdirTemp(os.TempDir(), "pmreload-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	reloadStarted := make(chan struct{})
+	releaseReload := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseReload) }) }
+	defer release()
+	var reloadCalls atomic.Int32
+	closeServer, err := Serve(context.Background(), dir, Operations{
+		Reload: func(context.Context) error {
+			if reloadCalls.Add(1) == 1 {
+				close(reloadStarted)
+				<-releaseReload
+			}
+			return nil
+		},
+		Snapshot: func(context.Context) (platform.Snapshot, error) { return platform.Snapshot{State: "running"}, nil },
+		Stop:     func() {},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestDone := make(chan error, 1)
+	go func() { requestDone <- Request(context.Background(), dir, "reload", io.Discard) }()
+	<-reloadStarted
+
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- closeServer() }()
+	requestCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	for {
+		err := Request(requestCtx, dir, "reload", io.Discard)
+		if err != nil {
+			if !strings.Contains(err.Error(), "agent is stopping") {
+				t.Fatalf("reload during shutdown = %v, want agent-stopping error", err)
+			}
+			break
+		}
+		if err := requestCtx.Err(); err != nil {
+			t.Fatalf("shutdown did not reject reload before timeout: %v", err)
+		}
+		runtime.Gosched()
+	}
+	callsWhenStopping := reloadCalls.Load()
+	release()
+	if err := <-requestDone; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-closeDone; err != nil {
+		t.Fatal(err)
+	}
+	if got := reloadCalls.Load(); got != callsWhenStopping {
+		t.Fatalf("reload calls changed after shutdown began: %d -> %d", callsWhenStopping, got)
+	}
+}
+
+func TestRuntimeCloseCancelsActiveSnapshotBeforeDraining(t *testing.T) {
+	dir, err := os.MkdirTemp(os.TempDir(), "pmsnapshot-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	snapshotStarted := make(chan struct{})
+	closeServer, err := Serve(context.Background(), dir, Operations{
+		Snapshot: func(ctx context.Context) (platform.Snapshot, error) {
+			close(snapshotStarted)
+			<-ctx.Done()
+			return platform.Snapshot{}, ctx.Err()
+		},
+		Reload: func(context.Context) error { return nil },
+		Stop:   func() {},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestDone := make(chan error, 1)
+	go func() { requestDone <- Request(context.Background(), dir, "status", io.Discard) }()
+	<-snapshotStarted
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- closeServer() }()
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("runtime close did not cancel the active snapshot")
+	}
+	if err := <-requestDone; err == nil {
+		t.Fatal("snapshot request unexpectedly succeeded after operation cancellation")
 	}
 }

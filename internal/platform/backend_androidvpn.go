@@ -711,6 +711,55 @@ func (session *androidVPNSession) Close(ctx context.Context) error {
 	return nil
 }
 
+func (session *androidVPNSession) ForceStop(ctx context.Context) error {
+	androidVPNSessionState.Lock()
+	defer androidVPNSessionState.Unlock()
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.device != nil {
+		session.device.Close()
+		session.device = nil
+		session.bind = nil
+	}
+	if androidVPNSessionState.active != 0 && androidVPNSessionState.active != session.generation {
+		session.pendingSessionID = ""
+		session.pendingStopID = ""
+		session.closed = true
+		return nil
+	}
+	if session.pendingSessionID != "" {
+		if err := session.backend.stopSession(ctx, session.desired.Config.Network.ID, session.pendingSessionID); err != nil {
+			return err
+		}
+		session.pendingSessionID = ""
+	}
+	if session.pendingStopID != "" {
+		if err := session.backend.stopSession(ctx, session.desired.Config.Network.ID, session.pendingStopID); err != nil {
+			return err
+		}
+		session.pendingStopID = ""
+		if androidVPNSessionState.active == session.generation {
+			androidVPNSessionState.active = 0
+			androidVPNSessionState.networkID = ""
+		}
+	}
+	if androidVPNSessionState.active != session.generation {
+		session.closed = true
+		return nil
+	}
+	if err := session.backend.stopSession(ctx, session.desired.Config.Network.ID, session.sessionID); err != nil {
+		session.pendingStopID = session.sessionID
+		session.running = false
+		return err
+	}
+	androidVPNSessionState.active = 0
+	androidVPNSessionState.networkID = ""
+	session.pendingStopID = ""
+	session.running = false
+	session.closed = true
+	return nil
+}
+
 func validateAndroidVPNStatusSize(desired Desired) error {
 	peers := make([]PeerState, 0, len(desired.Config.Peers))
 	for _, peer := range desired.Config.Peers {

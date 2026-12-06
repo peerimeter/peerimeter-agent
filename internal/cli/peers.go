@@ -26,7 +26,11 @@ func newPeerViewCommand(app *application) *cobra.Command {
 			if networkID != "" {
 				return errors.New("Android VPN supports one active network; --network is not needed")
 			}
-			snapshot, err := app.backend.Inspect(cmd.Context())
+			layout, err := paths.Resolve(options)
+			if err != nil {
+				return err
+			}
+			snapshot, err := readAndroidVPNSnapshot(cmd.Context(), layout, app.backend.Inspect)
 			if err != nil {
 				return err
 			}

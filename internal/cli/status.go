@@ -39,7 +39,7 @@ func newStatusCommand(app *application) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			snapshot, err := readAndroidVPNStatusSnapshot(cmd.Context(), layout, app.backend.Inspect)
+			snapshot, err := readAndroidVPNSnapshot(cmd.Context(), layout, app.backend.Inspect)
 			if err != nil {
 				return err
 			}
@@ -98,7 +98,7 @@ func newStatusCommand(app *application) *cobra.Command {
 	return cmd
 }
 
-func readAndroidVPNStatusSnapshot(ctx context.Context, layout paths.Layout, fallback func(context.Context) (platform.Snapshot, error)) (platform.Snapshot, error) {
+func readAndroidVPNSnapshot(ctx context.Context, layout paths.Layout, fallback func(context.Context) (platform.Snapshot, error)) (platform.Snapshot, error) {
 	runtimes, err := networkRuntimeLayouts(ctx, layout, "")
 	if err != nil {
 		return platform.Snapshot{}, err
