@@ -45,6 +45,19 @@ func TestManagedUpdateClaimLockPreventsDuplicateHelpers(t *testing.T) {
 	}
 }
 
+func TestValidWindowsTaskDate(t *testing.T) {
+	for _, value := range []string{"12/06/2026", "06.12.2026", "2026-12-06"} {
+		if !validWindowsTaskDate(value) {
+			t.Errorf("validWindowsTaskDate(%q) = false", value)
+		}
+	}
+	for _, value := range []string{"", "2026-12-06; Remove-Item", "12:06:2026"} {
+		if validWindowsTaskDate(value) {
+			t.Errorf("validWindowsTaskDate(%q) = true", value)
+		}
+	}
+}
+
 func TestManagedAgentUpdateCapabilityRequiresNativeService(t *testing.T) {
 	if managedAgentUpdateCapability(false) {
 		t.Fatal("foreground or static agent advertised managed update support")

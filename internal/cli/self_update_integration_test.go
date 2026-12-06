@@ -230,6 +230,13 @@ func TestSelfUpdateIntegrationUsesExactVersionAndPinnedDigest(t *testing.T) {
 	}
 }
 
+func TestSelfUpdateRejectsDigestWithoutVersion(t *testing.T) {
+	err := selfUpdateAt(selfUpdateOptions{expectedDigest: "sha256:" + strings.Repeat("a", 64)})
+	if err == nil || err.Error() != "--sha256 requires --version" {
+		t.Fatalf("selfUpdateAt() error = %v, want --sha256 requires --version", err)
+	}
+}
+
 func TestSelfUpdateDeclinedBeforeFetchingPackage(t *testing.T) {
 	f := newSelfUpdateFixture(t, false)
 	deps := f.deps("v1.2.0", nil, nil)
