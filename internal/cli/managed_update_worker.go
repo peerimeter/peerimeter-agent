@@ -27,6 +27,7 @@ import (
 
 const managedUpdatePollInterval = 30 * time.Second
 const managedUpdateClaimLockName = ".agent-update-claim.lock"
+const managedUpdateReceiptLockPrefix = ".agent-update-receipt-"
 const managedUpdateReservationName = ".agent-update-reservation.json"
 const managedUpdateAbandonedReservationTTL = 25 * time.Hour
 
@@ -127,6 +128,11 @@ func (w *managedUpdateWorker) run(ctx context.Context) {
 }
 
 func (w *managedUpdateWorker) recoverStartupReceipt(ctx context.Context) error {
+	if _, err := os.Lstat(w.receiptPath()); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return errors.New("cannot inspect pending managed update receipt")
+	}
 	claimLock, err := w.acquireClaimLock()
 	if errors.Is(err, errManagedUpdateClaimLocked) {
 		return nil
@@ -201,7 +207,7 @@ func (w *managedUpdateWorker) poll(ctx context.Context) error {
 	if !w.validReceipt(receipt) {
 		return errors.New("service returned an invalid managed update job")
 	}
-	if err := w.updateInstallationReservation(ownerID, *job); err != nil {
+	if err := w.bindClaimedUpdate(ctx, ownerID, *job, client, key); err != nil {
 		return err
 	}
 	keepReservation = true
@@ -231,9 +237,59 @@ func (w *managedUpdateWorker) poll(ctx context.Context) error {
 	return nil
 }
 
+func (w *managedUpdateWorker) bindClaimedUpdate(ctx context.Context, ownerID string, job serviceapi.AgentUpdateJob, client managedUpdateAPI, key ed25519.PrivateKey) error {
+	return w.bindClaimedUpdateWithin(ctx, ownerID, job, client, key, 5*time.Second)
+}
+
+func (w *managedUpdateWorker) bindClaimedUpdateWithin(ctx context.Context, ownerID string, job serviceapi.AgentUpdateJob, client managedUpdateAPI, key ed25519.PrivateKey, retryFor time.Duration) error {
+	deadline := time.Now().Add(retryFor)
+	var bindErr error
+	for {
+		bindErr = w.updateInstallationReservation(ownerID, job)
+		if bindErr == nil || !errors.Is(bindErr, installstate.ErrLockBusy) || time.Now().After(deadline) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	if bindErr == nil {
+		return nil
+	}
+	// The service has consumed this attempt. Persist enough local state to retry
+	// its failure report even if the service is temporarily unreachable.
+	receipt := managedUpdateReceipt{Version: 1, Job: job, State: "downloading", CreatedAt: time.Now().UTC(), HelperFinished: true, HelperError: "update_handoff_failed", HelperID: ownerID, ReservationID: ownerID}
+	if !w.validReceipt(receipt) {
+		return errors.Join(errors.New("service returned an invalid managed update job"), bindErr)
+	}
+	if err := w.writeReceipt(receipt); err != nil {
+		return errors.Join(bindErr, err)
+	}
+	reportCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := client.ReportAgentUpdate(reportCtx, w.networkID, w.nodeID, serviceapi.AgentUpdateReport{
+		JobID: job.ID, Attempt: job.Attempt, ReleaseTag: job.ReleaseTag, State: "failed", SafeError: receipt.HelperError,
+	}, key); err != nil {
+		return errors.Join(bindErr, err)
+	}
+	return errors.Join(bindErr, w.removeManagedUpdateReceipt(w.receiptPath(), job.ID))
+}
+
 func (w *managedUpdateWorker) recoverInstallationUpdate(ctx context.Context) error {
+	inv, err := installstate.Load(w.installDir)
+	if err != nil {
+		return err
+	}
+	reservationPath := filepath.Join(inv.LockDir, managedUpdateReservationName)
+	if _, err := os.Lstat(reservationPath); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return errors.New("cannot inspect installation update reservation")
+	}
 	var reservation managedUpdateReservation
-	err := w.withInstallationLock(func(_ installstate.Inventory, path string) error {
+	err = w.withInstallationLock(func(_ installstate.Inventory, path string) error {
 		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 			return nil
 		} else if err != nil {
@@ -320,22 +376,33 @@ func (w *managedUpdateWorker) recoverOrphanedUpdateWithoutCredentials(reservatio
 	if err := json.Unmarshal(data, &receipt); err != nil || receipt.Version != 1 || receipt.Job.ID != reservation.JobID || receipt.Job.NetworkID != reservation.NetworkID || receipt.Job.NodeID != reservation.NodeID || receipt.ReservationID != reservation.OwnerID {
 		return errors.New("orphaned managed update receipt does not match its reservation")
 	}
-	active := false
-	if receipt.HelperID != "" {
-		active, err = managedUpdateHelperActive(receiptPath, receipt.HelperID)
-		if err != nil {
-			return err
-		}
-	}
-	if active || (!receipt.HelperFinished && time.Now().Before(receipt.Job.ExpiresAt)) {
+	if !receipt.HelperFinished && time.Now().Before(receipt.Job.ExpiresAt) {
 		slog.Warn("managed update recovery is waiting for its job to finish or expire", "network_id", reservation.NetworkID, "credential_error", credentialErr)
 		return nil
 	}
 	slog.Warn("managed update recovery is cleaning up an expired job without credentials", "network_id", reservation.NetworkID, "credential_error", credentialErr)
-	if err := os.Remove(receiptPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+	runnerLock, err := lockManagedUpdateRunner(receiptPath, receipt.HelperID)
+	if errors.Is(err, installstate.ErrLockBusy) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	return w.releaseAbandonedReservation(reservation, receipt.HelperFinished)
+	defer runnerLock.Close()
+	latest, err := readManagedUpdateReceiptFile(receiptPath)
+	if err != nil {
+		return err
+	}
+	if !worker.validReceipt(latest) || latest.Job.ID != receipt.Job.ID || latest.HelperID != receipt.HelperID || latest.Job.ReleaseTag != receipt.Job.ReleaseTag || latest.Job.ArtifactSHA256 != receipt.Job.ArtifactSHA256 {
+		return errors.New("orphaned managed update receipt changed during cleanup")
+	}
+	if !latest.HelperFinished && time.Now().Before(latest.Job.ExpiresAt) {
+		return nil
+	}
+	if err := worker.removeManagedUpdateReceipt(receiptPath, latest.Job.ID); err != nil {
+		return err
+	}
+	return w.releaseAbandonedReservation(reservation, latest.HelperFinished)
 }
 
 func (w *managedUpdateWorker) releaseAbandonedReservation(reservation managedUpdateReservation, terminal bool) error {
@@ -609,6 +676,28 @@ func managedUpdateReceiptExists(stateDir, networkID string) (bool, error) {
 	return true, nil
 }
 
+func readManagedUpdateReceiptFile(path string) (managedUpdateReceipt, error) {
+	var receipt managedUpdateReceipt
+	if err := installstate.CheckPrivateFile(path); err != nil {
+		return receipt, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return receipt, err
+	}
+	if err := json.Unmarshal(data, &receipt); err != nil {
+		return managedUpdateReceipt{}, errors.New("managed update receipt is invalid")
+	}
+	if receipt.Job.Attempt == 0 {
+		receipt.Job.Attempt = 1
+		updated, err := json.Marshal(receipt)
+		if err != nil || writeManagedUpdateReceipt(path, receipt.Job.ID, append(updated, '\n')) != nil {
+			return managedUpdateReceipt{}, errors.New("cannot migrate legacy managed update receipt")
+		}
+	}
+	return receipt, nil
+}
+
 func (w *managedUpdateWorker) recoverReceipt(ctx context.Context) error {
 	path := w.receiptPath()
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
@@ -662,15 +751,31 @@ func (w *managedUpdateWorker) recoverReceipt(ctx context.Context) error {
 	if time.Now().Before(receipt.Job.ExpiresAt) {
 		return nil
 	}
-	active := false
-	if receipt.HelperID != "" {
-		active, err = managedUpdateHelperActive(path, receipt.HelperID)
-		if err != nil {
-			return err
-		}
-	}
-	if active {
+	runnerLock, err := lockManagedUpdateRunner(path, receipt.HelperID)
+	if errors.Is(err, installstate.ErrLockBusy) {
 		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer runnerLock.Close()
+	latest, err := readManagedUpdateReceiptFile(path)
+	if err != nil {
+		return err
+	}
+	if !w.validReceipt(latest) || latest.Job.ID != receipt.Job.ID || latest.HelperID != receipt.HelperID || latest.Job.ReleaseTag != receipt.Job.ReleaseTag || latest.Job.ArtifactSHA256 != receipt.Job.ArtifactSHA256 {
+		return errors.New("managed update receipt changed during recovery")
+	}
+	receipt = latest
+	if receipt.HelperFinished {
+		if Version == receipt.Job.ReleaseTag && receipt.HelperError == "" {
+			return w.finishOrAbandonExpiredReceipt(ctx, path, &receipt, "succeeded", "", Version)
+		}
+		failure := receipt.HelperError
+		if !managedUpdateSafeError.MatchString(failure) || failure == "" {
+			failure = "update_failed"
+		}
+		return w.finishOrAbandonExpiredReceipt(ctx, path, &receipt, "failed", failure, "")
 	}
 	return w.finishOrAbandonExpiredReceipt(ctx, path, &receipt, "failed", "update_not_applied", "")
 }
@@ -688,7 +793,7 @@ func (w *managedUpdateWorker) finishOrAbandonExpiredReceipt(ctx context.Context,
 			return err
 		}
 	}
-	return os.Remove(path)
+	return w.removeManagedUpdateReceipt(path, receipt.Job.ID)
 }
 
 func (w *managedUpdateWorker) finishManagedUpdateReceipt(ctx context.Context, path string, receipt *managedUpdateReceipt, state, safeError, resultVersion string) error {
@@ -702,7 +807,7 @@ func (w *managedUpdateWorker) finishManagedUpdateReceipt(ctx context.Context, pa
 			return err
 		}
 	}
-	return os.Remove(path)
+	return w.removeManagedUpdateReceipt(path, receipt.Job.ID)
 }
 
 func (w *managedUpdateWorker) advanceReceiptStatus(ctx context.Context, receipt *managedUpdateReceipt, targetState, safeError, resultVersion string) error {
@@ -778,7 +883,7 @@ func reportManagedUpdateProgress(ctx context.Context, receiptPath, helperID, tar
 		if err != nil {
 			return errors.New("cannot encode managed update receipt")
 		}
-		if err := installstate.WritePrivate(receiptPath, append(data, '\n')); err != nil {
+		if err := writeManagedUpdateReceipt(receiptPath, updated.Job.ID, append(data, '\n')); err != nil {
 			return errors.New("cannot securely save managed update receipt")
 		}
 		return nil
@@ -827,17 +932,82 @@ func (w *managedUpdateWorker) writeReceipt(receipt managedUpdateReceipt) error {
 	if err != nil {
 		return errors.New("cannot encode managed update receipt")
 	}
-	if err := installstate.WritePrivate(w.receiptPath(), append(data, '\n')); err != nil {
+	if err := writeManagedUpdateReceipt(w.receiptPath(), receipt.Job.ID, append(data, '\n')); err != nil {
 		return errors.New("cannot securely save managed update receipt")
 	}
 	return nil
 }
 
-func managedUpdateHelperActive(receiptPath, helperID string) (bool, error) {
-	if !managedUpdateRunnerID.MatchString(helperID) {
-		return false, errors.New("managed update helper identity is invalid")
+func managedUpdateReceiptLockName(receiptPath string) (string, error) {
+	name := filepath.Base(receiptPath)
+	networkID := strings.TrimSuffix(name, ".update-job.json")
+	if name != networkID+".update-job.json" || !config.ValidIdentifier(networkID) {
+		return "", errors.New("managed update receipt filename is invalid")
 	}
-	lock, err := installstate.LockNamed(filepath.Dir(receiptPath), ".agent-update-runner-"+helperID+".lock", false)
+	return managedUpdateReceiptLockPrefix + networkID + ".lock", nil
+}
+
+func withManagedUpdateReceiptLock(receiptPath string, operation func() error) error {
+	dir := filepath.Dir(receiptPath)
+	lockName, err := managedUpdateReceiptLockName(receiptPath)
+	if err != nil {
+		return err
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		lock, err := installstate.LockNamed(dir, lockName, false)
+		if err == nil {
+			return errors.Join(operation(), lock.Close())
+		}
+		if !errors.Is(err, installstate.ErrLockBusy) || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func writeManagedUpdateReceipt(receiptPath, expectedJobID string, data []byte) error {
+	return withManagedUpdateReceiptLock(receiptPath, func() error {
+		if expectedJobID != "" {
+			if err := installstate.CheckPrivateFile(receiptPath); err == nil {
+				var existing managedUpdateReceipt
+				contents, readErr := os.ReadFile(receiptPath)
+				if readErr != nil || json.Unmarshal(contents, &existing) != nil || existing.Job.ID != expectedJobID {
+					return errors.New("managed update receipt ownership changed")
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		return installstate.WritePrivate(receiptPath, data)
+	})
+}
+
+func (w *managedUpdateWorker) removeManagedUpdateReceipt(receiptPath, expectedJobID string) error {
+	return withManagedUpdateReceiptLock(receiptPath, func() error {
+		if err := installstate.CheckPrivateFile(receiptPath); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		data, err := os.ReadFile(receiptPath)
+		if err != nil {
+			return err
+		}
+		var current managedUpdateReceipt
+		if json.Unmarshal(data, &current) != nil || current.Job.ID != expectedJobID {
+			return nil
+		}
+		if err := os.Remove(receiptPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	})
+}
+
+func managedUpdateHelperActive(receiptPath, helperID string) (bool, error) {
+	lock, err := lockManagedUpdateRunner(receiptPath, helperID)
 	if errors.Is(err, installstate.ErrLockBusy) {
 		return true, nil
 	}
@@ -846,3 +1016,17 @@ func managedUpdateHelperActive(receiptPath, helperID string) (bool, error) {
 	}
 	return false, lock.Close()
 }
+
+func lockManagedUpdateRunner(receiptPath, helperID string) (interface{ Close() error }, error) {
+	if helperID == "" {
+		return managedUpdateNoopLock{}, nil
+	}
+	if !managedUpdateRunnerID.MatchString(helperID) {
+		return nil, errors.New("managed update helper identity is invalid")
+	}
+	return installstate.LockNamed(filepath.Dir(receiptPath), ".agent-update-runner-"+helperID+".lock", false)
+}
+
+type managedUpdateNoopLock struct{}
+
+func (managedUpdateNoopLock) Close() error { return nil }

@@ -44,7 +44,7 @@ On Android, set both `PEERIMETER_WG_ENGINE=userspace` and
 | `generate-example` | Create example mesh configs and fresh keys |
 | `validate-config` | Validate a static YAML config and its key |
 | `run` | Run every network YAML in `--config-dir` (or one with `--network`/`--config`); `--manage-hosts=false` disables hosts-file updates |
-| `daemon` | Run configured networks, sync joined networks, and watch config-dir for changes |
+| `daemon` | Run configured networks, sync joined networks, watch config-dir for changes, and apply eligible managed update jobs |
 | `join` | Enroll with a join token or browser authorization (`--api-url`); interactive join offers saved managed API URLs |
 | `leave <network-id>` | Stop a network and remove its local enrollment; `--local-only` skips service contact, so verify the peer in the dashboard |
 | `sync` | Refresh all joined networks or select one with `--network-id`; under `sudo`, detects managed credentials in the invoking user's state directory |
@@ -83,6 +83,13 @@ STUN is best-effort and does not guarantee that a NAT or firewall accepts peer
 traffic. Startup logs include the selected `backend`, `wireguard_engine`, and
 `stun_socket` fields; `shared-wireguard-socket` means STUN uses the active
 WireGuard UDP socket.
+
+Managed remote update jobs are handled only by an eligible native service
+installed with `service install` on supported Linux, macOS, and Windows
+architectures. The service verifies the exact stable release artifact digest,
+then stops and restarts the managed service to apply the update. Foreground
+`daemon` runs and static/offline agents do not advertise update capability.
+See the [managed update details](docs/README.md#managed-remote-updates).
 
 Peer path health comes from the local WireGuard runtime. An idle peer with
 insufficient recent evidence stays `unknown`. See the

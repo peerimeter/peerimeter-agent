@@ -152,7 +152,7 @@ func TestAgentUpdateClientRejectsUnsupportedPlatformsAndInvalidJobs(t *testing.T
 	if validSafeAgentUpdateError("raw service error") || validSafeAgentUpdateError("../../path") || validSafeAgentUpdateError("Upper") {
 		t.Fatal("accepted unsafe update error text")
 	}
-	if err := validateAgentUpdateReport(AgentUpdateReport{JobID: "job-1", ReleaseTag: "v1.2.3", State: "succeeded", ResultVersion: "v1.2.2"}); err == nil {
+	if err := validateAgentUpdateReport(AgentUpdateReport{JobID: "job-1", Attempt: 1, ReleaseTag: "v1.2.3", State: "succeeded", ResultVersion: "v1.2.2"}); err == nil {
 		t.Fatal("accepted a success report for a different version")
 	}
 }

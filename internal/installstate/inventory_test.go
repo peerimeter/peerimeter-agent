@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 )
@@ -444,6 +445,44 @@ func TestStartupLeaseAndRemovalGate(t *testing.T) {
 	}
 	if err := startup.Check(); err == nil {
 		t.Fatal("already-loaded installed process fell back to source mode after inventory deletion")
+	}
+}
+
+func TestStartupRegistrationRetriesTransientInventoryLock(t *testing.T) {
+	dir := fixtureInstall(t)
+	p := fixtureProfile(t)
+	if err := RegisterProfile(dir, p); err != nil {
+		t.Fatal(err)
+	}
+	for _, operation := range []struct {
+		name string
+		run  func() error
+	}{
+		{name: "capture startup", run: func() error {
+			startup, err := CaptureStartup(dir)
+			if err == nil {
+				return startup.Close()
+			}
+			return err
+		}},
+		{name: "register runtime", run: func() error { return RegisterProfile(dir, p) }},
+	} {
+		t.Run(operation.name, func(t *testing.T) {
+			lock, err := Lock(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan struct{})
+			go func() {
+				time.Sleep(100 * time.Millisecond)
+				_ = lock.Close()
+				close(done)
+			}()
+			if err := operation.run(); err != nil {
+				t.Fatalf("startup operation failed during transient inventory contention: %v", err)
+			}
+			<-done
+		})
 	}
 }
 func TestRuntimeClaimCannotTakeAnotherProfile(t *testing.T) {
