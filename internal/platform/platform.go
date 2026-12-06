@@ -13,6 +13,7 @@ import (
 
 var ErrUnavailable = errors.New("native WireGuard agent runtime is unavailable in Phase 0; Phase 1 implements tunnel and service management")
 var ErrMappedEndpointProbeUnavailable = errors.New("active backend cannot probe through its WireGuard UDP socket")
+var ErrSessionReplaced = errors.New("platform session was replaced")
 
 // Desired includes private material only in memory; never serialize or log it.
 type Desired struct {
@@ -97,7 +98,8 @@ type Session interface {
 
 // SessionForceStopper retries a platform stop while retaining session identity
 // and releasing local session resources. Implementations must not stop a
-// replacement session owned by another run.
+// replacement session owned by another run and return ErrSessionReplaced when
+// one is active.
 type SessionForceStopper interface {
 	ForceStop(context.Context) error
 }

@@ -35,8 +35,10 @@ func (backend *forceStopBackend) Inspect(context.Context) (platform.Snapshot, er
 }
 
 type forceStopSession struct {
-	backend *forceStopBackend
-	err     error
+	backend      *forceStopBackend
+	err          error
+	forceStopErr error
+	leaveActive  bool
 }
 
 func (*forceStopSession) Reconcile(context.Context, platform.Desired) error { return nil }
@@ -44,13 +46,16 @@ func (*forceStopSession) Snapshot(context.Context) (platform.Snapshot, error) {
 	return platform.Snapshot{}, nil
 }
 func (session *forceStopSession) Close(context.Context) error {
-	if session.err == nil {
+	if session.err == nil && !session.leaveActive {
 		session.backend.state = "disconnected"
 	}
 	return session.err
 }
 func (session *forceStopSession) ForceStop(context.Context) error {
 	session.backend.stopCalls++
+	if session.forceStopErr != nil {
+		return session.forceStopErr
+	}
 	if session.backend.stopErr == nil {
 		session.backend.state = "disconnected"
 	}
@@ -86,6 +91,19 @@ func TestCloseSessionDoesNotStopWithoutOwningSession(t *testing.T) {
 	}
 	if backend.stopCalls != 0 || backend.state != "connected" {
 		t.Fatalf("stop calls=%d state=%q without an owning session", backend.stopCalls, backend.state)
+	}
+}
+
+func TestCloseSessionAcceptsReplacementWithoutStoppingIt(t *testing.T) {
+	backend := &forceStopBackend{state: "connected"}
+	session := &forceStopSession{
+		backend: backend, forceStopErr: platform.ErrSessionReplaced, leaveActive: true,
+	}
+	if err := closeSessionWithFallback(context.Background(), backend, session, "home-test"); err != nil {
+		t.Fatal(err)
+	}
+	if backend.stopCalls != 1 || backend.state != "connected" {
+		t.Fatalf("force stop calls=%d replacement state=%q", backend.stopCalls, backend.state)
 	}
 }
 

@@ -22,6 +22,7 @@ type recoverySession struct {
 	verify                 bool
 	verifyDuringReconcile  bool
 	trafficDuringReconcile bool
+	trafficAfterArm        bool
 	handshakeDelay         time.Duration
 	roamed                 string
 	state                  string
@@ -49,6 +50,9 @@ func (s *recoverySession) Snapshot(context.Context) (platform.Snapshot, error) {
 		}
 		s.peer.LastHandshake = time.Now().UTC()
 		s.peer.Endpoint = s.roamed
+	}
+	if s.trafficAfterArm && len(s.reconciled) == 1 && s.reads > 1 {
+		s.peer.ReceivedBytes++
 	}
 	state := s.state
 	if state == "" {
@@ -386,14 +390,17 @@ func TestEndpointRecoveryCommitsOnlyVerifiedRuntimePath(t *testing.T) {
 		successful              bool
 		verifiedDuringReconcile bool
 		trafficDuringReconcile  bool
+		trafficAfterArm         bool
 		handshakeDelay          time.Duration
+		previousHandshake       time.Time
 		snapshotState           string
 	}{
 		{name: "unverified restores previous endpoint", snapshotState: "running"},
 		{name: "verified candidate stays active", successful: true, handshakeDelay: 25 * time.Millisecond, snapshotState: "running"},
 		{name: "connected Android snapshot verifies candidate", successful: true, handshakeDelay: 25 * time.Millisecond, snapshotState: "connected"},
 		{name: "previous endpoint handshake during activation is not candidate proof", verifiedDuringReconcile: true, snapshotState: "connected"},
-		{name: "previous endpoint traffic during activation is not candidate proof", trafficDuringReconcile: true, snapshotState: "connected"},
+		{name: "previous endpoint traffic during activation is not candidate proof", trafficDuringReconcile: true, previousHandshake: time.Now().Add(-time.Minute), snapshotState: "connected"},
+		{name: "candidate traffic after armed snapshot verifies candidate", successful: true, trafficAfterArm: true, previousHandshake: time.Now().Add(-time.Minute), snapshotState: "connected"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			const current = "198.51.100.2:51820"
@@ -406,7 +413,7 @@ func TestEndpointRecoveryCommitsOnlyVerifiedRuntimePath(t *testing.T) {
 				Interface: config.Interface{PrivateKeyFile: "test.key", ListenPort: 51820, Address: []string{"10.216.254.1/32"}},
 				Peers:     []config.Peer{{Name: "other", PublicKey: publicKey, Endpoint: current, AllowedIPs: []string{"10.216.254.2/32"}}},
 			}}
-			session := &recoverySession{verify: test.successful, verifyDuringReconcile: test.verifiedDuringReconcile, trafficDuringReconcile: test.trafficDuringReconcile, handshakeDelay: test.handshakeDelay, roamed: roamed, state: test.snapshotState, peer: platform.PeerState{PublicKey: publicKey, Endpoint: current}}
+			session := &recoverySession{verify: test.successful && !test.trafficAfterArm, verifyDuringReconcile: test.verifiedDuringReconcile, trafficDuringReconcile: test.trafficDuringReconcile, trafficAfterArm: test.trafficAfterArm, handshakeDelay: test.handshakeDelay, roamed: roamed, state: test.snapshotState, peer: platform.PeerState{PublicKey: publicKey, Endpoint: current, LastHandshake: test.previousHandshake}}
 			runner := &managedRunner{session: session, currentDesired: desired, desired: desired}
 			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 			defer cancel()
@@ -416,8 +423,10 @@ func TestEndpointRecoveryCommitsOnlyVerifiedRuntimePath(t *testing.T) {
 			}
 			result := reports["other"]
 			wantEndpoint, wantState := current, "unverified"
-			if test.successful {
+			if test.successful && !test.trafficAfterArm {
 				wantEndpoint, wantState = roamed, "verified"
+			} else if test.trafficAfterArm {
+				wantEndpoint, wantState = candidate, "verified"
 			}
 			if len(session.reconciled) != 2 || session.reconciled[0] != candidate || session.peer.Endpoint != wantEndpoint || result.Result != wantState {
 				t.Fatalf("reconciliation = %v, result = %+v", session.reconciled, result)
