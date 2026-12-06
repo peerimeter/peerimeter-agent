@@ -198,6 +198,38 @@ func TestSelfUpdateIntegrationUpdatesOwnedFilesAndPreservesProfileData(t *testin
 	}
 }
 
+func TestSelfUpdateIntegrationUsesExactVersionAndPinnedDigest(t *testing.T) {
+	f := newSelfUpdateFixture(t, false)
+	var output bytes.Buffer
+	deps := f.deps("v1.2.0", nil, nil)
+	deps.fetch = func(context.Context, *http.Client, string, string) (string, map[string][]byte, error) {
+		t.Fatal("latest-release fetcher was used for an explicit version")
+		return "", nil, nil
+	}
+	expectedDigest := "sha256:" + strings.Repeat("a", 64)
+	deps.fetchVersion = func(_ context.Context, _ *http.Client, goos, goarch, tag, digest string) (string, map[string][]byte, error) {
+		if goos != "linux" || goarch != runtime.GOARCH || tag != "v1.2.0" || digest != expectedDigest {
+			t.Fatalf("unexpected exact release request: %s/%s %s %s", goos, goarch, tag, digest)
+		}
+		return f.deps(tag, nil, nil).fetch(context.Background(), nil, goos, goarch)
+	}
+	deps.progress = newSelfUpdateProgress(io.Discard)
+	if err := selfUpdateAt(selfUpdateOptions{
+		ctx: context.Background(), out: &output, jsonOutput: true, installDir: f.install,
+		currentVersion: "dev", targetVersion: "v1.2.0", expectedDigest: expectedDigest,
+		goos: "linux", goarch: runtime.GOARCH, deps: deps,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var result selfUpdateResult
+	if err := json.Unmarshal(output.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.State != "updated" || result.UpdatedVersion != "v1.2.0" {
+		t.Fatalf("unexpected exact-version result: %+v", result)
+	}
+}
+
 func TestSelfUpdateDeclinedBeforeFetchingPackage(t *testing.T) {
 	f := newSelfUpdateFixture(t, false)
 	deps := f.deps("v1.2.0", nil, nil)

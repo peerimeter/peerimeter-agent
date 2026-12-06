@@ -18,17 +18,21 @@ import (
 )
 
 type managedRegistrationOptions struct {
-	ctx               context.Context
-	client            *serviceapi.Client
-	networkID         string
-	nodeID            string
-	publicKey         string
-	underlay          discovery.Underlay
-	desired           config.Config
-	candidate         *serviceapi.EndpointCandidate
-	revocationKeyFile string
-	hostsFileManaged  *bool
-	keepAlive         *int
+	ctx                  context.Context
+	client               *serviceapi.Client
+	networkID            string
+	nodeID               string
+	publicKey            string
+	underlay             discovery.Underlay
+	desired              config.Config
+	candidate            *serviceapi.EndpointCandidate
+	revocationKeyFile    string
+	hostsFileManaged     *bool
+	keepAlive            *int
+	backend              platform.Backend
+	authType             string
+	cliDeviceID          string
+	agentUpdateSupported bool
 }
 
 func refreshManagedRegistration(options managedRegistrationOptions) (serviceapi.RegisteredNode, error) {
@@ -90,15 +94,28 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 	}
 	keepAlive := effectiveKeepAlive(desired, options.keepAlive)
 	ipv6Status := discovery.DetectIPv6Status(underlay.Name)
+	backendDescription := platform.DescribeBackend(options.backend)
+	authType := options.authType
+	if authType == "" {
+		authType = enrollmentTokenAuthType
+	}
 	updated, err := client.RegisterNode(ctx, networkID, nodeID, serviceapi.NodeRegistration{
 		Version: 1, AgentCLIVersion: Version, PublicKey: publicKey, RevocationKey: revocationKey, ListenPort: desired.Interface.ListenPort,
 		PrimaryInterface: underlay.Name, LocalAddresses: underlay.Addresses,
 		PublicEndpoint: previous.PublicEndpoint, EndpointCandidate: candidate,
-		OS:               runtime.GOOS,
-		MTU:              platform.EffectiveMTU(desired.Interface.MTU),
-		KeepAlive:        &keepAlive,
-		IPv6:             &serviceapi.NodeIPv6Status{PrimaryInterface: ipv6Status.PrimaryInterface, Global: ipv6Status.Global},
-		HostsFileManaged: options.hostsFileManaged,
+		OS:                   runtime.GOOS,
+		Arch:                 runtime.GOARCH,
+		WireGuardEngine:      backendDescription.WireGuardEngine,
+		WireGuardBackend:     backendDescription.Name,
+		STUNSocket:           backendDescription.STUNSocket,
+		TermuxAppVersion:     termuxAppVersionFromEnvironment(),
+		AuthType:             authType,
+		CLIDeviceID:          options.cliDeviceID,
+		AgentUpdateSupported: options.agentUpdateSupported && managedAgentUpdateCapability(true),
+		MTU:                  platform.EffectiveMTU(desired.Interface.MTU),
+		KeepAlive:            &keepAlive,
+		IPv6:                 &serviceapi.NodeIPv6Status{PrimaryInterface: ipv6Status.PrimaryInterface, Global: ipv6Status.Global},
+		HostsFileManaged:     options.hostsFileManaged,
 	})
 	if err != nil {
 		return serviceapi.RegisteredNode{}, fmt.Errorf("cannot refresh node registration: %w", err)

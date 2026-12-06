@@ -61,7 +61,7 @@ On Android, set both `PEERIMETER_WG_ENGINE=userspace` and
 | `info` | Show version, environment and resolved directories |
 | `version` | Show version information |
 | `check-update` | Check whether a newer version is available |
-| `self-update` | Update an installed agent to the latest stable release |
+| `self-update` | Update an installed agent to the latest or a selected stable release |
 
 Peer endpoint-observation and recovery-attempt timestamps shown by `wg` use
 the CLI process's local time in `YYYY-MM-DD HH:mm:ss` format; the timezone

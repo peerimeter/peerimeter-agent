@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"time"
@@ -54,20 +55,27 @@ type daemonRecovery struct {
 	canRecover                        bool
 	hostsFileManaged                  *bool
 	revocationKeyFile                 string
+	backend                           platform.Backend
+	authType                          string
+	cliDeviceID                       string
+	agentUpdateSupported              bool
 	nextAttempt                       time.Time
 }
 
 type daemonNetworkOptions struct {
-	ctx              context.Context
-	runner           agent.RecoveryRuntime
-	base             paths.Layout
-	paths            paths.Options
-	networkID        string
-	preferSudoState  bool
-	interval         time.Duration
-	canRecover       bool
-	debug            bool
-	hostsFileManaged *bool
+	ctx               context.Context
+	runner            agent.RecoveryRuntime
+	backend           platform.Backend
+	base              paths.Layout
+	paths             paths.Options
+	networkID         string
+	preferSudoState   bool
+	interval          time.Duration
+	canRecover        bool
+	debug             bool
+	hostsFileManaged  *bool
+	allowAgentUpdates bool
+	nativeService     bool
 }
 
 func runDaemonNetwork(options daemonNetworkOptions) {
@@ -96,11 +104,23 @@ func runDaemonNetwork(options daemonNetworkOptions) {
 		runPeriodicSync(ctx, interval, syncOnce)
 		return
 	}
+	if options.allowAgentUpdates && options.nativeService {
+		if executable, executableErr := os.Executable(); executableErr == nil {
+			worker := &managedUpdateWorker{
+				client: client, networkID: networkID, nodeID: metadata.NodeID,
+				stateDir: layout.StateDir, keyPath: filepath.Join(layout.StateDir, "managed", networkID+".revoke"),
+				installDir: filepath.Dir(executable), serviceMode: true,
+			}
+			go worker.run(ctx)
+		}
+	}
 	recovery := daemonRecovery{
 		runner: runner, client: client, networkID: networkID, nodeID: metadata.NodeID,
 		revocationKeyFile: filepath.Join(layout.StateDir, "managed", networkID+".revoke"),
 		attempts:          make(map[string]time.Time), lastHealth: make(map[string]string), previousAttempts: make(map[string]platform.PeerRecovery),
 		canRecover: canRecover, hostsFileManaged: options.hostsFileManaged,
+		backend: options.backend, authType: managedAuthType(metadata.CLIManaged), cliDeviceID: managedCLIDeviceID(metadata, true),
+		agentUpdateSupported: options.allowAgentUpdates && managedAgentUpdateCapability(options.nativeService),
 	}
 	refreshRecoveryClient := func() bool {
 		if err := refreshDaemonRecoveryClient(&recovery, serviceConfigOptions{networkID: networkID, debug: debug}, layout); err != nil {
@@ -529,7 +549,7 @@ func (loop *daemonRecovery) refreshCandidate(ctx context.Context, snapshot platf
 			source = "wireguard_socket_stun"
 		}
 		candidate := &serviceapi.EndpointCandidate{Endpoint: mapped, WireGuardEndpoint: mapped, Source: source, ObservedAt: time.Now().UTC()}
-		_, err = registerManagedEndpoint(managedRegistrationOptions{ctx: refresh, client: loop.client, networkID: loop.networkID, nodeID: loop.nodeID, publicKey: snapshot.PublicKey, underlay: underlay, desired: loop.runner.Config(), candidate: candidate, revocationKeyFile: loop.revocationKeyFile, hostsFileManaged: loop.hostsFileManaged})
+		_, err = registerManagedEndpoint(managedRegistrationOptions{ctx: refresh, client: loop.client, networkID: loop.networkID, nodeID: loop.nodeID, publicKey: snapshot.PublicKey, underlay: underlay, desired: loop.runner.Config(), candidate: candidate, revocationKeyFile: loop.revocationKeyFile, hostsFileManaged: loop.hostsFileManaged, backend: loop.backend, authType: loop.authType, cliDeviceID: loop.cliDeviceID, agentUpdateSupported: loop.agentUpdateSupported})
 		if err == nil {
 			result = "candidate_registered"
 			loop.lastPublicIP = endpointAddress(mapped)
@@ -537,7 +557,7 @@ func (loop *daemonRecovery) refreshCandidate(ctx context.Context, snapshot platf
 			loop.pendingUnderlay = false
 		}
 	} else if loop.pendingUnderlay {
-		if _, regErr := registerManagedEndpoint(managedRegistrationOptions{ctx: refresh, client: loop.client, networkID: loop.networkID, nodeID: loop.nodeID, publicKey: snapshot.PublicKey, underlay: underlay, desired: loop.runner.Config(), revocationKeyFile: loop.revocationKeyFile, hostsFileManaged: loop.hostsFileManaged}); regErr == nil {
+		if _, regErr := registerManagedEndpoint(managedRegistrationOptions{ctx: refresh, client: loop.client, networkID: loop.networkID, nodeID: loop.nodeID, publicKey: snapshot.PublicKey, underlay: underlay, desired: loop.runner.Config(), revocationKeyFile: loop.revocationKeyFile, hostsFileManaged: loop.hostsFileManaged, backend: loop.backend, authType: loop.authType, cliDeviceID: loop.cliDeviceID, agentUpdateSupported: loop.agentUpdateSupported}); regErr == nil {
 			loop.pendingUnderlay = false
 		}
 	}

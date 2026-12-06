@@ -19,6 +19,7 @@ import (
 	"github.com/peerimeter/peerimeter-agent/internal/local"
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
 	"github.com/peerimeter/peerimeter-agent/internal/secret"
+	"github.com/peerimeter/peerimeter-agent/internal/service"
 	"github.com/peerimeter/peerimeter-agent/internal/serviceapi"
 	"github.com/spf13/cobra"
 )
@@ -252,7 +253,8 @@ func syncManagedNetwork(ctx context.Context, app *application, opts syncOptions,
 	registered, err := refreshManagedRegistration(managedRegistrationOptions{
 		ctx: ctx, client: client, networkID: networkID, nodeID: nodeID, publicKey: identity.PublicKey,
 		underlay: underlay, desired: current, revocationKeyFile: filepath.Join(layout.StateDir, "managed", networkID+".revoke"),
-		hostsFileManaged: identity.HostsFileManaged, keepAlive: desiredKeepAlive,
+		hostsFileManaged: identity.HostsFileManaged, keepAlive: desiredKeepAlive, backend: app.backend, authType: managedAuthType(metadata.CLIManaged), cliDeviceID: managedCLIDeviceID(metadata, metadataErr == nil),
+		agentUpdateSupported: service.IsNativeServiceProcess() && serviceapi.SupportsRemoteAgentUpdate(runtime.GOOS, runtime.GOARCH) && managedUpdateSchedulerAvailable(),
 	})
 	if err != nil {
 		return 0, err

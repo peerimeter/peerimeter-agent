@@ -1,0 +1,245 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/peerimeter/peerimeter-agent/internal/config"
+	"github.com/peerimeter/peerimeter-agent/internal/installstate"
+	"github.com/peerimeter/peerimeter-agent/internal/serviceapi"
+)
+
+func scheduleManagedAgentUpdate(installDir, receiptPath, tag, digest, id string) error {
+	if !managedUpdateStableTag.MatchString(tag) || !validUpdateArtifactDigest(digest) || !managedUpdateRunnerID.MatchString(id) {
+		return errors.New("managed update target is invalid")
+	}
+	if _, err := loadManagedUpdateReceipt(receiptPath, id, tag, digest); err != nil {
+		return errors.New("managed update receipt does not match the scheduled job")
+	}
+	executable := filepath.Join(installDir, "peerimeter-agent")
+	if runtime.GOOS == "windows" {
+		executable += ".exe"
+	}
+	if err := installstate.CheckFile(executable); err != nil {
+		return errors.New("installed agent executable is unsafe")
+	}
+	args := []string{"__managed-update-runner", receiptPath, tag, digest, id}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	switch runtime.GOOS {
+	case "linux":
+		unit := "peerimeter-agent-update-" + id
+		cmd := exec.CommandContext(ctx, "systemd-run", "--quiet", "--collect", "--unit="+unit, "--property=Type=oneshot", "--", executable, args[0], args[1], args[2], args[3], args[4])
+		if err := cmd.Run(); err != nil {
+			return errors.New("systemd could not start the managed update helper")
+		}
+		return nil
+	case "darwin":
+		return scheduleLaunchdUpdate(ctx, executable, receiptPath, tag, digest, id)
+	case "windows":
+		return scheduleWindowsManagedUpdate(ctx, executable, args, id)
+	default:
+		return errors.New("managed update helper is unavailable on this operating system")
+	}
+}
+
+func managedUpdateSchedulerAvailable() bool {
+	switch runtime.GOOS {
+	case "linux":
+		_, err := exec.LookPath("systemd-run")
+		return err == nil
+	case "darwin":
+		info, err := os.Stat("/bin/launchctl")
+		return err == nil && info.Mode().IsRegular()
+	case "windows":
+		_, err := exec.LookPath("schtasks.exe")
+		return err == nil
+	default:
+		return false
+	}
+}
+
+func managedAgentUpdateCapability(nativeService bool) bool {
+	return nativeService && serviceapi.SupportsRemoteAgentUpdate(runtime.GOOS, runtime.GOARCH) && managedUpdateSchedulerAvailable()
+}
+
+func scheduleLaunchdUpdate(ctx context.Context, executable, receiptPath, tag, digest, id string) error {
+	label := "com.peerimeter.agent.update." + id
+	plistPath := "/Library/LaunchDaemons/" + label + ".plist"
+	values := []string{executable, "__managed-update-runner", receiptPath, tag, digest, id}
+	var b strings.Builder
+	b.WriteString(xml.Header + "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>Label</key><string>")
+	_ = xml.EscapeText(&b, []byte(label))
+	b.WriteString("</string><key>ProgramArguments</key><array>")
+	for _, value := range values {
+		if strings.ContainsAny(value, "\x00\r\n") {
+			return errors.New("managed update helper arguments are invalid")
+		}
+		b.WriteString("<string>")
+		_ = xml.EscapeText(&b, []byte(value))
+		b.WriteString("</string>")
+	}
+	b.WriteString("</array><key>RunAtLoad</key><true/><key>KeepAlive</key><false/></dict></plist>\n")
+	file, err := os.OpenFile(plistPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	if err != nil {
+		return errors.New("cannot create protected launchd update helper")
+	}
+	_, writeErr := file.Write([]byte(b.String()))
+	syncErr := file.Sync()
+	closeErr := file.Close()
+	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
+		_ = os.Remove(plistPath)
+		return errors.New("cannot write launchd update helper")
+	}
+	cmd := exec.CommandContext(ctx, "/bin/launchctl", "bootstrap", "system", plistPath)
+	if err := cmd.Run(); err != nil {
+		_ = os.Remove(plistPath)
+		return errors.New("launchd could not start the managed update helper")
+	}
+	return nil
+}
+
+func scheduleWindowsManagedUpdate(ctx context.Context, executable string, args []string, id string) error {
+	taskName := "PeerimeterAgentUpdate-" + id
+	parts := make([]string, 0, len(args)+1)
+	parts = append(parts, quoteWindowsCommandArg(executable))
+	for _, arg := range args {
+		parts = append(parts, quoteWindowsCommandArg(arg))
+	}
+	commandLine := strings.Join(parts, " ")
+	runAt := time.Now().Add(2 * time.Minute)
+	create := exec.CommandContext(ctx, "schtasks.exe", "/Create", "/TN", taskName, "/SC", "ONCE", "/SD", runAt.Format("01/02/2006"), "/ST", runAt.Format("15:04"), "/TR", commandLine, "/RU", "SYSTEM", "/F")
+	if err := create.Run(); err != nil {
+		return errors.New("Task Scheduler could not create the managed update helper")
+	}
+	run := exec.CommandContext(ctx, "schtasks.exe", "/Run", "/TN", taskName)
+	if err := run.Run(); err != nil {
+		_ = exec.CommandContext(ctx, "schtasks.exe", "/Delete", "/TN", taskName, "/F").Run()
+		return errors.New("Task Scheduler could not start the managed update helper")
+	}
+	return nil
+}
+
+func quoteWindowsCommandArg(value string) string {
+	var result strings.Builder
+	result.WriteByte('"')
+	backslashes := 0
+	for _, char := range value {
+		if char == '\\' {
+			backslashes++
+			continue
+		}
+		if char == '"' {
+			result.WriteString(strings.Repeat(`\`, backslashes*2+1))
+			result.WriteRune(char)
+			backslashes = 0
+			continue
+		}
+		result.WriteString(strings.Repeat(`\`, backslashes))
+		backslashes = 0
+		result.WriteRune(char)
+	}
+	result.WriteString(strings.Repeat(`\`, backslashes*2))
+	result.WriteByte('"')
+	return result.String()
+}
+
+func runManagedUpdateRunner(ctx context.Context, args []string) error {
+	if len(args) != 4 {
+		return errors.New("invalid managed update helper arguments")
+	}
+	receiptPath, tag, digest, id := args[0], args[1], args[2], args[3]
+	if !managedUpdateStableTag.MatchString(tag) || !validUpdateArtifactDigest(digest) || !managedUpdateRunnerID.MatchString(id) {
+		return errors.New("managed update helper arguments are invalid")
+	}
+	if _, err := loadManagedUpdateReceipt(receiptPath, id, tag, digest); err != nil {
+		return errors.New("managed update receipt is unavailable or does not match helper arguments")
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return errors.New("cannot locate managed update helper executable")
+	}
+	command := exec.CommandContext(ctx, executable, "self-update", "--version", tag, "--sha256", digest, "--yes")
+	command.Stdin, command.Stdout, command.Stderr = nil, nil, nil
+	runErr := command.Run()
+	if err := finishManagedUpdateReceipt(receiptPath, id, runErr); err != nil {
+		runErr = errors.Join(runErr, err)
+	}
+	cleanupErr := cleanupManagedUpdateRunner(id)
+	return errors.Join(runErr, cleanupErr)
+}
+
+func finishManagedUpdateReceipt(path, id string, runErr error) error {
+	receipt, err := loadManagedUpdateReceipt(path, id, "", "")
+	if err != nil {
+		return err
+	}
+	receipt.HelperFinished = true
+	if runErr != nil {
+		receipt.HelperError = "update_failed"
+	}
+	encoded, err := json.Marshal(receipt)
+	if err != nil {
+		return errors.New("cannot encode managed update receipt result")
+	}
+	return installstate.WritePrivate(path, append(encoded, '\n'))
+}
+
+func loadManagedUpdateReceipt(path, id, tag, digest string) (managedUpdateReceipt, error) {
+	var receipt managedUpdateReceipt
+	if !managedUpdateRunnerID.MatchString(id) {
+		return receipt, errors.New("invalid helper identity")
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil || filepath.Base(filepath.Dir(absolute)) != "managed" {
+		return receipt, errors.New("receipt is outside a managed state directory")
+	}
+	networkID := strings.TrimSuffix(filepath.Base(absolute), ".update-job.json")
+	if !config.ValidIdentifier(networkID) || filepath.Base(absolute) != networkID+".update-job.json" {
+		return receipt, errors.New("receipt filename does not identify a network")
+	}
+	if err := installstate.CheckDirectory(filepath.Dir(absolute)); err != nil {
+		return receipt, errors.New("managed state directory is unsafe")
+	}
+	if err := installstate.CheckPrivateFile(absolute); err != nil {
+		return receipt, errors.New("managed update receipt is unsafe")
+	}
+	data, err := os.ReadFile(absolute)
+	if err != nil {
+		return receipt, err
+	}
+	if err := json.Unmarshal(data, &receipt); err != nil || receipt.Version != 1 || receipt.HelperID != id || !config.ValidIdentifier(receipt.Job.ID) || receipt.Job.Version != 1 ||
+		receipt.Job.NetworkID != networkID || !config.ValidIdentifier(receipt.Job.NodeID) || !managedUpdateStableTag.MatchString(receipt.Job.ReleaseTag) ||
+		receipt.Job.OS != runtime.GOOS || receipt.Job.Arch != runtime.GOARCH || receipt.Job.State != "downloading" || receipt.Job.ExpiresAt.IsZero() ||
+		receipt.Job.QueuedAt.IsZero() || receipt.Job.ClaimedAt.IsZero() || receipt.Job.UpdatedAt.IsZero() || !validUpdateArtifactDigest(receipt.Job.ArtifactSHA256) ||
+		(receipt.HelperError != "" && !managedUpdateSafeError.MatchString(receipt.HelperError)) || (tag != "" && receipt.Job.ReleaseTag != tag) || (digest != "" && receipt.Job.ArtifactSHA256 != digest) {
+		return managedUpdateReceipt{}, errors.New("managed update receipt does not match helper identity")
+	}
+	return receipt, nil
+}
+
+func cleanupManagedUpdateRunner(id string) error {
+	switch runtime.GOOS {
+	case "darwin":
+		label := "com.peerimeter.agent.update." + id
+		plist := "/Library/LaunchDaemons/" + label + ".plist"
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = exec.CommandContext(ctx, "/bin/launchctl", "bootout", "system/"+label).Run()
+		return os.Remove(plist)
+	case "windows":
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return exec.CommandContext(ctx, "schtasks.exe", "/Delete", "/TN", "PeerimeterAgentUpdate-"+id, "/F").Run()
+	default:
+		return nil
+	}
+}

@@ -61,20 +61,28 @@ type NodeIPv6Status struct {
 }
 
 type NodeRegistration struct {
-	Version           int                `json:"version"`
-	AgentCLIVersion   string             `json:"agent_cli_version,omitempty"`
-	PublicKey         string             `json:"public_key"`
-	RevocationKey     string             `json:"revocation_key,omitempty"`
-	ListenPort        int                `json:"listen_port"`
-	PrimaryInterface  string             `json:"primary_interface"`
-	LocalAddresses    []string           `json:"local_addresses"`
-	PublicEndpoint    string             `json:"public_endpoint,omitempty"`
-	EndpointCandidate *EndpointCandidate `json:"endpoint_candidate,omitempty"`
-	OS                string             `json:"os,omitempty"`
-	MTU               int                `json:"mtu,omitempty"`
-	KeepAlive         *int               `json:"keepalive,omitempty"`
-	IPv6              *NodeIPv6Status    `json:"ipv6,omitempty"`
-	HostsFileManaged  *bool              `json:"hosts_file_managed,omitempty"`
+	Version              int                `json:"version"`
+	AgentCLIVersion      string             `json:"agent_cli_version,omitempty"`
+	PublicKey            string             `json:"public_key"`
+	RevocationKey        string             `json:"revocation_key,omitempty"`
+	ListenPort           int                `json:"listen_port"`
+	PrimaryInterface     string             `json:"primary_interface"`
+	LocalAddresses       []string           `json:"local_addresses"`
+	PublicEndpoint       string             `json:"public_endpoint,omitempty"`
+	EndpointCandidate    *EndpointCandidate `json:"endpoint_candidate,omitempty"`
+	OS                   string             `json:"os,omitempty"`
+	Arch                 string             `json:"arch,omitempty"`
+	WireGuardEngine      string             `json:"wireguard_engine,omitempty"`
+	WireGuardBackend     string             `json:"wireguard_backend,omitempty"`
+	STUNSocket           string             `json:"stun_socket,omitempty"`
+	TermuxAppVersion     string             `json:"termux_app_version,omitempty"`
+	AuthType             string             `json:"auth_type,omitempty"`
+	CLIDeviceID          string             `json:"cli_device_id,omitempty"`
+	AgentUpdateSupported bool               `json:"agent_update_supported"`
+	MTU                  int                `json:"mtu,omitempty"`
+	KeepAlive            *int               `json:"keepalive,omitempty"`
+	IPv6                 *NodeIPv6Status    `json:"ipv6,omitempty"`
+	HostsFileManaged     *bool              `json:"hosts_file_managed,omitempty"`
 }
 
 type NodeConfig struct {
@@ -354,6 +362,21 @@ func validNodeRegistration(registration NodeRegistration) bool {
 	if registration.ListenPort < 1 || registration.ListenPort > 65535 {
 		return false
 	}
+	if !validOptionalRuntimeLabel(registration.Arch) {
+		return false
+	}
+	if !validOptionalRuntimeLabel(registration.WireGuardEngine) || !validOptionalRuntimeLabel(registration.WireGuardBackend) || !validOptionalRuntimeLabel(registration.STUNSocket) {
+		return false
+	}
+	if !validTermuxAppVersion(registration.TermuxAppVersion) {
+		return false
+	}
+	if !validAuthType(registration.AuthType) {
+		return false
+	}
+	if registration.AuthType == "cli_credential" && !validCLIProofDeviceID(registration.CLIDeviceID) || registration.AuthType != "cli_credential" && registration.CLIDeviceID != "" {
+		return false
+	}
 	if strings.TrimSpace(registration.PrimaryInterface) == "" || len(registration.PrimaryInterface) > 64 {
 		return false
 	}
@@ -369,6 +392,53 @@ func validNodeRegistration(registration NodeRegistration) bool {
 	if registration.PublicEndpoint != "" {
 		endpoint, err := netip.ParseAddrPort(registration.PublicEndpoint)
 		if err != nil || endpoint.Port() == 0 || !endpoint.Addr().IsGlobalUnicast() || endpoint.Addr().Zone() != "" || endpoint.Addr().Is4In6() {
+			return false
+		}
+	}
+	return true
+}
+
+func validTermuxAppVersion(value string) bool {
+	if value == "" {
+		return true
+	}
+	if len(value) > 64 || strings.TrimSpace(value) != value {
+		return false
+	}
+	for index, char := range value {
+		valid := char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || strings.ContainsRune(".+_-", char)
+		if !valid || index == 0 && !(char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+func validAuthType(value string) bool {
+	return value == "" || value == "enrollment_token" || value == "cli_credential"
+}
+
+func validCLIProofDeviceID(value string) bool {
+	if len(value) < 43 || len(value) > 128 {
+		return false
+	}
+	for _, char := range value {
+		if !(char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || strings.ContainsRune("._~-", char)) {
+			return false
+		}
+	}
+	return true
+}
+
+func validOptionalRuntimeLabel(value string) bool {
+	if value == "" {
+		return true
+	}
+	if len(value) > 64 || strings.TrimSpace(value) != value {
+		return false
+	}
+	for _, char := range value {
+		if !(char >= 'a' && char <= 'z' || char >= '0' && char <= '9' || char == '-' || char == '_') {
 			return false
 		}
 	}
