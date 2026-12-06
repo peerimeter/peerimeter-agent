@@ -71,7 +71,7 @@ func TestLocalChannel(t *testing.T) {
 	var reloaded atomic.Bool
 	var stopped atomic.Bool
 	var appliedConfig string
-	closeServer, err := Serve(ctx, dir, Operations{InstanceID: "instance", NetworkID: "test", ConfigPath: filepath.Join(dir, "service.yaml"), AgentUpdateSupported: true, Config: func() ([]byte, error) {
+	closeServer, err := Serve(ctx, dir, Operations{InstanceID: "instance", NetworkID: "test", ConfigPath: filepath.Join(dir, "service.yaml"), AgentUpdateSupported: true, RuntimeDescription: platform.BackendDescription{Name: "linux-wireguard-go", WireGuardEngine: "userspace", STUNSocket: "shared-wireguard-socket"}, TermuxAppVersion: "0.118.0", Config: func() ([]byte, error) {
 		return []byte(`{"network":{"id":"test"}}`), nil
 	}, ApplyConfig: func(_ context.Context, data []byte) error {
 		appliedConfig = string(data)
@@ -85,7 +85,7 @@ func TestLocalChannel(t *testing.T) {
 	}
 	defer closeServer()
 	identity, err := GetIdentity(ctx, dir)
-	if err != nil || identity.InstanceID != "instance" || identity.RuntimeID == "" || identity.NetworkID != "test" || identity.ConfigPath != filepath.Join(dir, "service.yaml") || !identity.AgentUpdateSupported {
+	if err != nil || identity.InstanceID != "instance" || identity.RuntimeID == "" || identity.NetworkID != "test" || identity.ConfigPath != filepath.Join(dir, "service.yaml") || !identity.AgentUpdateSupported || identity.WireGuardEngine != "userspace" || identity.WireGuardBackend != "linux-wireguard-go" || identity.STUNSocket != "shared-wireguard-socket" || identity.TermuxAppVersion != "0.118.0" {
 		t.Fatalf("GetIdentity() = %+v, %v", identity, err)
 	}
 	config, err := GetConfig(ctx, dir, identity)

@@ -190,7 +190,7 @@ func TestRegisterNodeReturnsAllocatedTunnelAddress(t *testing.T) {
 		var registration NodeRegistration
 		if err := json.NewDecoder(r.Body).Decode(&registration); err != nil {
 			t.Errorf("decode registration: %v", err)
-		} else if registration.Arch != "arm64" || registration.AuthType != "cli_credential" || registration.CLIDeviceID != deviceID || !registration.AgentUpdateSupported {
+		} else if registration.Arch != "arm64" || registration.AuthType != "cli_credential" || registration.CLIDeviceID != deviceID || !registration.AgentUpdateSupported || registration.WireGuardEngine != "userspace" || registration.WireGuardBackend != "linux-wireguard-go" || registration.STUNSocket != "shared-wireguard-socket" || registration.TermuxAppVersion != "0.118.0" {
 			t.Errorf("update registration identity was not sent: %+v", registration)
 		}
 		_, _ = io.WriteString(w, `{"version":1,"node_id":"node-a","tunnel_address":"10.90.0.2","public_key":"AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`)
@@ -199,7 +199,7 @@ func TestRegisterNodeReturnsAllocatedTunnelAddress(t *testing.T) {
 	client := newClient(JoinBundle{APIURL: server.URL, EnrollmentToken: "key"}, server.Client())
 	public := make([]byte, 32)
 	public[0] = 1
-	result, err := client.RegisterNode(context.Background(), "net-a", "node-a", NodeRegistration{Version: 1, PublicKey: base64.StdEncoding.EncodeToString(public), ListenPort: 51820, PrimaryInterface: "eth0", LocalAddresses: []string{"192.168.1.12/24"}, Arch: "arm64", AuthType: "cli_credential", CLIDeviceID: deviceID, AgentUpdateSupported: true})
+	result, err := client.RegisterNode(context.Background(), "net-a", "node-a", NodeRegistration{Version: 1, PublicKey: base64.StdEncoding.EncodeToString(public), ListenPort: 51820, PrimaryInterface: "eth0", LocalAddresses: []string{"192.168.1.12/24"}, Arch: "arm64", AuthType: "cli_credential", CLIDeviceID: deviceID, AgentUpdateSupported: true, WireGuardEngine: "userspace", WireGuardBackend: "linux-wireguard-go", STUNSocket: "shared-wireguard-socket", TermuxAppVersion: "0.118.0"})
 	if err != nil || result.TunnelAddress != "10.90.0.2" {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
@@ -218,6 +218,16 @@ func TestValidOptionalRuntimeMetadata(t *testing.T) {
 	}
 	if validOptionalRuntimeLabel("UPPERCASE") {
 		t.Fatal("accepted an invalid architecture/runtime label")
+	}
+	for _, value := range []string{"", "0.118.0", "0.118.0-beta+fdroid"} {
+		if !validOptionalRuntimeVersion(value) {
+			t.Errorf("rejected valid runtime version %q", value)
+		}
+	}
+	for _, value := range []string{" version", "bad\nvalue", strings.Repeat("a", 65)} {
+		if validOptionalRuntimeVersion(value) {
+			t.Errorf("accepted invalid runtime version %q", value)
+		}
 	}
 	invalidAuth := NodeRegistration{AuthType: "shell"}
 	if validAuthType(invalidAuth.AuthType) {

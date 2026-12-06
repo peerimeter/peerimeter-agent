@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"runtime"
+	"strings"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
@@ -30,9 +31,38 @@ type managedRegistrationOptions struct {
 	hostsFileManaged     *bool
 	keepAlive            *int
 	backend              platform.Backend
+	runtimeTelemetry     *managedRuntimeTelemetry
 	authType             string
 	cliDeviceID          string
 	agentUpdateSupported bool
+}
+
+type managedRuntimeTelemetry struct {
+	wireGuardEngine  string
+	wireGuardBackend string
+	stunSocket       string
+	termuxAppVersion string
+}
+
+func currentManagedRuntimeTelemetry(backend platform.Backend) managedRuntimeTelemetry {
+	description := platform.DescribeBackend(backend)
+	return managedRuntimeTelemetry{
+		wireGuardEngine: description.WireGuardEngine, wireGuardBackend: description.Name,
+		stunSocket: description.STUNSocket, termuxAppVersion: termuxAppVersion(),
+	}
+}
+
+func termuxAppVersion() string {
+	version := strings.TrimSpace(os.Getenv("TERMUX_APP__VERSION_NAME"))
+	if len(version) > 64 {
+		return ""
+	}
+	for _, char := range version {
+		if char < 0x20 || char > 0x7e {
+			return ""
+		}
+	}
+	return version
 }
 
 func refreshManagedRegistration(options managedRegistrationOptions) (serviceapi.RegisteredNode, error) {
@@ -98,6 +128,10 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 	if authType == "" {
 		authType = enrollmentTokenAuthType
 	}
+	telemetry := currentManagedRuntimeTelemetry(options.backend)
+	if options.runtimeTelemetry != nil {
+		telemetry = *options.runtimeTelemetry
+	}
 	updated, err := client.RegisterNode(ctx, networkID, nodeID, serviceapi.NodeRegistration{
 		Version: 1, AgentCLIVersion: Version, PublicKey: publicKey, RevocationKey: revocationKey, ListenPort: desired.Interface.ListenPort,
 		PrimaryInterface: underlay.Name, LocalAddresses: underlay.Addresses,
@@ -107,6 +141,10 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 		AuthType:             authType,
 		CLIDeviceID:          options.cliDeviceID,
 		AgentUpdateSupported: options.agentUpdateSupported && managedAgentUpdateCapability(true),
+		WireGuardEngine:      telemetry.wireGuardEngine,
+		WireGuardBackend:     telemetry.wireGuardBackend,
+		STUNSocket:           telemetry.stunSocket,
+		TermuxAppVersion:     telemetry.termuxAppVersion,
 		MTU:                  platform.EffectiveMTU(desired.Interface.MTU),
 		KeepAlive:            &keepAlive,
 		IPv6:                 &serviceapi.NodeIPv6Status{PrimaryInterface: ipv6Status.PrimaryInterface, Global: ipv6Status.Global},

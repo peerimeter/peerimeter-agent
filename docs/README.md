@@ -43,6 +43,11 @@ At tunnel startup, logs identify the selected `backend`, `wireguard_engine`,
 and `stun_socket`. `stun_socket=shared-wireguard-socket` confirms active-socket
 STUN multiplexing is enabled.
 
+Managed registrations also send these runtime values to the service for peer
+details in the dashboard. Termux reports `TERMUX_APP__VERSION_NAME` only when
+it is present and valid. The registration includes its join authentication
+type; the service omits the private CLI device ID from peer-list responses.
+
 Active-socket STUN discovery is available in userspace mode. Linux and Windows
 kernel mode retain the standalone STUN fallback; with port-translating NAT,
 that probe cannot report the external port mapped for the WireGuard socket.

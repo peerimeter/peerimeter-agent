@@ -189,6 +189,8 @@ type Operations struct {
 	PublicKey            string
 	HostsFileManaged     *bool
 	AgentUpdateSupported bool
+	RuntimeDescription   platform.BackendDescription
+	TermuxAppVersion     string
 	Config               func() ([]byte, error)
 	ApplyConfig          func(context.Context, []byte) error
 	// BeforeListen claims runtime ownership under its exclusive guard before any
@@ -283,6 +285,10 @@ func (server *controlServer) identity(w http.ResponseWriter, _ *http.Request) {
 		PublicKey:            ops.PublicKey,
 		HostsFileManaged:     ops.HostsFileManaged,
 		AgentUpdateSupported: ops.AgentUpdateSupported,
+		WireGuardEngine:      ops.RuntimeDescription.WireGuardEngine,
+		WireGuardBackend:     ops.RuntimeDescription.Name,
+		STUNSocket:           ops.RuntimeDescription.STUNSocket,
+		TermuxAppVersion:     ops.TermuxAppVersion,
 	}, nil)
 }
 
@@ -401,6 +407,10 @@ type Identity struct {
 	PublicKey            string `json:"public_key"`
 	HostsFileManaged     *bool  `json:"hosts_file_managed,omitempty"`
 	AgentUpdateSupported bool   `json:"agent_update_supported"`
+	WireGuardEngine      string `json:"wireguard_engine,omitempty"`
+	WireGuardBackend     string `json:"wireguard_backend,omitempty"`
+	STUNSocket           string `json:"stun_socket,omitempty"`
+	TermuxAppVersion     string `json:"termux_app_version,omitempty"`
 }
 
 func GetIdentity(ctx context.Context, dir string) (Identity, error) {
