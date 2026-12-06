@@ -22,6 +22,7 @@ type recoverySession struct {
 	verify                 bool
 	verifyDuringReconcile  bool
 	trafficDuringReconcile bool
+	handshakeDelay         time.Duration
 	roamed                 string
 	state                  string
 }
@@ -43,6 +44,9 @@ func (s *recoverySession) Reconcile(_ context.Context, desired platform.Desired)
 func (s *recoverySession) Snapshot(context.Context) (platform.Snapshot, error) {
 	s.reads++
 	if s.verify && len(s.reconciled) == 1 && s.reads == 1 {
+		if s.handshakeDelay > 0 {
+			time.Sleep(s.handshakeDelay)
+		}
 		s.peer.LastHandshake = time.Now().UTC()
 		s.peer.Endpoint = s.roamed
 	}
@@ -382,11 +386,12 @@ func TestEndpointRecoveryCommitsOnlyVerifiedRuntimePath(t *testing.T) {
 		successful              bool
 		verifiedDuringReconcile bool
 		trafficDuringReconcile  bool
+		handshakeDelay          time.Duration
 		snapshotState           string
 	}{
 		{name: "unverified restores previous endpoint", snapshotState: "running"},
-		{name: "verified candidate stays active", successful: true, snapshotState: "running"},
-		{name: "connected Android snapshot verifies candidate", successful: true, snapshotState: "connected"},
+		{name: "verified candidate stays active", successful: true, handshakeDelay: 25 * time.Millisecond, snapshotState: "running"},
+		{name: "connected Android snapshot verifies candidate", successful: true, handshakeDelay: 25 * time.Millisecond, snapshotState: "connected"},
 		{name: "previous endpoint handshake during activation is not candidate proof", verifiedDuringReconcile: true, snapshotState: "connected"},
 		{name: "previous endpoint traffic during activation is not candidate proof", trafficDuringReconcile: true, snapshotState: "connected"},
 	} {
@@ -401,9 +406,9 @@ func TestEndpointRecoveryCommitsOnlyVerifiedRuntimePath(t *testing.T) {
 				Interface: config.Interface{PrivateKeyFile: "test.key", ListenPort: 51820, Address: []string{"10.216.254.1/32"}},
 				Peers:     []config.Peer{{Name: "other", PublicKey: publicKey, Endpoint: current, AllowedIPs: []string{"10.216.254.2/32"}}},
 			}}
-			session := &recoverySession{verify: test.successful, verifyDuringReconcile: test.verifiedDuringReconcile, trafficDuringReconcile: test.trafficDuringReconcile, roamed: roamed, state: test.snapshotState, peer: platform.PeerState{PublicKey: publicKey, Endpoint: current}}
+			session := &recoverySession{verify: test.successful, verifyDuringReconcile: test.verifiedDuringReconcile, trafficDuringReconcile: test.trafficDuringReconcile, handshakeDelay: test.handshakeDelay, roamed: roamed, state: test.snapshotState, peer: platform.PeerState{PublicKey: publicKey, Endpoint: current}}
 			runner := &managedRunner{session: session, currentDesired: desired, desired: desired}
-			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 			defer cancel()
 			reports, err := runner.Recover(ctx, []RecoveryPeer{{Name: "other", Endpoint: candidate, AttemptID: "probe"}})
 			if err != nil {
