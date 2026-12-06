@@ -44,6 +44,12 @@ func TestFetchVerifiesReleasePackageAndSeparateNotices(t *testing.T) {
 	}
 }
 
+func TestFetchVersionRejectsPrereleaseTags(t *testing.T) {
+	if _, _, err := FetchVersion(context.Background(), nil, "linux", "amd64", "v1.2.3-rc.1", ""); err == nil {
+		t.Fatal("accepted a prerelease tag")
+	}
+}
+
 func sumLine(name string, data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:]) + "  " + name + "\n"

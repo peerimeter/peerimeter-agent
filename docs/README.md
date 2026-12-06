@@ -201,9 +201,14 @@ remain rejected. The managed Unix `pma` symlink must point directly to the
 adjacent agent binary. Key files and managed inventory files retain their
 private-file checks.
 `peerimeter-agent self-update` explicitly updates a registered installation to
-the latest stable release. It displays the current and latest versions, then
-asks for confirmation before upgrading. In a terminal, a Yes/No selector is
-shown with Yes selected by default; use `y`/`n`, arrows, or Enter. Non-terminal
+the latest stable release by default. `--version vX.Y.Z` selects an exact
+stable release tag; downgrades are refused. Managed update jobs can also pass
+`--sha256 sha256:<64-hex-digits>` to pin the platform artifact digest. The
+updater checks the release metadata, the `SHA256SUMS` entry and downloaded
+artifact against that digest before installation. It displays the current and
+target versions, then asks for confirmation before upgrading. In a terminal,
+a Yes/No selector is shown with Yes selected by default; use `y`/`n`, arrows,
+or Enter. Non-terminal
 input accepts `y` or `yes`. Pass `--yes` to skip the prompt. If no new version
 is available, it reports that without prompting. The command selects
 the package for the current OS and CPU, then checks it against the release
@@ -218,6 +223,7 @@ Startup checks may notify about an update, but never replace a running agent.
 ```sh
 peerimeter-agent self-update       # show versions and ask before upgrading
 peerimeter-agent self-update --yes # upgrade without prompting
+peerimeter-agent self-update --version v1.2.3 # choose an exact stable release
 ```
 
 With `--json`, the result includes the current and latest version; the

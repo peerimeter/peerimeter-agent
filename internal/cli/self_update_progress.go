@@ -26,6 +26,7 @@ type selfUpdateProgress struct {
 	color       bool
 	message     string
 	spinnerOnly bool
+	onStage     func(string)
 }
 
 type selfUpdateProgressOutcome uint8
@@ -69,6 +70,9 @@ func newSelfUpdateProgress(out io.Writer, colorMode ...string) *selfUpdateProgre
 func (p *selfUpdateProgress) start(message string) func(error) {
 	if p == nil || p.out == nil {
 		return func(error) {}
+	}
+	if p.onStage != nil {
+		p.onStage(message)
 	}
 	if !p.tty {
 		_, _ = fmt.Fprintf(p.out, "→ %s\n", message)

@@ -25,7 +25,15 @@ var releaseDownloadBase = "https://github.com/peerimeter/peerimeter-agent/releas
 const maxAssetSize = 128 << 20
 
 type release struct {
-	TagName string `json:"tag_name"`
+	TagName    string         `json:"tag_name"`
+	Draft      bool           `json:"draft"`
+	Prerelease bool           `json:"prerelease"`
+	Assets     []releaseAsset `json:"assets"`
+}
+
+type releaseAsset struct {
+	Name   string `json:"name"`
+	Digest string `json:"digest"`
 }
 
 // Fetch obtains the platform package and verifies the package's exact SHA-256
@@ -33,6 +41,16 @@ type release struct {
 // HTTPS GitHub release trust channel; no detached signature is implied.
 func Fetch(ctx context.Context, client *http.Client, goos, goarch string) (string, map[string][]byte, error) {
 	return fetchAt(releaseFetchOptions{ctx: ctx, client: client, goos: goos, goarch: goarch, latestEndpoint: latestReleaseEndpoint, releaseBase: releaseDownloadBase})
+}
+
+// FetchVersion downloads one immutable stable release and verifies both its
+// checksum manifest and the digest pinned by GitHub's release asset metadata.
+func FetchVersion(ctx context.Context, client *http.Client, goos, goarch, tag, expectedDigest string) (string, map[string][]byte, error) {
+	if !stableReleaseTag.MatchString(tag) {
+		return "", nil, errors.New("release tag is invalid")
+	}
+	endpoint := "https://api.github.com/repos/peerimeter/peerimeter-agent/releases/tags/" + url.PathEscape(tag)
+	return fetchVersionAt(ctx, client, goos, goarch, tag, expectedDigest, endpoint, releaseDownloadBase)
 }
 
 type releaseFetchOptions struct {
@@ -65,6 +83,49 @@ func fetchAt(options releaseFetchOptions) (string, map[string][]byte, error) {
 	if !releaseTag.MatchString(latest.TagName) {
 		return "", nil, errors.New("latest release has an invalid version tag")
 	}
+	return fetchRelease(ctx, client, goos, goarch, latest, "", releaseBase)
+}
+
+func fetchVersionAt(ctx context.Context, client *http.Client, goos, goarch, tag, expectedDigest, endpoint, releaseBase string) (string, map[string][]byte, error) {
+	if !stableReleaseTag.MatchString(tag) {
+		return "", nil, errors.New("release tag is invalid")
+	}
+	if client == nil {
+		client = http.DefaultClient
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	var selected release
+	if err := getJSON(ctx, client, endpoint, &selected); err != nil {
+		return "", nil, err
+	}
+	if selected.TagName != tag || selected.Draft || selected.Prerelease {
+		return "", nil, errors.New("selected release is unavailable or not stable")
+	}
+	if expectedDigest != "" && !validSHA256(expectedDigest) {
+		return "", nil, errors.New("pinned release artifact digest is invalid")
+	}
+	if expectedDigest == "" {
+		arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[goarch]
+		if arch == "" {
+			return "", nil, fmt.Errorf("self-update does not support %s/%s", goos, goarch)
+		}
+		expectedDigest = assetDigest(selected, "peerimeter-agent-"+goos+"-"+arch+assetExtension(goos))
+		if !validSHA256(expectedDigest) {
+			return "", nil, errors.New("release metadata does not include a valid artifact digest")
+		}
+	}
+	return fetchRelease(ctx, client, goos, goarch, selected, expectedDigest, releaseBase)
+}
+
+func fetchRelease(ctx context.Context, client *http.Client, goos, goarch string, selected release, expectedDigest, releaseBase string) (string, map[string][]byte, error) {
+	baseURL, err := url.Parse(releaseBase)
+	if err != nil || baseURL.Scheme != "https" || baseURL.Host == "" || baseURL.User != nil || baseURL.RawQuery != "" || baseURL.Fragment != "" {
+		return "", nil, errors.New("release base URL must be an HTTPS origin or path")
+	}
+	if !strings.HasSuffix(baseURL.Path, "/") {
+		baseURL.Path += "/"
+	}
 	arch := ""
 	switch goarch {
 	case "amd64":
@@ -76,7 +137,7 @@ func fetchAt(options releaseFetchOptions) (string, map[string][]byte, error) {
 	}
 	asset := "peerimeter-agent-" + goos + "-" + arch
 	base := *baseURL
-	base.Path += latest.TagName + "/"
+	base.Path += selected.TagName + "/"
 	manifest, err := getBytes(ctx, client, base.ResolveReference(&url.URL{Path: "SHA256SUMS"}).String(), 2<<20)
 	if err != nil {
 		return "", nil, fmt.Errorf("download release checksums: %w", err)
@@ -86,12 +147,18 @@ func fetchAt(options releaseFetchOptions) (string, map[string][]byte, error) {
 		return "", nil, err
 	}
 	archiveName := asset + assetExtension(goos)
+	if expectedDigest != "" && assetDigest(selected, archiveName) != expectedDigest {
+		return "", nil, errors.New("release artifact digest changed after the update was queued")
+	}
 	archive, err := getBytes(ctx, client, base.ResolveReference(&url.URL{Path: archiveName}).String(), maxAssetSize)
 	if err != nil {
 		return "", nil, fmt.Errorf("download release package: %w", err)
 	}
 	if err := verifySum(sums, archiveName, archive); err != nil {
 		return "", nil, err
+	}
+	if expectedDigest != "" && "sha256:"+sha256Hex(archive) != expectedDigest {
+		return "", nil, errors.New("release artifact does not match the pinned digest")
 	}
 	files, err := unpack(goos, archive)
 	if err != nil {
@@ -113,12 +180,35 @@ func fetchAt(options releaseFetchOptions) (string, map[string][]byte, error) {
 		}
 		files["peerimeter-agent.NOTICES.txt"] = notices
 	}
-	return latest.TagName, files, nil
+	return selected.TagName, files, nil
+}
+
+func assetDigest(selected release, name string) string {
+	for _, asset := range selected.Assets {
+		if asset.Name == name {
+			return asset.Digest
+		}
+	}
+	return ""
+}
+
+func validSHA256(digest string) bool {
+	if len(digest) != len("sha256:")+64 || !strings.HasPrefix(digest, "sha256:") {
+		return false
+	}
+	_, err := hex.DecodeString(strings.TrimPrefix(digest, "sha256:"))
+	return err == nil
+}
+
+func sha256Hex(data []byte) string {
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:])
 }
 
 const windowsCommandAlias = "@echo off\r\nsetlocal DisableDelayedExpansion\r\n\"%~dp0peerimeter-agent.exe\" %*\r\nexit /b %ERRORLEVEL%\r\n"
 
 var releaseTag = regexp.MustCompile(`^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?$`)
+var stableReleaseTag = regexp.MustCompile(`^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$`)
 
 func assetExtension(goos string) string {
 	if goos == "windows" {

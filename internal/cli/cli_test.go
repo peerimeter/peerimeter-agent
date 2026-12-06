@@ -227,7 +227,7 @@ func TestErrorRedaction(t *testing.T) {
 
 func TestSelfUpdateHasExplicitHelp(t *testing.T) {
 	code, out, stderr := invoke(t, "self-update", "--help")
-	if code != 0 || stderr != "" || !strings.Contains(out, "latest stable release") || !strings.Contains(out, "SHA256SUMS") || !strings.Contains(out, "--yes") {
+	if code != 0 || stderr != "" || !strings.Contains(out, "latest stable release") || !strings.Contains(out, "SHA256SUMS") || !strings.Contains(out, "--yes") || !strings.Contains(out, "--version") || !strings.Contains(out, "--sha256") {
 		t.Fatalf("unexpected update help: %d %q %s", code, out, stderr)
 	}
 	if code, _, _ := invoke(t, "update", "--help"); code == 0 {
@@ -256,7 +256,7 @@ func TestHelpAllListsHiddenCommands(t *testing.T) {
 	if code != 0 || stderr != "" {
 		t.Fatalf("default help failed: %d %q %s", code, out, stderr)
 	}
-	for _, command := range []string{"__update-helper", "__recover-helper", "register-installation"} {
+	for _, command := range []string{"__update-helper", "__recover-helper", "__managed-update-runner", "register-installation"} {
 		if strings.Contains(out, command) {
 			t.Errorf("default help unexpectedly lists hidden command %q", command)
 		}

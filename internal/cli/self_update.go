@@ -21,21 +21,25 @@ import (
 	"github.com/peerimeter/peerimeter-agent/internal/local"
 	"github.com/peerimeter/peerimeter-agent/internal/selfupdate"
 	"github.com/peerimeter/peerimeter-agent/internal/service"
+	"github.com/peerimeter/peerimeter-agent/internal/serviceapi"
 	"github.com/spf13/cobra"
 )
 
 func newSelfUpdateCommand(app *application) *cobra.Command {
 	var yes bool
+	var targetVersion, expectedDigest string
 	cmd := &cobra.Command{
 		Use:   "self-update",
-		Short: "Update this installed agent to the latest stable release",
-		Long:  "Checks for the latest stable release, displays the current and new versions, asks before updating unless --yes is set, verifies SHA256SUMS, and replaces only program files recorded by this installation.",
+		Short: "Update this installed agent to a stable release",
+		Long:  "Updates to the latest stable release by default, or to the exact stable release selected with --version. The SHA256SUMS entry and artifact digest are verified before replacing only inventoried program files.",
 		Args:  noArguments,
 		RunE: app.handle(func(cmd *cobra.Command) error {
-			return selfUpdate(selfUpdateCommandOptions{ctx: cmd.Context(), out: app.out, promptOut: app.promptOut, in: app.in, jsonOutput: app.jsonOutput, yes: yes, colorMode: app.color})
+			return selfUpdate(selfUpdateCommandOptions{ctx: cmd.Context(), out: app.out, promptOut: app.promptOut, in: app.in, jsonOutput: app.jsonOutput, yes: yes, targetVersion: targetVersion, expectedDigest: expectedDigest, colorMode: app.color})
 		}),
 	}
 	cmd.Flags().BoolVar(&yes, "yes", false, "Update without asking for confirmation")
+	cmd.Flags().StringVar(&targetVersion, "version", "", "Update to this exact stable release tag (for example v1.2.3)")
+	cmd.Flags().StringVar(&expectedDigest, "sha256", "", "Require this pinned SHA-256 artifact digest (used by managed update jobs)")
 	return cmd
 }
 
@@ -112,17 +116,19 @@ func restoreUpdateFiles(progress *selfUpdateProgress, dir string, rollback func(
 }
 
 type selfUpdateCommandOptions struct {
-	ctx        context.Context
-	out        io.Writer
-	promptOut  io.Writer
-	in         io.Reader
-	jsonOutput bool
-	yes        bool
-	colorMode  string
+	ctx            context.Context
+	out            io.Writer
+	promptOut      io.Writer
+	in             io.Reader
+	jsonOutput     bool
+	yes            bool
+	targetVersion  string
+	expectedDigest string
+	colorMode      string
 }
 
 func selfUpdate(options selfUpdateCommandOptions) error {
-	ctx, out, promptOut, in, jsonOutput, yes, colorMode := options.ctx, options.out, options.promptOut, options.in, options.jsonOutput, options.yes, options.colorMode
+	ctx, out, promptOut, in, jsonOutput, yes, targetVersion, expectedDigest, colorMode := options.ctx, options.out, options.promptOut, options.in, options.jsonOutput, options.yes, options.targetVersion, options.expectedDigest, options.colorMode
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -131,9 +137,9 @@ func selfUpdate(options selfUpdateCommandOptions) error {
 	if err != nil {
 		return err
 	}
-	return selfUpdateAt(selfUpdateOptions{ctx: ctx, out: out, jsonOutput: jsonOutput, installDir: installDir, currentVersion: Version, goos: runtime.GOOS, goarch: runtime.GOARCH, deps: selfUpdateDeps{
+	return selfUpdateAt(selfUpdateOptions{ctx: ctx, out: out, jsonOutput: jsonOutput, installDir: installDir, currentVersion: Version, targetVersion: targetVersion, expectedDigest: expectedDigest, goos: runtime.GOOS, goarch: runtime.GOARCH, deps: selfUpdateDeps{
 		latest: latestStableReleaseTag,
-		fetch:  selfupdate.Fetch, verify: verifyUpdatedBinary, manage: service.Manage, wait: waitForService,
+		fetch:  selfupdate.Fetch, fetchVersion: selfupdate.FetchVersion, verify: verifyUpdatedBinary, manage: service.Manage, wait: waitForService,
 		yes: yes, progress: newSelfUpdateProgress(promptOut, colorMode), resultColor: shouldColor(out, colorMode),
 		confirm: func(current, latest string) (bool, error) {
 			return confirmSelfUpdate(in, promptOut, current, latest, colorMode)
@@ -154,21 +160,24 @@ func confirmSelfUpdate(in io.Reader, promptOut io.Writer, current, latest string
 }
 
 type updateFetcher func(context.Context, *http.Client, string, string) (string, map[string][]byte, error)
+type versionedUpdateFetcher func(context.Context, *http.Client, string, string, string, string) (string, map[string][]byte, error)
 type updateReleaseChecker func(context.Context) (string, error)
 type updateBinaryVerifier func(context.Context, string, string) error
 type updateServiceManager func(string, service.Config) error
 type updateServiceWaiter func(context.Context, string) error
 
 type selfUpdateDeps struct {
-	latest      updateReleaseChecker
-	fetch       updateFetcher
-	verify      updateBinaryVerifier
-	manage      updateServiceManager
-	wait        updateServiceWaiter
-	yes         bool
-	resultColor bool
-	confirm     func(string, string) (bool, error)
-	progress    *selfUpdateProgress
+	latest              updateReleaseChecker
+	fetch               updateFetcher
+	fetchVersion        versionedUpdateFetcher
+	verify              updateBinaryVerifier
+	manage              updateServiceManager
+	wait                updateServiceWaiter
+	yes                 bool
+	resultColor         bool
+	confirm             func(string, string) (bool, error)
+	progress            *selfUpdateProgress
+	allowUnknownCurrent bool
 }
 
 // selfUpdateAt keeps release retrieval and binary execution injectable so the
@@ -180,6 +189,8 @@ type selfUpdateOptions struct {
 	jsonOutput     bool
 	installDir     string
 	currentVersion string
+	targetVersion  string
+	expectedDigest string
 	goos           string
 	goarch         string
 	deps           selfUpdateDeps
@@ -229,6 +240,18 @@ func selfUpdateAt(options selfUpdateOptions) error {
 	}); err != nil {
 		return err
 	}
+	if options.targetVersion != "" {
+		deps.latest = func(context.Context) (string, error) { return options.targetVersion, nil }
+		deps.allowUnknownCurrent = true
+		target, targetValid := parseReleaseVersion(options.targetVersion)
+		current, currentValid := parseReleaseVersion(currentVersion)
+		if !targetValid {
+			return fmt.Errorf("requested release %q is invalid", options.targetVersion)
+		}
+		if currentValid && compareVersion(target, current) < 0 {
+			return fmt.Errorf("requested release %s is older than installed version %s", options.targetVersion, currentVersion)
+		}
+	}
 	latestTag, done, err := checkReleaseAndConfirmUpdate(ctx, out, jsonOutput, currentVersion, deps)
 	if err != nil || done {
 		return err
@@ -241,7 +264,14 @@ func selfUpdateAt(options selfUpdateOptions) error {
 		files map[string][]byte
 	}
 	fetched, err := runSelfUpdateStep(deps.progress, fmt.Sprintf("Downloading and verifying %s for %s/%s", latestTag, goos, goarch), func() (fetchedRelease, error) {
-		tag, files, err := deps.fetch(ctx, nil, goos, goarch)
+		var tag string
+		var files map[string][]byte
+		var err error
+		if options.targetVersion != "" {
+			tag, files, err = deps.fetchVersion(ctx, nil, goos, goarch, options.targetVersion, options.expectedDigest)
+		} else {
+			tag, files, err = deps.fetch(ctx, nil, goos, goarch)
+		}
 		return fetchedRelease{tag: tag, files: files}, err
 	})
 	if err != nil {
@@ -375,19 +405,23 @@ func checkReleaseAndConfirmUpdate(ctx context.Context, out io.Writer, jsonOutput
 	}
 	latest, latestOK := parseReleaseVersion(latestTag)
 	current, currentOK := parseReleaseVersion(currentVersion)
-	if !latestOK || !currentOK {
+	if !latestOK || !currentOK && !deps.allowUnknownCurrent {
 		deps.progress.stop()
 		return "", false, fmt.Errorf("cannot compare agent version %q with release %q", currentVersion, latestTag)
 	}
 	color := deps.resultColor
-	upToDate := compareVersion(latest, current) <= 0
+	upToDate := currentOK && compareVersion(latest, current) <= 0
 	if upToDate {
 		deps.progress.stop(selfUpdateProgressUpToDate)
 	} else {
 		deps.progress.stop(selfUpdateProgressUpdateAvailable)
 	}
 	if !jsonOutput {
-		versions := fmt.Sprintf("Current version: %s\nLatest version: %s\n", selfUpdateYellow(currentVersion, color), selfUpdateGreen(latestTag, color))
+		currentLabel := currentVersion
+		if !currentOK {
+			currentLabel = "unknown"
+		}
+		versions := fmt.Sprintf("Current version: %s\nLatest version: %s\n", selfUpdateYellow(currentLabel, color), selfUpdateGreen(latestTag, color))
 		if _, err := fmt.Fprint(out, versions); err != nil {
 			return "", false, err
 		}
@@ -662,6 +696,22 @@ func newUpdateHelperCommand(app *application) *cobra.Command {
 				return errors.New("update helper is only available on Windows")
 			}
 			return runWindowsUpdateHelper(cmd.Context(), args)
+		},
+	}
+}
+
+func newManagedUpdateRunnerCommand(app *application) *cobra.Command {
+	return &cobra.Command{
+		Use:    "__managed-update-runner <receipt> <version> <sha256> <id>",
+		Short:  "Run an OS-managed remote update job",
+		Hidden: true,
+		Args:   cobra.ExactArgs(4),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			app.ran = true
+			if !serviceapi.SupportsRemoteAgentUpdate(runtime.GOOS, runtime.GOARCH) {
+				return errors.New("managed update helper is unavailable on this platform")
+			}
+			return runManagedUpdateRunner(cmd.Context(), args)
 		},
 	}
 }
