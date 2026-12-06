@@ -147,7 +147,7 @@ func fetchRelease(ctx context.Context, client *http.Client, goos, goarch string,
 		return "", nil, err
 	}
 	archiveName := asset + assetExtension(goos)
-	if expectedDigest != "" && assetDigest(selected, archiveName) != expectedDigest {
+	if expectedDigest != "" && !sameSHA256Digest(assetDigest(selected, archiveName), expectedDigest) {
 		return "", nil, errors.New("release artifact digest changed after the update was queued")
 	}
 	archive, err := getBytes(ctx, client, base.ResolveReference(&url.URL{Path: archiveName}).String(), maxAssetSize)
@@ -157,7 +157,7 @@ func fetchRelease(ctx context.Context, client *http.Client, goos, goarch string,
 	if err := verifySum(sums, archiveName, archive); err != nil {
 		return "", nil, err
 	}
-	if expectedDigest != "" && "sha256:"+sha256Hex(archive) != expectedDigest {
+	if expectedDigest != "" && !sameSHA256Digest("sha256:"+sha256Hex(archive), expectedDigest) {
 		return "", nil, errors.New("release artifact does not match the pinned digest")
 	}
 	files, err := unpack(goos, archive)
@@ -198,6 +198,15 @@ func validSHA256(digest string) bool {
 	}
 	_, err := hex.DecodeString(strings.TrimPrefix(digest, "sha256:"))
 	return err == nil
+}
+
+func sameSHA256Digest(left, right string) bool {
+	if !validSHA256(left) || !validSHA256(right) {
+		return false
+	}
+	leftBytes, leftErr := hex.DecodeString(strings.TrimPrefix(left, "sha256:"))
+	rightBytes, rightErr := hex.DecodeString(strings.TrimPrefix(right, "sha256:"))
+	return leftErr == nil && rightErr == nil && bytes.Equal(leftBytes, rightBytes)
 }
 
 func sha256Hex(data []byte) string {

@@ -34,25 +34,26 @@ type reloadOptions struct {
 }
 
 type staticCommandOptions struct {
-	ctx             context.Context
-	commandName     string
-	path            string
-	loadedConfig    *config.Config
-	override        string
-	layout          paths.Layout
-	operator        string
-	out             io.Writer
-	backend         platform.Backend
-	remoteReload    func(context.Context) (config.Config, error)
-	refresh         time.Duration
-	disableHosts    bool
-	hostsFilePath   string
-	background      func(context.Context, agent.RecoveryRuntime)
-	onReady         func()
-	validateReload  func(config.Config) error
-	onConfigApplied func(config.Config)
-	beforeReload    func()
-	afterReload     func()
+	ctx                  context.Context
+	commandName          string
+	path                 string
+	loadedConfig         *config.Config
+	override             string
+	layout               paths.Layout
+	operator             string
+	out                  io.Writer
+	backend              platform.Backend
+	remoteReload         func(context.Context) (config.Config, error)
+	refresh              time.Duration
+	disableHosts         bool
+	hostsFilePath        string
+	background           func(context.Context, agent.RecoveryRuntime)
+	onReady              func()
+	validateReload       func(config.Config) error
+	onConfigApplied      func(config.Config)
+	beforeReload         func()
+	afterReload          func()
+	agentUpdateSupported bool
 }
 
 var profileRegistrationMu sync.Mutex
@@ -190,6 +191,7 @@ func staticCommandWithBackground(options staticCommandOptions) error {
 			return installstate.ReleaseRuntime(filepath.Dir(exe), layout.StateDir, layout.RuntimeDir)
 		}, RefreshInterval: refresh, ConfigPath: path, ReplaceConfig: replaceConfig, Background: background,
 		OnConfigApplied: options.onConfigApplied, BeforeReload: options.beforeReload, AfterReload: options.afterReload,
+		AgentUpdateSupported: options.agentUpdateSupported,
 	})
 }
 

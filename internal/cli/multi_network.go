@@ -219,20 +219,21 @@ func networkLayout(layout paths.Layout, networkID string) paths.Layout {
 }
 
 type managedConfigsRunOptions struct {
-	ctx           context.Context
-	commandName   string
-	networkID     string
-	operator      string
-	override      string
-	layout        paths.Layout
-	configs       []managedConfig
-	out           io.Writer
-	backend       platform.Backend
-	disableHosts  bool
-	hostsFilePath string
-	background    func(context.Context, managedConfig, paths.Layout, agent.RecoveryRuntime)
-	activeConfigs *atomic.Value
-	reloadMu      *sync.Mutex
+	ctx                  context.Context
+	commandName          string
+	networkID            string
+	operator             string
+	override             string
+	layout               paths.Layout
+	configs              []managedConfig
+	out                  io.Writer
+	backend              platform.Backend
+	disableHosts         bool
+	hostsFilePath        string
+	background           func(context.Context, managedConfig, paths.Layout, agent.RecoveryRuntime)
+	agentUpdateSupported bool
+	activeConfigs        *atomic.Value
+	reloadMu             *sync.Mutex
 }
 
 func runManagedConfigs(options managedConfigsRunOptions) error {
@@ -725,7 +726,8 @@ func runManagedConfigWorker(ctx context.Context, options managedConfigsRunOption
 		ctx: ctx, commandName: options.commandName, path: item.path, loadedConfig: &item.config, override: options.override,
 		layout: profileLayout, operator: options.operator, out: options.out, backend: options.backend,
 		disableHosts: options.disableHosts, hostsFilePath: options.hostsFilePath, background: periodic, onReady: onReady, validateReload: validateReload,
-		onConfigApplied: runtimeState.setConfig, beforeReload: options.reloadMu.Lock, afterReload: options.reloadMu.Unlock,
+		agentUpdateSupported: options.agentUpdateSupported,
+		onConfigApplied:      runtimeState.setConfig, beforeReload: options.reloadMu.Lock, afterReload: options.reloadMu.Unlock,
 	})
 }
 

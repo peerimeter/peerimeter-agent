@@ -72,10 +72,6 @@ type NodeRegistration struct {
 	EndpointCandidate    *EndpointCandidate `json:"endpoint_candidate,omitempty"`
 	OS                   string             `json:"os,omitempty"`
 	Arch                 string             `json:"arch,omitempty"`
-	WireGuardEngine      string             `json:"wireguard_engine,omitempty"`
-	WireGuardBackend     string             `json:"wireguard_backend,omitempty"`
-	STUNSocket           string             `json:"stun_socket,omitempty"`
-	TermuxAppVersion     string             `json:"termux_app_version,omitempty"`
 	AuthType             string             `json:"auth_type,omitempty"`
 	CLIDeviceID          string             `json:"cli_device_id,omitempty"`
 	AgentUpdateSupported bool               `json:"agent_update_supported"`
@@ -365,12 +361,6 @@ func validNodeRegistration(registration NodeRegistration) bool {
 	if !validOptionalRuntimeLabel(registration.Arch) {
 		return false
 	}
-	if !validOptionalRuntimeLabel(registration.WireGuardEngine) || !validOptionalRuntimeLabel(registration.WireGuardBackend) || !validOptionalRuntimeLabel(registration.STUNSocket) {
-		return false
-	}
-	if !validTermuxAppVersion(registration.TermuxAppVersion) {
-		return false
-	}
 	if !validAuthType(registration.AuthType) {
 		return false
 	}
@@ -392,22 +382,6 @@ func validNodeRegistration(registration NodeRegistration) bool {
 	if registration.PublicEndpoint != "" {
 		endpoint, err := netip.ParseAddrPort(registration.PublicEndpoint)
 		if err != nil || endpoint.Port() == 0 || !endpoint.Addr().IsGlobalUnicast() || endpoint.Addr().Zone() != "" || endpoint.Addr().Is4In6() {
-			return false
-		}
-	}
-	return true
-}
-
-func validTermuxAppVersion(value string) bool {
-	if value == "" {
-		return true
-	}
-	if len(value) > 64 || strings.TrimSpace(value) != value {
-		return false
-	}
-	for index, char := range value {
-		valid := char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || strings.ContainsRune(".+_-", char)
-		if !valid || index == 0 && !(char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9') {
 			return false
 		}
 	}

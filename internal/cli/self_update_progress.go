@@ -27,6 +27,7 @@ type selfUpdateProgress struct {
 	message     string
 	spinnerOnly bool
 	onStage     func(string)
+	onStageDone func(string, error)
 }
 
 type selfUpdateProgressOutcome uint8
@@ -77,6 +78,9 @@ func (p *selfUpdateProgress) start(message string) func(error) {
 	if !p.tty {
 		_, _ = fmt.Fprintf(p.out, "→ %s\n", message)
 		return func(err error) {
+			if p.onStageDone != nil {
+				p.onStageDone(message, err)
+			}
 			line := "✓ " + message
 			if err != nil {
 				line = selfUpdateRed("✗ "+message, p.color)
@@ -98,6 +102,9 @@ func (p *selfUpdateProgress) start(message string) func(error) {
 	var once sync.Once
 	return func(err error) {
 		once.Do(func() {
+			if p.onStageDone != nil {
+				p.onStageDone(message, err)
+			}
 			p.mu.Lock()
 			p.finished = true
 			p.finishErr = err

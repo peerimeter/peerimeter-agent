@@ -37,7 +37,8 @@ func TestFetchVersionPinsTagAndArtifactDigest(t *testing.T) {
 	}))
 	defer server.Close()
 
-	tag, files, err := fetchVersionAt(context.Background(), server.Client(), "linux", "amd64", "v2.4.1", pinnedDigest, server.URL+"/api/releases/tags/v2.4.1", server.URL+"/download/")
+	uppercasePinnedDigest := "sha256:" + strings.ToUpper(strings.TrimPrefix(pinnedDigest, "sha256:"))
+	tag, files, err := fetchVersionAt(context.Background(), server.Client(), "linux", "amd64", "v2.4.1", uppercasePinnedDigest, server.URL+"/api/releases/tags/v2.4.1", server.URL+"/download/")
 	if err != nil {
 		t.Fatal(err)
 	}

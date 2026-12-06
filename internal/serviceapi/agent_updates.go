@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ var safeAgentUpdateError = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 type AgentUpdateJob struct {
 	ID             string    `json:"id"`
 	Version        int       `json:"version"`
+	Attempt        int       `json:"attempt"`
 	NetworkID      string    `json:"network_id"`
 	NodeID         string    `json:"node_id"`
 	ReleaseTag     string    `json:"release_tag"`
@@ -44,6 +46,7 @@ type AgentUpdateJob struct {
 
 type AgentUpdateReport struct {
 	JobID         string
+	Attempt       int
 	ReleaseTag    string
 	State         string
 	SafeError     string
@@ -52,11 +55,12 @@ type AgentUpdateReport struct {
 
 type agentUpdateProof struct {
 	Version       int       `json:"version"`
+	Attempt       int       `json:"attempt"`
 	OccurredAt    time.Time `json:"occurred_at"`
 	Nonce         string    `json:"nonce"`
 	Signature     string    `json:"signature"`
 	State         string    `json:"state,omitempty"`
-	SafeError     string    `json:"safe_error,omitempty"`
+	SafeError     string    `json:"error,omitempty"`
 	ResultVersion string    `json:"result_version,omitempty"`
 }
 
@@ -67,7 +71,7 @@ func (c *Client) ClaimAgentUpdate(ctx context.Context, networkID, nodeID, osName
 	if !SupportsRemoteAgentUpdate(osName, arch) {
 		return nil, errors.New("remote agent updates are unsupported on this platform")
 	}
-	proof, _, err := makeAgentUpdateProof("claim", http.MethodPost, networkID, nodeID, "", "", "", "", privateKey)
+	proof, _, err := makeAgentUpdateProof("claim", http.MethodPost, networkID, nodeID, "", 0, "", "", "", privateKey)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +116,7 @@ func (c *Client) ReportAgentUpdate(ctx context.Context, networkID, nodeID string
 	if !config.ValidIdentifier(networkID) || !config.ValidIdentifier(nodeID) || validateAgentUpdateReport(report) != nil || len(privateKey) != ed25519.PrivateKeySize {
 		return errors.New("agent update status report is invalid")
 	}
-	proof, _, err := makeAgentUpdateProof("report", http.MethodPut, networkID, nodeID, report.JobID, report.State, report.SafeError, report.ResultVersion, privateKey)
+	proof, _, err := makeAgentUpdateProof("report", http.MethodPut, networkID, nodeID, report.JobID, report.Attempt, report.State, report.SafeError, report.ResultVersion, privateKey)
 	if err != nil {
 		return err
 	}
@@ -129,7 +133,7 @@ func (c *Client) ReportAgentUpdate(ctx context.Context, networkID, nodeID string
 }
 
 func validateAgentUpdateReport(report AgentUpdateReport) error {
-	if !config.ValidIdentifier(report.JobID) || !stableAgentReleaseTag.MatchString(report.ReleaseTag) ||
+	if !config.ValidIdentifier(report.JobID) || report.Attempt <= 0 || !stableAgentReleaseTag.MatchString(report.ReleaseTag) ||
 		!validAgentUpdateState(report.State) || !validSafeAgentUpdateError(report.SafeError) {
 		return errors.New("agent update status report is invalid")
 	}
@@ -139,7 +143,7 @@ func validateAgentUpdateReport(report AgentUpdateReport) error {
 	return nil
 }
 
-func makeAgentUpdateProof(operation, method, networkID, nodeID, jobID, state, safeError, resultVersion string, privateKey ed25519.PrivateKey) (agentUpdateProof, []byte, error) {
+func makeAgentUpdateProof(operation, method, networkID, nodeID, jobID string, attempt int, state, safeError, resultVersion string, privateKey ed25519.PrivateKey) (agentUpdateProof, []byte, error) {
 	var nonceBytes [16]byte
 	if _, err := rand.Read(nonceBytes[:]); err != nil {
 		return agentUpdateProof{}, nil, errors.New("could not generate agent update proof nonce")
@@ -147,18 +151,18 @@ func makeAgentUpdateProof(operation, method, networkID, nodeID, jobID, state, sa
 	occurredAt := time.Now().UTC()
 	nonce := base64.RawURLEncoding.EncodeToString(nonceBytes[:])
 	message := []byte(strings.Join([]string{
-		agentUpdateProofDomain, operation, method, networkID, nodeID, jobID,
+		agentUpdateProofDomain, operation, method, networkID, nodeID, jobID, strconv.Itoa(attempt),
 		state, safeError, resultVersion, occurredAt.Format(time.RFC3339Nano), nonce,
 	}, "\n"))
 	proof := agentUpdateProof{
-		Version: 1, OccurredAt: occurredAt, Nonce: nonce,
+		Version: 1, Attempt: attempt, OccurredAt: occurredAt, Nonce: nonce,
 		Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(privateKey, message)),
 	}
 	return proof, message, nil
 }
 
 func validAgentUpdateJob(job AgentUpdateJob, networkID, nodeID, osName, arch string) bool {
-	return config.ValidIdentifier(job.ID) && job.Version == 1 && job.NetworkID == networkID && job.NodeID == nodeID &&
+	return config.ValidIdentifier(job.ID) && job.Version == 1 && job.Attempt > 0 && job.NetworkID == networkID && job.NodeID == nodeID &&
 		stableAgentReleaseTag.MatchString(job.ReleaseTag) && job.OS == osName && job.Arch == arch &&
 		validSHA256Digest(job.ArtifactSHA256) && job.State == "downloading" && !job.ExpiresAt.IsZero() &&
 		!job.QueuedAt.IsZero() && !job.ClaimedAt.IsZero() && !job.UpdatedAt.IsZero()

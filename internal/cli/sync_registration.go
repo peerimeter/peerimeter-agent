@@ -94,7 +94,6 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 	}
 	keepAlive := effectiveKeepAlive(desired, options.keepAlive)
 	ipv6Status := discovery.DetectIPv6Status(underlay.Name)
-	backendDescription := platform.DescribeBackend(options.backend)
 	authType := options.authType
 	if authType == "" {
 		authType = enrollmentTokenAuthType
@@ -105,10 +104,6 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 		PublicEndpoint: previous.PublicEndpoint, EndpointCandidate: candidate,
 		OS:                   runtime.GOOS,
 		Arch:                 runtime.GOARCH,
-		WireGuardEngine:      backendDescription.WireGuardEngine,
-		WireGuardBackend:     backendDescription.Name,
-		STUNSocket:           backendDescription.STUNSocket,
-		TermuxAppVersion:     termuxAppVersionFromEnvironment(),
 		AuthType:             authType,
 		CLIDeviceID:          options.cliDeviceID,
 		AgentUpdateSupported: options.agentUpdateSupported && managedAgentUpdateCapability(true),

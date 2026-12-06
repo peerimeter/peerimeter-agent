@@ -1,8 +1,13 @@
 package cli
 
 import (
-	"os"
+	"errors"
+	"path/filepath"
 	"strings"
+
+	"github.com/peerimeter/peerimeter-agent/internal/config"
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
+	"github.com/peerimeter/peerimeter-agent/internal/secret"
 )
 
 const (
@@ -24,16 +29,27 @@ func managedCLIDeviceID(metadata managedNetworkMetadata, available bool) string 
 	return metadata.CLIDeviceID
 }
 
-func termuxAppVersionFromEnvironment() string {
-	version := os.Getenv("TERMUX_APP__VERSION_NAME")
-	if len(version) == 0 || len(version) > 64 || strings.TrimSpace(version) != version {
-		return ""
+func managedSyncAuthIdentity(stateDir, networkID string, metadata managedNetworkMetadata, metadataErr error) (string, string, error) {
+	tokenPath := filepath.Join(stateDir, "managed", networkID+".token")
+	token, err := secret.ReadProtectedText(tokenPath, maxCredentialFileBytes)
+	if err != nil {
+		return "", "", diagnostic.WithResource(errors.New("managed network credential is unavailable"), tokenPath, "operation=read; reason=credential_unavailable")
 	}
-	for index, char := range version {
-		valid := char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || strings.ContainsRune(".+_-", char)
-		if !valid || index == 0 && !(char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9') {
-			return ""
+	isCLI := strings.HasPrefix(strings.TrimSpace(token), "pmcli_")
+	if metadataErr != nil {
+		if isCLI {
+			return "", "", errors.New("CLI credential identity metadata is unavailable; restore managed metadata before syncing")
 		}
+		return enrollmentTokenAuthType, "", nil
 	}
-	return version
+	if metadata.CLIManaged != isCLI {
+		return "", "", errors.New("saved managed credential does not match its authentication metadata")
+	}
+	if !metadata.CLIManaged {
+		return enrollmentTokenAuthType, "", nil
+	}
+	if !config.ValidIdentifier(metadata.CLIDeviceID) {
+		return "", "", errors.New("CLI credential device identity is unavailable; reauthorize the managed network")
+	}
+	return cliCredentialAuthType, metadata.CLIDeviceID, nil
 }

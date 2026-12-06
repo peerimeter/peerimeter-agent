@@ -1,29 +1,22 @@
 package cli
 
 import (
-	"strings"
+	"path/filepath"
 	"testing"
+
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 )
 
-func TestTermuxAppVersionFromEnvironmentFiltersValues(t *testing.T) {
-	tests := []struct {
-		name  string
-		value string
-		want  string
-	}{
-		{name: "empty", value: "", want: ""},
-		{name: "valid", value: "0.123.1-beta+build_4", want: "0.123.1-beta+build_4"},
-		{name: "whitespace", value: " 0.123.1", want: ""},
-		{name: "newline", value: "0.123.1\nsecret", want: ""},
-		{name: "too long", value: strings.Repeat("a", 65), want: ""},
+func TestManagedSyncAuthIdentityKeepsSafeCredentialDiagnostics(t *testing.T) {
+	stateDir := t.TempDir()
+	_, _, err := managedSyncAuthIdentity(stateDir, "net-a", managedNetworkMetadata{}, nil)
+	if err == nil {
+		t.Fatal("managedSyncAuthIdentity() accepted a missing credential")
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Setenv("TERMUX_APP__VERSION_NAME", test.value)
-			if got := termuxAppVersionFromEnvironment(); got != test.want {
-				t.Fatalf("termuxAppVersionFromEnvironment() = %q, want %q", got, test.want)
-			}
-		})
+	resource, detail, ok := diagnostic.Resource(err)
+	wantPath := filepath.Join(stateDir, "managed", "net-a.token")
+	if !ok || resource != wantPath || detail != "operation=read; reason=credential_unavailable" {
+		t.Fatalf("credential diagnostic = %q, %q, %v", resource, detail, ok)
 	}
 }
 
