@@ -546,10 +546,12 @@ func delayedVerification(snapshot platform.Snapshot, offer serviceapi.RecoveryOf
 		return platform.PeerRecovery{}, false
 	}
 	for _, peer := range snapshot.Peers {
-		if peer.Name == offer.PeerID && peer.Endpoint == offer.DelayedEndpoint && peer.LastHandshake.After(offer.CompletedAt) {
+		if peer.Name == offer.PeerID && peer.Endpoint == offer.DelayedEndpoint && peer.PathHealth != nil &&
+			peer.PathHealth.State == "healthy" && peer.PathHealth.Evidence == "recent_handshake" &&
+			peer.PathHealth.LastVerifiedHandshake.After(offer.CompletedAt) {
 			return platform.PeerRecovery{
 				AttemptID: offer.DelayedAttemptID, Result: "verified", At: time.Now().UTC(),
-				Endpoint: peer.Endpoint, Handshake: peer.LastHandshake, PublicKey: peer.PublicKey,
+				Endpoint: peer.Endpoint, Handshake: peer.PathHealth.LastVerifiedHandshake, PublicKey: peer.PublicKey,
 			}, true
 		}
 	}

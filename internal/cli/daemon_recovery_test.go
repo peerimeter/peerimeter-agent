@@ -170,18 +170,34 @@ func TestDelayedVerificationRequiresLaterHandshakeOnSameEndpoint(t *testing.T) {
 		peer     platform.PeerState
 		verified bool
 	}{
-		{name: "later handshake on candidate", peer: platform.PeerState{Name: "peer", Endpoint: offer.DelayedEndpoint, LastHandshake: completedAt.Add(time.Nanosecond)}, verified: true},
-		{name: "handshake at completion is not later", peer: platform.PeerState{Name: "peer", Endpoint: offer.DelayedEndpoint, LastHandshake: completedAt}},
-		{name: "handshake before completion", peer: platform.PeerState{Name: "peer", Endpoint: offer.DelayedEndpoint, LastHandshake: completedAt.Add(-time.Second)}},
-		{name: "handshake on another endpoint", peer: platform.PeerState{Name: "peer", Endpoint: "8.8.4.4:51820", LastHandshake: completedAt.Add(time.Second)}},
-		{name: "another peer", peer: platform.PeerState{Name: "other", Endpoint: offer.DelayedEndpoint, LastHandshake: completedAt.Add(time.Second)}},
+		{name: "later endpoint-verified handshake on candidate", peer: platform.PeerState{
+			Name: "peer", Endpoint: offer.DelayedEndpoint, LastHandshake: completedAt.Add(time.Nanosecond),
+			PathHealth: &platform.PeerPathHealth{State: "healthy", Evidence: "recent_handshake", LastVerifiedHandshake: completedAt.Add(time.Nanosecond)},
+		}, verified: true},
+		{name: "retained raw handshake without path evidence", peer: platform.PeerState{Name: "peer", Endpoint: offer.DelayedEndpoint, LastHandshake: completedAt.Add(time.Second)}},
+		{name: "path handshake at completion is not later", peer: platform.PeerState{
+			Name: "peer", Endpoint: offer.DelayedEndpoint, LastHandshake: completedAt.Add(time.Second),
+			PathHealth: &platform.PeerPathHealth{State: "healthy", Evidence: "recent_handshake", LastVerifiedHandshake: completedAt},
+		}},
+		{name: "path handshake before completion", peer: platform.PeerState{
+			Name: "peer", Endpoint: offer.DelayedEndpoint, LastHandshake: completedAt.Add(time.Second),
+			PathHealth: &platform.PeerPathHealth{State: "healthy", Evidence: "recent_handshake", LastVerifiedHandshake: completedAt.Add(-time.Second)},
+		}},
+		{name: "path is not verified", peer: platform.PeerState{
+			Name: "peer", Endpoint: offer.DelayedEndpoint, LastHandshake: completedAt.Add(time.Second),
+			PathHealth: &platform.PeerPathHealth{State: "unknown", Evidence: "insufficient_evidence", LastVerifiedHandshake: completedAt.Add(time.Second)},
+		}},
+		{name: "handshake on another endpoint", peer: platform.PeerState{Name: "peer", Endpoint: "8.8.4.4:51820", LastHandshake: completedAt.Add(time.Second),
+			PathHealth: &platform.PeerPathHealth{State: "healthy", Evidence: "recent_handshake", LastVerifiedHandshake: completedAt.Add(time.Second)}}},
+		{name: "another peer", peer: platform.PeerState{Name: "other", Endpoint: offer.DelayedEndpoint, LastHandshake: completedAt.Add(time.Second),
+			PathHealth: &platform.PeerPathHealth{State: "healthy", Evidence: "recent_handshake", LastVerifiedHandshake: completedAt.Add(time.Second)}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			result, verified := delayedVerification(platform.Snapshot{Peers: []platform.PeerState{test.peer}}, offer)
 			if verified != test.verified {
 				t.Fatalf("delayedVerification() verified = %t, want %t", verified, test.verified)
 			}
-			if verified && (result.Result != "verified" || result.AttemptID != offer.DelayedAttemptID || result.Handshake != test.peer.LastHandshake) {
+			if verified && (result.Result != "verified" || result.AttemptID != offer.DelayedAttemptID || result.Handshake != test.peer.PathHealth.LastVerifiedHandshake) {
 				t.Fatalf("delayed verification result = %+v", result)
 			}
 		})
@@ -254,6 +270,7 @@ func TestRunOffersReportsDelayedVerificationWithoutStartingAnotherWindow(t *test
 	client := serviceapi.New(serviceapi.JoinBundle{APIURL: server.URL, EnrollmentToken: "test-token"})
 	runtime := &retryRuntimeStub{snapshot: platform.Snapshot{Peers: []platform.PeerState{{
 		Name: "peer", PublicKey: "peer-public-key", Endpoint: "8.8.8.8:51820", LastHandshake: handshake,
+		PathHealth: &platform.PeerPathHealth{State: "healthy", Evidence: "recent_handshake", LastVerifiedHandshake: handshake},
 	}}}}
 	loop := daemonRecovery{
 		client: client, runner: runtime, networkID: "network", nodeID: "node", canRecover: true,
