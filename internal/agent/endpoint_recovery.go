@@ -224,7 +224,7 @@ func (runner *managedRunner) Recover(ctx context.Context, offers []RecoveryPeer)
 					continue
 				}
 				freshHandshake := peer.LastHandshake.After(probe.initialHandshake) &&
-					!peer.LastHandshake.Before(probe.startedAt) && !peer.LastHandshake.After(now)
+					peer.LastHandshake.After(probe.startedAt) && !peer.LastHandshake.After(now)
 				activeSessionTraffic := peer.ReceivedBytes > probe.initialRxBytes &&
 					peer.Endpoint == probe.Endpoint && !peer.LastHandshake.IsZero()
 				if freshHandshake || activeSessionTraffic {
