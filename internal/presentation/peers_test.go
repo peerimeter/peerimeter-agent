@@ -31,11 +31,12 @@ func TestPeerListMissingAndClockStates(t *testing.T) {
 	snapshot.Peers[0].AllowedIPs = []string{"10.80.0.2/32"}
 	snapshot.Peers[0].PersistentKeepaliveSeconds = 25
 	snapshot.Peers[0].PathHealth = &platform.PeerPathHealth{State: "unknown", EndpointObservedAt: now.UTC()}
+	snapshot.Peers[0].LastRecovery = &platform.PeerRecovery{Result: "unverified", At: now.UTC()}
 	out.Reset()
 	if err := PeerList(&out, snapshot, now, true); err != nil {
 		t.Fatal(err)
 	}
-	for _, expected := range []string{"\x1b[1;33m", "clock skew", "10.80.0.2/32", "every 25 seconds", "path health: unknown", "endpoint observed: " + now.UTC().Format(time.RFC3339)} {
+	for _, expected := range []string{"\x1b[1;33m", "clock skew", "10.80.0.2/32", "every 25 seconds", "path health: unknown", "endpoint observed: " + localTimestamp(now.UTC()), "last recovery attempt: unverified (" + localTimestamp(now.UTC()) + ")"} {
 		if !strings.Contains(out.String(), expected) {
 			t.Fatal("missing colored/state field", expected)
 		}
@@ -128,7 +129,7 @@ func TestOverviewLayoutAndPublicValues(t *testing.T) {
 			compact += columns[i].String() + "\n"
 		}
 
-		for _, value := range []string{"aa-public", "zz-public", "[2001:db8::1]:51820", "10.1.0.2/32", "clockskew", "1.0KiB", "every25seconds", "healthy", now.UTC().Format(time.RFC3339), "justnow"} {
+		for _, value := range []string{"aa-public", "zz-public", "[2001:db8::1]:51820", "10.1.0.2/32", "clockskew", "1.0KiB", "every25seconds", "healthy", strings.ReplaceAll(localTimestamp(now.UTC()), " ", ""), "justnow"} {
 			if !strings.Contains(compact, value) {
 				t.Fatalf("missing %s at width %d: %s", value, width, out.String())
 			}
@@ -151,5 +152,16 @@ func TestOverviewLayoutAndPublicValues(t *testing.T) {
 	out.Reset()
 	if err := PeerOverview(&out, platform.Snapshot{}, now, false, 80); err != nil || !strings.Contains(out.String(), "No peers configured.") {
 		t.Fatal("missing empty state", err)
+	}
+}
+
+func TestLocalTimestampUsesLocalWallClock(t *testing.T) {
+	previousLocation := time.Local
+	time.Local = time.FixedZone("test-local", int(time.Hour/time.Second))
+	t.Cleanup(func() { time.Local = previousLocation })
+
+	stamp := time.Date(2026, time.December, 6, 2, 12, 18, 0, time.UTC)
+	if got, want := localTimestamp(stamp), "2026-12-06 03:12:18"; got != want {
+		t.Fatalf("localTimestamp() = %q, want %q", got, want)
 	}
 }

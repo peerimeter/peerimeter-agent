@@ -14,6 +14,12 @@ import (
 	"github.com/peerimeter/peerimeter-agent/internal/platform"
 )
 
+const localTimestampLayout = "2006-01-02 15:04:05"
+
+func localTimestamp(stamp time.Time) string {
+	return stamp.Local().Format(localTimestampLayout)
+}
+
 func safe(s string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
@@ -82,14 +88,14 @@ func peerHealthRows(peer platform.PeerState, now time.Time) [][]string {
 	if health := peer.PathHealth; health != nil {
 		rows = append(rows, []string{"Path health", health.State})
 		if !health.EndpointObservedAt.IsZero() {
-			rows = append(rows, []string{"Endpoint observed", health.EndpointObservedAt.Format(time.RFC3339)})
+			rows = append(rows, []string{"Endpoint observed", localTimestamp(health.EndpointObservedAt)})
 		}
 		if !health.LastVerifiedHandshake.IsZero() {
 			rows = append(rows, []string{"Path verified", HandshakeAge(health.LastVerifiedHandshake, now)})
 		}
 	}
 	if recovery := peer.LastRecovery; recovery != nil {
-		rows = append(rows, []string{"Last recovery", recovery.Result + " (" + recovery.At.Format(time.RFC3339) + ")"})
+		rows = append(rows, []string{"Last recovery attempt", recovery.Result + " (" + localTimestamp(recovery.At) + ")"})
 	}
 	return rows
 }
