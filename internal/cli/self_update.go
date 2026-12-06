@@ -197,6 +197,9 @@ type selfUpdateOptions struct {
 }
 
 func selfUpdateAt(options selfUpdateOptions) error {
+	if options.expectedDigest != "" && options.targetVersion == "" {
+		return errors.New("--sha256 requires --version")
+	}
 	ctx, out, jsonOutput, installDir, currentVersion, goos, goarch, deps := options.ctx, options.out, options.jsonOutput, options.installDir, options.currentVersion, options.goos, options.goarch, options.deps
 	defer deps.progress.stop()
 	color := deps.resultColor

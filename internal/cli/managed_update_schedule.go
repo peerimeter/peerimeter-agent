@@ -60,8 +60,9 @@ func managedUpdateSchedulerAvailable() bool {
 		info, err := os.Stat("/bin/launchctl")
 		return err == nil && info.Mode().IsRegular()
 	case "windows":
-		_, err := exec.LookPath("schtasks.exe")
-		return err == nil
+		_, taskSchedulerErr := exec.LookPath("schtasks.exe")
+		_, powershellErr := exec.LookPath("powershell.exe")
+		return taskSchedulerErr == nil && powershellErr == nil
 	default:
 		return false
 	}
@@ -116,7 +117,11 @@ func scheduleWindowsManagedUpdate(ctx context.Context, executable string, args [
 	}
 	commandLine := strings.Join(parts, " ")
 	runAt := time.Now().Add(2 * time.Minute)
-	create := exec.CommandContext(ctx, "schtasks.exe", "/Create", "/TN", taskName, "/SC", "ONCE", "/SD", runAt.Format("01/02/2006"), "/ST", runAt.Format("15:04"), "/TR", commandLine, "/RU", "SYSTEM", "/F")
+	startDate, err := windowsTaskStartDate(ctx, runAt)
+	if err != nil {
+		return errors.New("could not format the managed update task date")
+	}
+	create := exec.CommandContext(ctx, "schtasks.exe", "/Create", "/TN", taskName, "/SC", "ONCE", "/SD", startDate, "/ST", runAt.Format("15:04"), "/TR", commandLine, "/RU", "SYSTEM", "/F")
 	if err := create.Run(); err != nil {
 		return errors.New("Task Scheduler could not create the managed update helper")
 	}
@@ -126,6 +131,35 @@ func scheduleWindowsManagedUpdate(ctx context.Context, executable string, args [
 		return errors.New("Task Scheduler could not start the managed update helper")
 	}
 	return nil
+}
+
+func windowsTaskStartDate(ctx context.Context, runAt time.Time) (string, error) {
+	date := runAt.Format("2006-01-02")
+	script := "$culture = [Globalization.CultureInfo]::CurrentCulture; " +
+		"$date = [DateTime]::ParseExact('" + date + "', 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture); " +
+		"$date.ToString($culture.DateTimeFormat.ShortDatePattern, $culture)"
+	command := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
+	output, err := command.Output()
+	if err != nil {
+		return "", err
+	}
+	startDate := strings.TrimSpace(string(output))
+	if !validWindowsTaskDate(startDate) {
+		return "", errors.New("Windows returned an invalid short date")
+	}
+	return startDate, nil
+}
+
+func validWindowsTaskDate(value string) bool {
+	if len(value) < 8 || len(value) > 16 {
+		return false
+	}
+	for _, char := range value {
+		if (char < '0' || char > '9') && char != '/' && char != '.' && char != '-' && char != ' ' {
+			return false
+		}
+	}
+	return true
 }
 
 func quoteWindowsCommandArg(value string) string {
