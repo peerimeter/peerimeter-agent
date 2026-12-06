@@ -28,6 +28,9 @@ type RecoveryOffer struct {
 	StartsAt          time.Time `json:"starts_at"`
 	EndsAt            time.Time `json:"ends_at"`
 	PreviousAttemptID string    `json:"previous_attempt_id"`
+	DelayedAttemptID  string    `json:"delayed_attempt_id"`
+	CompletedAt       time.Time `json:"previous_completed_at"`
+	DelayedEndpoint   string    `json:"delayed_endpoint"`
 }
 
 type RecoveryPlan struct {

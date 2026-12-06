@@ -47,6 +47,7 @@ type daemonRecovery struct {
 	retries                           int
 	nextRefresh, nextPoll, nextReport time.Time
 	nextAddressCheck                  time.Time
+	nextRetryCheck                    time.Time
 	lastListenPortProbe               time.Time
 	attempts                          map[string]time.Time
 	lastHealth                        map[string]string
@@ -175,21 +176,42 @@ func refreshDaemonRecoveryClient(recovery *daemonRecovery, options serviceConfig
 	return nil
 }
 
-func (loop *daemonRecovery) revalidatePrevious(ctx context.Context) {
+func (loop *daemonRecovery) revalidatePrevious(ctx context.Context) bool {
 	pollCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	plan, err := loop.client.PreviousRecoveryPlan(pollCtx, loop.networkID, loop.nodeID)
 	cancel()
-	if err != nil || len(plan.History) == 0 {
-		return
+	if err != nil {
+		loop.scheduleRetryCheck(time.Now().Add(recoveryPollInterval))
+		return false
+	}
+	if len(plan.History) == 0 {
+		return false
 	}
 	receivedAt := time.Now()
 	snapshot, err := loop.runner.Snapshot(ctx)
 	if err != nil {
-		return
+		loop.scheduleRetryCheck(time.Now().Add(recoveryPollInterval))
+		return false
 	}
 	plan.ServerTime = plan.ServerTime.Add(time.Since(receivedAt))
 	plan.Offers = plan.History
-	loop.runOffers(ctx, plan, snapshot.PublicKey)
+	for _, offer := range plan.Offers {
+		if offer.DelayedAttemptID != "" && offer.StartsAt.After(plan.ServerTime) {
+			loop.scheduleRetryCheck(time.Now().Add(offer.StartsAt.Sub(plan.ServerTime)))
+		}
+	}
+	processed := loop.runOffers(ctx, plan, snapshot.PublicKey)
+	if !processed && !loop.nextAttempt.IsZero() && time.Now().Before(loop.nextAttempt) &&
+		(loop.nextRetryCheck.IsZero() || loop.nextAttempt.Before(loop.nextRetryCheck)) {
+		loop.nextRetryCheck = loop.nextAttempt
+	}
+	return processed
+}
+
+func (loop *daemonRecovery) scheduleRetryCheck(deadline time.Time) {
+	if loop.nextRetryCheck.IsZero() || deadline.Before(loop.nextRetryCheck) {
+		loop.nextRetryCheck = deadline
+	}
 }
 
 func (loop *daemonRecovery) bootstrap(ctx context.Context) {
@@ -247,6 +269,12 @@ func (loop *daemonRecovery) poll(ctx context.Context) {
 	if !now.Before(loop.nextReport) {
 		loop.reportHealth(ctx, snapshot, time.Now())
 		loop.nextReport = now.Add(healthReportingPeriod)
+	}
+	if !loop.nextRetryCheck.IsZero() && !now.Before(loop.nextRetryCheck) {
+		loop.nextRetryCheck = time.Time{}
+		if loop.revalidatePrevious(ctx) {
+			return
+		}
 	}
 	plan.ServerTime = plan.ServerTime.Add(time.Since(receivedAt))
 	if loop.runOffers(ctx, plan, snapshot.PublicKey) {
@@ -391,6 +419,10 @@ func (loop *daemonRecovery) runOffers(ctx context.Context, plan serviceapi.Recov
 	var selected []serviceapi.RecoveryOffer
 	var windowEnd time.Time
 	for _, offer := range plan.Offers {
+		if offer.DelayedAttemptID != "" && offer.StartsAt.After(plan.ServerTime) {
+			loop.scheduleRetryCheck(time.Now().Add(offer.StartsAt.Sub(plan.ServerTime)))
+			continue
+		}
 		_, processed := loop.attempts[offer.AttemptID]
 		if processed || !validRecoveryOffer(offer, plan.ServerTime) {
 			continue
@@ -411,8 +443,37 @@ func (loop *daemonRecovery) runOffers(ctx context.Context, plan serviceapi.Recov
 	began := time.Now().UTC()
 	var results map[string]platform.PeerRecovery
 	var err error
-	if loop.canRecover {
-		results, err = loop.runner.Recover(attempt, offered)
+	delayedVerified := make(map[string]bool)
+	recoveryOffers := make([]agent.RecoveryPeer, 0, len(offered))
+	var retrySnapshot platform.Snapshot
+	for _, offer := range selected {
+		if offer.DelayedAttemptID != "" {
+			retrySnapshot, _ = loop.runner.Snapshot(attempt)
+			break
+		}
+	}
+	for i, offer := range selected {
+		if offer.DelayedAttemptID != "" {
+			if result, verified := delayedVerification(retrySnapshot, offer); verified {
+				if results == nil {
+					results = make(map[string]platform.PeerRecovery)
+				}
+				results[offer.PeerID] = result
+				delayedVerified[offer.PeerID] = true
+				continue
+			}
+		}
+		recoveryOffers = append(recoveryOffers, offered[i])
+	}
+	if loop.canRecover && len(recoveryOffers) > 0 {
+		recovered, recoveryErr := loop.runner.Recover(attempt, recoveryOffers)
+		for peerID, result := range recovered {
+			if results == nil {
+				results = make(map[string]platform.PeerRecovery)
+			}
+			results[peerID] = result
+		}
+		err = recoveryErr
 	}
 	events := make([]serviceapi.AuditEvent, 0, 3*len(selected))
 	allVerified := true
@@ -425,6 +486,9 @@ func (loop *daemonRecovery) runOffers(ctx context.Context, plan serviceapi.Recov
 			}
 			result = platform.PeerRecovery{AttemptID: offer.AttemptID, Result: code, At: time.Now().UTC()}
 		}
+		if result.Result == "unverified" && result.Endpoint == "" {
+			result.Endpoint = offer.PeerEndpoint
+		}
 		if result.Result != "verified" {
 			allVerified = false
 		}
@@ -432,13 +496,18 @@ func (loop *daemonRecovery) runOffers(ctx context.Context, plan serviceapi.Recov
 		event := serviceapi.AuditEvent{EventID: serviceapi.NewEventID(), Kind: "attempt_started", PeerID: offer.PeerID,
 			AttemptID: result.AttemptID, PreviousAttemptID: offer.PreviousAttemptID,
 			Revision: offer.OwnRevision, PeerRevision: offer.PeerRevision, OccurredAt: began}
-		if previous := loop.previousAttempts[offer.PeerID]; previous.AttemptID != "" && previous.Result == "unverified" && began.Sub(previous.At) < 5*time.Minute {
+		if offer.DelayedAttemptID != "" {
+			retry := event
+			retry.EventID, retry.Kind, retry.AttemptID = serviceapi.NewEventID(), "attempt_retry_requested", offer.AttemptID
+			retry.PreviousAttemptID = offer.DelayedAttemptID
+			events = append(events, retry)
+		} else if previous := loop.previousAttempts[offer.PeerID]; previous.AttemptID != "" && previous.Result == "unverified" && began.Sub(previous.At) < 5*time.Minute {
 			retry := event
 			retry.EventID, retry.Kind, retry.PreviousAttemptID = serviceapi.NewEventID(), "attempt_retry_requested", previous.AttemptID
 			events = append(events, retry)
 		}
 		loop.previousAttempts[offer.PeerID] = result
-		if ok {
+		if ok && !delayedVerified[offer.PeerID] {
 			events = append(events, event)
 		}
 		switch result.Result {
@@ -451,10 +520,16 @@ func (loop *daemonRecovery) runOffers(ctx context.Context, plan serviceapi.Recov
 		}
 		event.EventID, event.Kind = serviceapi.NewEventID(), "peer_verification_reported"
 		event.OccurredAt, event.Result, event.Handshake, event.Endpoint = result.At, result.Result, result.Handshake, result.Endpoint
-		if result.Result == "verified" {
+		if result.PublicKey != "" {
 			event.NodePublicKey, event.PeerPublicKey = nodePublicKey, result.PublicKey
 		}
+		if delayedVerified[offer.PeerID] {
+			event.PreviousAttemptID = ""
+		}
 		events = append(events, event)
+		if result.Result == "unverified" && offer.DelayedAttemptID == "" {
+			loop.scheduleRetryCheck(result.At.Add(time.Minute))
+		}
 	}
 	if allVerified {
 		loop.pendingUnderlay = false
@@ -464,6 +539,21 @@ func (loop *daemonRecovery) runOffers(ctx context.Context, plan serviceapi.Recov
 		slog.Warn("endpoint recovery reconciliation failed", "network_id", loop.networkID, "error", err)
 	}
 	return true
+}
+
+func delayedVerification(snapshot platform.Snapshot, offer serviceapi.RecoveryOffer) (platform.PeerRecovery, bool) {
+	if offer.DelayedAttemptID == "" || offer.CompletedAt.IsZero() || offer.DelayedEndpoint == "" {
+		return platform.PeerRecovery{}, false
+	}
+	for _, peer := range snapshot.Peers {
+		if peer.Name == offer.PeerID && peer.Endpoint == offer.DelayedEndpoint && peer.LastHandshake.After(offer.CompletedAt) {
+			return platform.PeerRecovery{
+				AttemptID: offer.DelayedAttemptID, Result: "verified", At: time.Now().UTC(),
+				Endpoint: peer.Endpoint, Handshake: peer.LastHandshake, PublicKey: peer.PublicKey,
+			}, true
+		}
+	}
+	return platform.PeerRecovery{}, false
 }
 
 func validRecoveryOffer(offer serviceapi.RecoveryOffer, now time.Time) bool {

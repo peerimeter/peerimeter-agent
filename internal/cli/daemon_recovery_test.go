@@ -3,7 +3,10 @@ package cli
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"testing"
 	"time"
@@ -11,6 +14,7 @@ import (
 	"github.com/peerimeter/peerimeter-agent/internal/agent"
 	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/platform"
+	"github.com/peerimeter/peerimeter-agent/internal/serviceapi"
 	"github.com/peerimeter/peerimeter-agent/internal/stunprobe"
 )
 
@@ -153,4 +157,208 @@ func TestBootstrapRefreshIntentSurvivesMissingRegistration(t *testing.T) {
 	if !loop.pendingEndpointRefresh || !loop.forceListenPortProbe {
 		t.Fatalf("bootstrap did not schedule an endpoint refresh: %+v", loop)
 	}
+}
+
+func TestDelayedVerificationRequiresLaterHandshakeOnSameEndpoint(t *testing.T) {
+	completedAt := time.Date(2026, time.December, 6, 12, 0, 0, 0, time.UTC)
+	offer := serviceapi.RecoveryOffer{
+		DelayedAttemptID: "original-attempt", CompletedAt: completedAt,
+		DelayedEndpoint: "8.8.8.8:51820", PeerID: "peer",
+	}
+	for _, test := range []struct {
+		name     string
+		peer     platform.PeerState
+		verified bool
+	}{
+		{name: "later handshake on candidate", peer: platform.PeerState{Name: "peer", Endpoint: offer.DelayedEndpoint, LastHandshake: completedAt.Add(time.Nanosecond)}, verified: true},
+		{name: "handshake at completion is not later", peer: platform.PeerState{Name: "peer", Endpoint: offer.DelayedEndpoint, LastHandshake: completedAt}},
+		{name: "handshake before completion", peer: platform.PeerState{Name: "peer", Endpoint: offer.DelayedEndpoint, LastHandshake: completedAt.Add(-time.Second)}},
+		{name: "handshake on another endpoint", peer: platform.PeerState{Name: "peer", Endpoint: "8.8.4.4:51820", LastHandshake: completedAt.Add(time.Second)}},
+		{name: "another peer", peer: platform.PeerState{Name: "other", Endpoint: offer.DelayedEndpoint, LastHandshake: completedAt.Add(time.Second)}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result, verified := delayedVerification(platform.Snapshot{Peers: []platform.PeerState{test.peer}}, offer)
+			if verified != test.verified {
+				t.Fatalf("delayedVerification() verified = %t, want %t", verified, test.verified)
+			}
+			if verified && (result.Result != "verified" || result.AttemptID != offer.DelayedAttemptID || result.Handshake != test.peer.LastHandshake) {
+				t.Fatalf("delayed verification result = %+v", result)
+			}
+		})
+	}
+}
+
+func TestRunOffersSchedulesRetryForStartupPickup(t *testing.T) {
+	localNow := time.Now().UTC()
+	serverTime := localNow.Add(2 * time.Minute)
+	startsAt := serverTime.Add(30 * time.Second)
+	offer := serviceapi.RecoveryOffer{
+		AttemptID: "fedcba9876543210fedcba9876543210", DelayedAttemptID: "0123456789abcdef0123456789abcdef",
+		PeerID: "peer", StartsAt: startsAt, EndsAt: startsAt.Add(20 * time.Second),
+	}
+	loop := daemonRecovery{}
+	plan := serviceapi.RecoveryPlan{ServerTime: serverTime, Offers: []serviceapi.RecoveryOffer{offer}}
+	for range 2 {
+		if loop.runOffers(context.Background(), plan, "node-key") {
+			t.Fatal("future retry offer was processed early")
+		}
+	}
+	if loop.nextRetryCheck.Before(localNow.Add(29*time.Second)) || loop.nextRetryCheck.After(localNow.Add(31*time.Second)) {
+		t.Fatalf("scheduled retry deadline = %s, want about 30 seconds from local time", loop.nextRetryCheck)
+	}
+}
+
+func TestScheduleRetryCheckKeepsEarlierDeadline(t *testing.T) {
+	now := time.Now()
+	earlier := now.Add(10 * time.Second)
+	loop := daemonRecovery{}
+	loop.scheduleRetryCheck(earlier)
+	loop.scheduleRetryCheck(now.Add(time.Minute))
+	if !loop.nextRetryCheck.Equal(earlier) {
+		t.Fatalf("retry deadline = %s, want earliest %s", loop.nextRetryCheck, earlier)
+	}
+}
+
+func TestPreviousRecoveryReadFailureKeepsRetryScheduled(t *testing.T) {
+	loop := daemonRecovery{
+		client: serviceapi.New(serviceapi.JoinBundle{APIURL: "http://127.0.0.1:1", EnrollmentToken: "test-token"}),
+		runner: &retryRuntimeStub{}, networkID: "network", nodeID: "node",
+	}
+	if loop.revalidatePrevious(context.Background()) {
+		t.Fatal("failed history request was reported as processed")
+	}
+	checkedAt := time.Now()
+	if loop.nextRetryCheck.Before(checkedAt.Add(recoveryPollInterval-time.Second)) || loop.nextRetryCheck.After(checkedAt.Add(recoveryPollInterval+time.Second)) {
+		t.Fatalf("failed history read did not schedule a prompt retry: %s", loop.nextRetryCheck)
+	}
+}
+
+func TestRunOffersReportsDelayedVerificationWithoutStartingAnotherWindow(t *testing.T) {
+	completedAt := time.Now().UTC().Add(-time.Minute)
+	handshake := completedAt.Add(time.Second)
+	var reported []serviceapi.AuditEvent
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut || r.URL.Path != "/api/v1/networks/network/nodes/node/audit-events" {
+			t.Fatalf("unexpected audit request: %s %s", r.Method, r.URL.Path)
+		}
+		var body struct {
+			Events []serviceapi.AuditEvent `json:"events"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decode audit batch: %v", err)
+		}
+		reported = append(reported, body.Events...)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	client := serviceapi.New(serviceapi.JoinBundle{APIURL: server.URL, EnrollmentToken: "test-token"})
+	runtime := &retryRuntimeStub{snapshot: platform.Snapshot{Peers: []platform.PeerState{{
+		Name: "peer", PublicKey: "peer-public-key", Endpoint: "8.8.8.8:51820", LastHandshake: handshake,
+	}}}}
+	loop := daemonRecovery{
+		client: client, runner: runtime, networkID: "network", nodeID: "node", canRecover: true,
+		attempts: map[string]time.Time{}, previousAttempts: map[string]platform.PeerRecovery{},
+	}
+	offer := serviceapi.RecoveryOffer{
+		AttemptID: "fedcba9876543210fedcba9876543210", PreviousAttemptID: "0123456789abcdef0123456789abcdef",
+		DelayedAttemptID: "0123456789abcdef0123456789abcdef", PeerID: "peer", OwnRevision: "own", PeerRevision: "peer",
+		PeerEndpoint: "8.8.8.8:51820", DelayedEndpoint: "8.8.8.8:51820", CompletedAt: completedAt,
+		StartsAt: time.Now().UTC().Add(-time.Second), EndsAt: time.Now().UTC().Add(20 * time.Second),
+	}
+	if !loop.runOffers(context.Background(), serviceapi.RecoveryPlan{ServerTime: time.Now().UTC(), Offers: []serviceapi.RecoveryOffer{offer}}, "node-public-key") {
+		t.Fatal("retry offer was not processed")
+	}
+	if runtime.recoverCalls != 0 {
+		t.Fatalf("recovery window started despite delayed handshake: calls=%d", runtime.recoverCalls)
+	}
+	retryRequested, verified := false, false
+	for _, event := range reported {
+		if event.Kind == "attempt_retry_requested" && event.AttemptID == offer.AttemptID && event.PreviousAttemptID == offer.DelayedAttemptID {
+			retryRequested = true
+		}
+		if event.Kind == "peer_verification_reported" && event.AttemptID == offer.DelayedAttemptID &&
+			event.Result == "verified" && event.Handshake.Equal(handshake) && event.Endpoint == offer.DelayedEndpoint {
+			verified = true
+		}
+	}
+	if !retryRequested || !verified {
+		t.Fatalf("audit did not link the retry and original delayed verification: retry=%t verified=%t events=%+v", retryRequested, verified, reported)
+	}
+}
+
+func TestRunOffersStartsLinkedRecoveryWhenDelayedHandshakeIsMissing(t *testing.T) {
+	completedAt := time.Now().UTC().Add(-time.Minute)
+	var reported []serviceapi.AuditEvent
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Events []serviceapi.AuditEvent `json:"events"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decode audit batch: %v", err)
+		}
+		reported = append(reported, body.Events...)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	client := serviceapi.New(serviceapi.JoinBundle{APIURL: server.URL, EnrollmentToken: "test-token"})
+	runtime := &retryRuntimeStub{
+		snapshot: platform.Snapshot{Peers: []platform.PeerState{{
+			Name: "peer", Endpoint: "8.8.8.8:51820", LastHandshake: completedAt,
+		}}},
+		recoveryResults: map[string]platform.PeerRecovery{"peer": {
+			AttemptID: "fedcba9876543210fedcba9876543210", Result: "unverified", At: time.Now().UTC(),
+			Endpoint: "8.8.8.8:51820", PublicKey: "peer-public-key",
+		}},
+	}
+	loop := daemonRecovery{
+		client: client, runner: runtime, networkID: "network", nodeID: "node", canRecover: true,
+		attempts: map[string]time.Time{}, previousAttempts: map[string]platform.PeerRecovery{},
+	}
+	offer := serviceapi.RecoveryOffer{
+		AttemptID: "fedcba9876543210fedcba9876543210", PreviousAttemptID: "0123456789abcdef0123456789abcdef",
+		DelayedAttemptID: "0123456789abcdef0123456789abcdef", PeerID: "peer", OwnRevision: "own", PeerRevision: "peer",
+		PeerEndpoint: "8.8.8.8:51820", DelayedEndpoint: "8.8.8.8:51820", CompletedAt: completedAt,
+		StartsAt: time.Now().UTC().Add(-time.Second), EndsAt: time.Now().UTC().Add(20 * time.Second),
+	}
+	if !loop.runOffers(context.Background(), serviceapi.RecoveryPlan{ServerTime: time.Now().UTC(), Offers: []serviceapi.RecoveryOffer{offer}}, "node-public-key") {
+		t.Fatal("retry offer was not processed")
+	}
+	if runtime.recoverCalls != 1 {
+		t.Fatalf("fresh recovery windows = %d, want 1", runtime.recoverCalls)
+	}
+	started, linkedFailure := false, false
+	for _, event := range reported {
+		if event.Kind == "attempt_started" && event.AttemptID == offer.AttemptID && event.PreviousAttemptID == offer.DelayedAttemptID {
+			started = true
+		}
+		if event.Kind == "peer_verification_reported" && event.AttemptID == offer.AttemptID &&
+			event.PreviousAttemptID == offer.DelayedAttemptID && event.Result == "unverified" {
+			linkedFailure = true
+		}
+	}
+	if !started || !linkedFailure {
+		t.Fatalf("fresh retry outcome did not preserve the attempt chain: started=%t linkedFailure=%t events=%+v", started, linkedFailure, reported)
+	}
+}
+
+type retryRuntimeStub struct {
+	snapshot        platform.Snapshot
+	recoverCalls    int
+	recoveryResults map[string]platform.PeerRecovery
+}
+
+func (*retryRuntimeStub) SetHealthGrace(time.Duration) {}
+func (runtime *retryRuntimeStub) Snapshot(context.Context) (platform.Snapshot, error) {
+	return runtime.snapshot, nil
+}
+func (*retryRuntimeStub) ProbeMappedAddress(context.Context, string) (netip.AddrPort, error) {
+	return netip.AddrPort{}, nil
+}
+func (*retryRuntimeStub) ProbeListenPort(context.Context, func(context.Context, int) (netip.AddrPort, error)) (netip.AddrPort, error) {
+	return netip.AddrPort{}, nil
+}
+func (*retryRuntimeStub) Config() config.Config { return config.Config{} }
+func (runtime *retryRuntimeStub) Recover(context.Context, []agent.RecoveryPeer) (map[string]platform.PeerRecovery, error) {
+	runtime.recoverCalls++
+	return runtime.recoveryResults, nil
 }
