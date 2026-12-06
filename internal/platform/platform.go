@@ -95,6 +95,13 @@ type Session interface {
 	Close(context.Context) error
 }
 
+// SessionForceStopper retries a platform stop while retaining session identity
+// and releasing local session resources. Implementations must not stop a
+// replacement session owned by another run.
+type SessionForceStopper interface {
+	ForceStop(context.Context) error
+}
+
 type MappedEndpointProber interface {
 	ProbeMappedAddress(context.Context, string) (netip.AddrPort, error)
 }

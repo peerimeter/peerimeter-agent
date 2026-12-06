@@ -204,43 +204,60 @@ type Operations struct {
 }
 
 func Serve(ctx context.Context, dir string, ops Operations) (func() error, error) {
+	closeServer, _, err := ServeWithQuiesce(ctx, dir, ops)
+	return closeServer, err
+}
+
+// ServeWithQuiesce starts the authenticated control server and returns a
+// quiesce function that drains control operations without releasing runtime
+// ownership. Call close only after the managed resource has been stopped.
+func ServeWithQuiesce(ctx context.Context, dir string, ops Operations) (func() error, func(), error) {
 	listener, err := listenWithHooks(dir, ops.Operator, ops.BeforeListen, ops.OnClose)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if ops.BeforeServe != nil {
 		if err := ops.BeforeServe(); err != nil {
-			return nil, errors.Join(err, listener.Close())
+			return nil, nil, errors.Join(err, listener.Close())
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, errors.Join(err, listener.Close())
+		return nil, nil, errors.Join(err, listener.Close())
 	}
 	var runtimeIDBytes [16]byte
 	if _, err := rand.Read(runtimeIDBytes[:]); err != nil {
-		return nil, errors.Join(errors.New("cannot create local runtime identity"), listener.Close())
+		return nil, nil, errors.Join(errors.New("cannot create local runtime identity"), listener.Close())
 	}
 	runtimeID := hex.EncodeToString(runtimeIDBytes[:])
-	control := &controlServer{runtimeID: runtimeID, ops: ops}
+	operationCtx, cancelOperations := context.WithCancel(ctx)
+	control := &controlServer{runtimeID: runtimeID, ops: ops, ctx: operationCtx, cancelOperations: cancelOperations}
 	server := &http.Server{Handler: control.handler(), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 4096}
 	go func() { _ = server.Serve(listener) }()
-	return func() error {
-		control.stopApplying()
+	quiesce := control.stopOperations
+	closeServer := func() error {
+		control.stopOperations()
 		shutdown, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		// net/http ignores some listener Close errors. Explicit idempotent Close
 		// retrieves the recorded callback/guard error instead of reporting success.
-		return errors.Join(server.Shutdown(shutdown), listener.Close())
-	}, nil
+		shutdownErr := server.Shutdown(shutdown)
+		if shutdownErr != nil {
+			shutdownErr = errors.Join(shutdownErr, server.Close())
+		}
+		return errors.Join(shutdownErr, listener.Close())
+	}
+	return closeServer, quiesce, nil
 }
 
 type controlServer struct {
-	runtimeID     string
-	ops           Operations
-	applyMu       sync.Mutex
-	applyStateMu  sync.Mutex
-	applyWG       sync.WaitGroup
-	applyStopping bool
+	runtimeID        string
+	ops              Operations
+	applyMu          sync.Mutex
+	applyStateMu     sync.Mutex
+	operationWG      sync.WaitGroup
+	applyStopping    bool
+	ctx              context.Context
+	cancelOperations context.CancelFunc
 }
 
 func (server *controlServer) handler() http.Handler {
@@ -272,6 +289,10 @@ func (server *controlServer) config(w http.ResponseWriter, r *http.Request) {
 		write(w, nil, errors.New("running agent identity changed or config is unavailable"))
 		return
 	}
+	if !server.beginOperation(w) {
+		return
+	}
+	defer server.operationWG.Done()
 	data, err := server.ops.Config()
 	if err != nil {
 		write(w, nil, err)
@@ -293,15 +314,10 @@ func (server *controlServer) applyConfig(w http.ResponseWriter, r *http.Request)
 		write(w, nil, errors.New("running agent identity changed or config update is unavailable"))
 		return
 	}
-	server.applyStateMu.Lock()
-	if server.applyStopping {
-		server.applyStateMu.Unlock()
-		write(w, nil, errors.New("agent is stopping"))
+	if !server.beginOperation(w) {
 		return
 	}
-	server.applyWG.Add(1)
-	server.applyStateMu.Unlock()
-	defer server.applyWG.Done()
+	defer server.operationWG.Done()
 	server.applyMu.Lock()
 	defer server.applyMu.Unlock()
 	applyCtx, cancelApply := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
@@ -310,17 +326,35 @@ func (server *controlServer) applyConfig(w http.ResponseWriter, r *http.Request)
 }
 
 func (server *controlServer) status(w http.ResponseWriter, r *http.Request) {
-	snapshot, err := server.ops.Snapshot(r.Context())
+	if !server.beginOperation(w) {
+		return
+	}
+	defer server.operationWG.Done()
+	ctx, cancel := server.operationContext(r.Context())
+	defer cancel()
+	snapshot, err := server.ops.Snapshot(ctx)
 	write(w, snapshot, err)
 }
 
 func (server *controlServer) peers(w http.ResponseWriter, r *http.Request) {
-	snapshot, err := server.ops.Snapshot(r.Context())
+	if !server.beginOperation(w) {
+		return
+	}
+	defer server.operationWG.Done()
+	ctx, cancel := server.operationContext(r.Context())
+	defer cancel()
+	snapshot, err := server.ops.Snapshot(ctx)
 	write(w, snapshot.Peers, err)
 }
 
 func (server *controlServer) reload(w http.ResponseWriter, r *http.Request) {
-	write(w, map[string]string{"state": "reconciled"}, server.ops.Reload(r.Context()))
+	if !server.beginOperation(w) {
+		return
+	}
+	defer server.operationWG.Done()
+	ctx, cancel := server.operationContext(r.Context())
+	defer cancel()
+	write(w, map[string]string{"state": "reconciled"}, server.ops.Reload(ctx))
 }
 
 func (server *controlServer) stop(w http.ResponseWriter, _ *http.Request) {
@@ -328,11 +362,33 @@ func (server *controlServer) stop(w http.ResponseWriter, _ *http.Request) {
 	server.ops.Stop()
 }
 
-func (server *controlServer) stopApplying() {
+func (server *controlServer) beginOperation(w http.ResponseWriter) bool {
+	server.applyStateMu.Lock()
+	if server.applyStopping {
+		server.applyStateMu.Unlock()
+		write(w, nil, errors.New("agent is stopping"))
+		return false
+	}
+	server.operationWG.Add(1)
+	server.applyStateMu.Unlock()
+	return true
+}
+
+func (server *controlServer) operationContext(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	stop := context.AfterFunc(server.ctx, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
+
+func (server *controlServer) stopOperations() {
 	server.applyStateMu.Lock()
 	server.applyStopping = true
 	server.applyStateMu.Unlock()
-	server.applyWG.Wait()
+	server.cancelOperations()
+	server.operationWG.Wait()
 }
 
 type Identity struct {

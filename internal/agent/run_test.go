@@ -21,6 +21,74 @@ type fake struct {
 	refreshDone        <-chan struct{}
 }
 
+type forceStopBackend struct {
+	state     string
+	stopCalls int
+	stopErr   error
+}
+
+func (backend *forceStopBackend) Start(context.Context, platform.Desired) (platform.Session, error) {
+	return &forceStopSession{backend: backend}, nil
+}
+func (backend *forceStopBackend) Inspect(context.Context) (platform.Snapshot, error) {
+	return platform.Snapshot{State: backend.state}, nil
+}
+
+type forceStopSession struct {
+	backend *forceStopBackend
+	err     error
+}
+
+func (*forceStopSession) Reconcile(context.Context, platform.Desired) error { return nil }
+func (*forceStopSession) Snapshot(context.Context) (platform.Snapshot, error) {
+	return platform.Snapshot{}, nil
+}
+func (session *forceStopSession) Close(context.Context) error {
+	if session.err == nil {
+		session.backend.state = "disconnected"
+	}
+	return session.err
+}
+func (session *forceStopSession) ForceStop(context.Context) error {
+	session.backend.stopCalls++
+	if session.backend.stopErr == nil {
+		session.backend.state = "disconnected"
+	}
+	return session.backend.stopErr
+}
+
+func TestCloseSessionForcesStopWhenAndroidTunnelRemainsActive(t *testing.T) {
+	backend := &forceStopBackend{state: "connected"}
+	session := &forceStopSession{backend: backend, err: errors.New("graceful stop timed out")}
+	if err := closeSessionWithFallback(context.Background(), backend, session, "home-test"); err != nil {
+		t.Fatal(err)
+	}
+	if backend.stopCalls != 1 || backend.state != "disconnected" {
+		t.Fatalf("force stop calls=%d state=%q", backend.stopCalls, backend.state)
+	}
+}
+
+func TestCloseSessionDoesNotForceStopAfterGracefulStop(t *testing.T) {
+	backend := &forceStopBackend{state: "connected"}
+	session := &forceStopSession{backend: backend}
+	if err := closeSessionWithFallback(context.Background(), backend, session, "home-test"); err != nil {
+		t.Fatal(err)
+	}
+	if backend.stopCalls != 0 || backend.state != "disconnected" {
+		t.Fatalf("force stop calls=%d state=%q", backend.stopCalls, backend.state)
+	}
+}
+
+func TestCloseSessionDoesNotStopWithoutOwningSession(t *testing.T) {
+	backend := &forceStopBackend{state: "connected"}
+	if err := closeSessionWithFallback(context.Background(), backend, nil, "home-test"); err != nil {
+		t.Fatal(err)
+	}
+	if backend.stopCalls != 0 || backend.state != "connected" {
+		t.Fatalf("stop calls=%d state=%q without an owning session", backend.stopCalls, backend.state)
+	}
+}
+
 func (f *fake) Start(context.Context, platform.Desired) (platform.Session, error) {
 	if f.startErr != nil {
 		return nil, f.startErr
