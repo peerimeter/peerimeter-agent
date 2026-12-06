@@ -190,8 +190,8 @@ func TestRegisterNodeReturnsAllocatedTunnelAddress(t *testing.T) {
 		var registration NodeRegistration
 		if err := json.NewDecoder(r.Body).Decode(&registration); err != nil {
 			t.Errorf("decode registration: %v", err)
-		} else if registration.Arch != "arm64" || registration.WireGuardEngine != "userspace" || registration.WireGuardBackend != "linux-wireguard-go" || registration.STUNSocket != "shared-wireguard-socket" || registration.TermuxAppVersion != "0.123.1" || registration.AuthType != "cli_credential" || registration.CLIDeviceID != deviceID || !registration.AgentUpdateSupported {
-			t.Errorf("runtime metadata was not sent: %+v", registration)
+		} else if registration.Arch != "arm64" || registration.AuthType != "cli_credential" || registration.CLIDeviceID != deviceID || !registration.AgentUpdateSupported {
+			t.Errorf("update registration identity was not sent: %+v", registration)
 		}
 		_, _ = io.WriteString(w, `{"version":1,"node_id":"node-a","tunnel_address":"10.90.0.2","public_key":"AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`)
 	}))
@@ -199,23 +199,13 @@ func TestRegisterNodeReturnsAllocatedTunnelAddress(t *testing.T) {
 	client := newClient(JoinBundle{APIURL: server.URL, EnrollmentToken: "key"}, server.Client())
 	public := make([]byte, 32)
 	public[0] = 1
-	result, err := client.RegisterNode(context.Background(), "net-a", "node-a", NodeRegistration{Version: 1, PublicKey: base64.StdEncoding.EncodeToString(public), ListenPort: 51820, PrimaryInterface: "eth0", LocalAddresses: []string{"192.168.1.12/24"}, Arch: "arm64", WireGuardEngine: "userspace", WireGuardBackend: "linux-wireguard-go", STUNSocket: "shared-wireguard-socket", TermuxAppVersion: "0.123.1", AuthType: "cli_credential", CLIDeviceID: deviceID, AgentUpdateSupported: true})
+	result, err := client.RegisterNode(context.Background(), "net-a", "node-a", NodeRegistration{Version: 1, PublicKey: base64.StdEncoding.EncodeToString(public), ListenPort: 51820, PrimaryInterface: "eth0", LocalAddresses: []string{"192.168.1.12/24"}, Arch: "arm64", AuthType: "cli_credential", CLIDeviceID: deviceID, AgentUpdateSupported: true})
 	if err != nil || result.TunnelAddress != "10.90.0.2" {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
 }
 
 func TestValidOptionalRuntimeMetadata(t *testing.T) {
-	for _, value := range []string{"", "0.123.1", "v1.2.3-beta_1+build"} {
-		if !validTermuxAppVersion(value) {
-			t.Errorf("rejected valid app version %q", value)
-		}
-	}
-	for _, value := range []string{" 1.2", "1.2 ", "1.2\nsecret", "1/2", strings.Repeat("a", 65)} {
-		if validTermuxAppVersion(value) {
-			t.Errorf("accepted invalid app version %q", value)
-		}
-	}
 	for _, value := range []string{"", "kernel", "linux-wireguard-go", "shared-wireguard-socket", "riscv64"} {
 		if !validOptionalRuntimeLabel(value) {
 			t.Errorf("rejected valid runtime label %q", value)

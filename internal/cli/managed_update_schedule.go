@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"errors"
+	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +16,8 @@ import (
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/installstate"
+	"github.com/peerimeter/peerimeter-agent/internal/selfupdate"
+	"github.com/peerimeter/peerimeter-agent/internal/service"
 	"github.com/peerimeter/peerimeter-agent/internal/serviceapi"
 )
 
@@ -194,21 +198,91 @@ func runManagedUpdateRunner(ctx context.Context, args []string) error {
 	if !managedUpdateStableTag.MatchString(tag) || !validUpdateArtifactDigest(digest) || !managedUpdateRunnerID.MatchString(id) {
 		return errors.New("managed update helper arguments are invalid")
 	}
-	if _, err := loadManagedUpdateReceipt(receiptPath, id, tag, digest); err != nil {
-		return errors.New("managed update receipt is unavailable or does not match helper arguments")
+	receiptPath, err := filepath.Abs(receiptPath)
+	if err != nil {
+		return errors.New("managed update receipt path is invalid")
 	}
+	runnerLock, err := installstate.LockNamed(filepath.Dir(receiptPath), ".agent-update-runner-"+id+".lock", false)
+	if errors.Is(err, installstate.ErrLockBusy) {
+		return nil
+	}
+	if err != nil {
+		return errors.New("cannot lock managed update helper")
+	}
+	defer runnerLock.Close()
 	executable, err := os.Executable()
 	if err != nil {
 		return errors.New("cannot locate managed update helper executable")
 	}
-	command := exec.CommandContext(ctx, executable, "self-update", "--version", tag, "--sha256", digest, "--yes")
-	command.Stdin, command.Stdout, command.Stderr = nil, nil, nil
-	runErr := command.Run()
+	receipt, err := loadManagedUpdateReceipt(receiptPath, id, tag, digest)
+	if err != nil {
+		return err
+	}
+	if err := validateManagedUpdateReservation(filepath.Dir(executable), receiptPath, receipt); err != nil {
+		return err
+	}
+	progress := newSelfUpdateProgress(io.Discard)
+	progress.onStage = func(message string) {
+		switch message {
+		case "Stopping the managed agent service", "Replacing inventoried program files":
+			if err := reportManagedUpdateProgress(ctx, receiptPath, id, "installing"); err != nil {
+				slog.Warn("managed update stage report failed", "state", "installing", "error", err)
+			}
+		case "Scheduling Windows file replacement", "Starting the updated agent service":
+			if err := reportManagedUpdateProgress(ctx, receiptPath, id, "restarting"); err != nil {
+				slog.Warn("managed update stage report failed", "state", "restarting", "error", err)
+			}
+		}
+	}
+	progress.onStageDone = func(message string, stageErr error) {
+		if stageErr == nil && strings.HasPrefix(message, "Downloading and verifying ") {
+			if err := reportManagedUpdateProgress(ctx, receiptPath, id, "verifying"); err != nil {
+				slog.Warn("managed update stage report failed", "state", "verifying", "error", err)
+			}
+		}
+	}
+	updateErr := runManagedSelfUpdate(ctx, filepath.Dir(executable), tag, digest, progress)
+	runErr := updateErr
 	if err := finishManagedUpdateReceipt(receiptPath, id, runErr); err != nil {
 		runErr = errors.Join(runErr, err)
 	}
 	cleanupErr := cleanupManagedUpdateRunner(id)
 	return errors.Join(runErr, cleanupErr)
+}
+
+func validateManagedUpdateReservation(installDir, receiptPath string, receipt managedUpdateReceipt) error {
+	if time.Now().After(receipt.Job.ExpiresAt) {
+		return errors.New("managed update claim expired before helper start")
+	}
+	inv, err := installstate.Load(installDir)
+	if err != nil {
+		return errors.New("managed update installation inventory is unavailable")
+	}
+	reservation, err := readManagedUpdateReservation(filepath.Join(inv.LockDir, managedUpdateReservationName))
+	if err != nil {
+		return err
+	}
+	stateDir, err := filepath.Abs(filepath.Dir(filepath.Dir(receiptPath)))
+	if err != nil {
+		return errors.New("managed update receipt state directory is invalid")
+	}
+	if reservation.OwnerID != receipt.ReservationID || reservation.NetworkID != receipt.Job.NetworkID || reservation.NodeID != receipt.Job.NodeID || reservation.JobID != receipt.Job.ID || reservation.StateDir != stateDir || time.Now().After(reservation.ExpiresAt) {
+		return errors.New("managed update reservation does not match the helper receipt")
+	}
+	return nil
+}
+
+func runManagedSelfUpdate(ctx context.Context, installDir, tag, digest string, progress *selfUpdateProgress) error {
+	return selfUpdateAt(selfUpdateOptions{
+		ctx: ctx, out: io.Discard, jsonOutput: true, installDir: installDir,
+		currentVersion: Version, targetVersion: tag, expectedDigest: digest,
+		goos: runtime.GOOS, goarch: runtime.GOARCH,
+		deps: selfUpdateDeps{
+			latest: latestStableReleaseTag, fetch: selfupdate.Fetch, fetchVersion: selfupdate.FetchVersion,
+			verify: verifyUpdatedBinary, manage: service.Manage, wait: waitForService,
+			yes: true, progress: progress,
+		},
+	})
 }
 
 func finishManagedUpdateReceipt(path, id string, runErr error) error {
@@ -250,12 +324,25 @@ func loadManagedUpdateReceipt(path, id, tag, digest string) (managedUpdateReceip
 	if err != nil {
 		return receipt, err
 	}
-	if err := json.Unmarshal(data, &receipt); err != nil || receipt.Version != 1 || receipt.HelperID != id || !config.ValidIdentifier(receipt.Job.ID) || receipt.Job.Version != 1 ||
+	if err := json.Unmarshal(data, &receipt); err != nil {
+		return managedUpdateReceipt{}, errors.New("managed update receipt does not match helper identity")
+	}
+	legacyAttempt := receipt.Job.Attempt == 0
+	if legacyAttempt {
+		receipt.Job.Attempt = 1
+	}
+	if receipt.Version != 1 || receipt.HelperID != id || (receipt.ReservationID != "" && receipt.ReservationID != id) || !config.ValidIdentifier(receipt.Job.ID) || receipt.Job.Version != 1 || receipt.Job.Attempt <= 0 ||
 		receipt.Job.NetworkID != networkID || !config.ValidIdentifier(receipt.Job.NodeID) || !managedUpdateStableTag.MatchString(receipt.Job.ReleaseTag) ||
 		receipt.Job.OS != runtime.GOOS || receipt.Job.Arch != runtime.GOARCH || receipt.Job.State != "downloading" || receipt.Job.ExpiresAt.IsZero() ||
 		receipt.Job.QueuedAt.IsZero() || receipt.Job.ClaimedAt.IsZero() || receipt.Job.UpdatedAt.IsZero() || !validUpdateArtifactDigest(receipt.Job.ArtifactSHA256) ||
 		(receipt.HelperError != "" && !managedUpdateSafeError.MatchString(receipt.HelperError)) || (tag != "" && receipt.Job.ReleaseTag != tag) || (digest != "" && receipt.Job.ArtifactSHA256 != digest) {
 		return managedUpdateReceipt{}, errors.New("managed update receipt does not match helper identity")
+	}
+	if legacyAttempt {
+		updated, err := json.Marshal(receipt)
+		if err != nil || installstate.WritePrivate(absolute, append(updated, '\n')) != nil {
+			return managedUpdateReceipt{}, errors.New("cannot migrate legacy managed update receipt")
+		}
 	}
 	return receipt, nil
 }

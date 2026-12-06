@@ -104,10 +104,12 @@ func runDaemonNetwork(options daemonNetworkOptions) {
 		runPeriodicSync(ctx, interval, syncOnce)
 		return
 	}
+	updateClients := &managedUpdateClientSlot{}
+	updateClients.store(client)
 	if options.allowAgentUpdates && options.nativeService {
 		if executable, executableErr := os.Executable(); executableErr == nil {
 			worker := &managedUpdateWorker{
-				client: client, networkID: networkID, nodeID: metadata.NodeID,
+				clients: updateClients, networkID: networkID, nodeID: metadata.NodeID,
 				stateDir: layout.StateDir, keyPath: filepath.Join(layout.StateDir, "managed", networkID+".revoke"),
 				installDir: filepath.Dir(executable), serviceMode: true,
 			}
@@ -127,6 +129,7 @@ func runDaemonNetwork(options daemonNetworkOptions) {
 			slog.Warn("daemon recovery credential refresh failed", "network_id", networkID, "error", err)
 			return false
 		}
+		updateClients.store(recovery.client)
 		return true
 	}
 	recovery.bootstrap(ctx)

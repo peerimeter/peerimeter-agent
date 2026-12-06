@@ -353,21 +353,16 @@ func runJoinBundleWithLock(ctx context.Context, app *application, opts joinOptio
 	}
 	ipv6Status := discovery.DetectIPv6Status(underlay.Name)
 	defaultKeepAlive := defaultPersistentKeepaliveSeconds
-	backendDescription := platform.DescribeBackend(app.backend)
 	registration := serviceapi.NodeRegistration{
 		Version: 1, AgentCLIVersion: Version, PublicKey: publicText, RevocationKey: revocationKey, ListenPort: opts.listenPort, PrimaryInterface: underlay.Name,
 		LocalAddresses: underlay.Addresses, PublicEndpoint: publicEndpoint,
-		OS:               runtime.GOOS,
-		Arch:             runtime.GOARCH,
-		WireGuardEngine:  backendDescription.WireGuardEngine,
-		WireGuardBackend: backendDescription.Name,
-		STUNSocket:       backendDescription.STUNSocket,
-		TermuxAppVersion: termuxAppVersionFromEnvironment(),
-		AuthType:         managedAuthType(previousMetadataErr == nil && previousMetadata.CLIManaged),
-		CLIDeviceID:      managedCLIDeviceID(previousMetadata, previousMetadataErr == nil),
-		MTU:              platform.EffectiveMTU(0),
-		KeepAlive:        &defaultKeepAlive,
-		IPv6:             &serviceapi.NodeIPv6Status{PrimaryInterface: ipv6Status.PrimaryInterface, Global: ipv6Status.Global},
+		OS:          runtime.GOOS,
+		Arch:        runtime.GOARCH,
+		AuthType:    managedAuthType(previousMetadataErr == nil && previousMetadata.CLIManaged),
+		CLIDeviceID: managedCLIDeviceID(previousMetadata, previousMetadataErr == nil),
+		MTU:         platform.EffectiveMTU(0),
+		KeepAlive:   &defaultKeepAlive,
+		IPv6:        &serviceapi.NodeIPv6Status{PrimaryInterface: ipv6Status.PrimaryInterface, Global: ipv6Status.Global},
 	}
 	registered, err := client.RegisterNode(ctx, networkID, nodeID, registration)
 	if errors.Is(err, serviceapi.ErrPublicEndpointConflict) {

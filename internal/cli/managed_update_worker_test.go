@@ -3,10 +3,12 @@ package cli
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,7 +36,8 @@ func TestManagedUpdateClaimLockPreventsDuplicateHelpers(t *testing.T) {
 	if err := os.Mkdir(managedDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	worker := &managedUpdateWorker{stateDir: stateDir}
+	fixture := newSelfUpdateFixture(t, false)
+	worker := &managedUpdateWorker{stateDir: stateDir, installDir: fixture.install}
 	firstRelease, err := worker.acquireClaimLock()
 	if err != nil {
 		t.Fatal(err)
@@ -42,6 +45,146 @@ func TestManagedUpdateClaimLockPreventsDuplicateHelpers(t *testing.T) {
 	defer firstRelease()
 	if _, err := worker.acquireClaimLock(); !errors.Is(err, errManagedUpdateClaimLocked) {
 		t.Fatalf("second claim lock error = %v, want locked", err)
+	}
+}
+
+func TestManagedUpdateRunnerLockDetectsDuplicateHelpers(t *testing.T) {
+	stateDir := t.TempDir()
+	managedDir := filepath.Join(stateDir, "managed")
+	if err := os.Mkdir(managedDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const helperID = "0123456789abcdef01234567"
+	lock, err := installstate.LockNamed(managedDir, ".agent-update-runner-"+helperID+".lock", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := managedUpdateHelperActive(filepath.Join(managedDir, "net-a.update-job.json"), helperID)
+	if err != nil || !active {
+		t.Fatalf("managedUpdateHelperActive() = %t, %v; want active", active, err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	active, err = managedUpdateHelperActive(filepath.Join(managedDir, "net-a.update-job.json"), helperID)
+	if err != nil || active {
+		t.Fatalf("managedUpdateHelperActive() = %t, %v; want inactive", active, err)
+	}
+}
+
+func TestManagedUpdateClaimLockStaleReclaimIsExclusiveAndOwnerBound(t *testing.T) {
+	stateDir := t.TempDir()
+	managedDir := filepath.Join(stateDir, "managed")
+	if err := os.Mkdir(managedDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	fixture := newSelfUpdateFixture(t, false)
+	worker := &managedUpdateWorker{stateDir: stateDir, installDir: fixture.install}
+	lockPath := filepath.Join(managedDir, managedUpdateClaimLockName)
+	if err := os.WriteFile(lockPath, []byte("stale-lock\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-6 * time.Minute)
+	if err := os.Chtimes(lockPath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	releases := make(chan func(), 8)
+	var successes int
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			release, err := worker.acquireClaimLock()
+			if err == nil {
+				mu.Lock()
+				successes++
+				mu.Unlock()
+				releases <- release
+			}
+		}()
+	}
+	wg.Wait()
+	close(releases)
+	if successes != 1 {
+		t.Fatalf("stale lock reclaimers = %d, want exactly one", successes)
+	}
+	var release func()
+	for candidate := range releases {
+		release = candidate
+	}
+	// Simulate the old owner returning after its stale lock was reclaimed.
+	if err := os.Remove(lockPath); err != nil {
+		t.Fatal(err)
+	}
+	secondRelease, err := worker.acquireClaimLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if _, err := worker.acquireClaimLock(); !errors.Is(err, errManagedUpdateClaimLocked) {
+		t.Fatalf("old owner removed replacement lock: %v", err)
+	}
+	secondRelease()
+}
+
+func TestManagedUpdateReservationSerializesNetworksUntilTerminalReport(t *testing.T) {
+	fixture := newSelfUpdateFixture(t, false)
+	firstState, secondState := t.TempDir(), t.TempDir()
+	for _, stateDir := range []string{firstState, secondState} {
+		if err := os.Mkdir(filepath.Join(stateDir, "managed"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := &managedUpdateWorker{networkID: "net-a", nodeID: "node-a", stateDir: firstState, installDir: fixture.install}
+	second := &managedUpdateWorker{networkID: "net-b", nodeID: "node-b", stateDir: secondState, installDir: fixture.install}
+	const ownerID = "0123456789abcdef01234567"
+	reserved, err := first.reserveInstallationUpdate(ownerID)
+	if err != nil || !reserved {
+		t.Fatalf("first reservation = %t, %v", reserved, err)
+	}
+	job := serviceapi.AgentUpdateJob{ID: "job-a", Version: 1, Attempt: 1, NetworkID: "net-a", NodeID: "node-a", ExpiresAt: time.Now().Add(time.Hour)}
+	if err := first.updateInstallationReservation(ownerID, job); err != nil {
+		t.Fatal(err)
+	}
+	if reserved, err := second.reserveInstallationUpdate("fedcba9876543210fedcba98"); err != nil || reserved {
+		t.Fatalf("second network reservation = %t, %v; want blocked", reserved, err)
+	}
+	receipt := managedUpdateReceipt{Job: job, ReservationID: ownerID}
+	if err := first.releaseInstallationReservation(receipt); err != nil {
+		t.Fatal(err)
+	}
+	if reserved, err := second.reserveInstallationUpdate("fedcba9876543210fedcba98"); err != nil || !reserved {
+		t.Fatalf("second reservation after terminal report = %t, %v", reserved, err)
+	}
+	if err := second.removeInstallationReservation("fedcba9876543210fedcba98"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestManagedUpdateReceiptPublicationChecksReservationOwnerAndExpiry(t *testing.T) {
+	fixture := newSelfUpdateFixture(t, false)
+	stateDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(stateDir, "managed"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	worker := &managedUpdateWorker{networkID: "net-a", nodeID: "node-a", stateDir: stateDir, installDir: fixture.install}
+	const ownerID = "0123456789abcdef01234567"
+	reserved, err := worker.reserveInstallationUpdate(ownerID)
+	if err != nil || !reserved {
+		t.Fatalf("reserveInstallationUpdate() = %t, %v", reserved, err)
+	}
+	job := serviceapi.AgentUpdateJob{ID: "job-a", Version: 1, Attempt: 1, NetworkID: "net-a", NodeID: "node-a", ExpiresAt: time.Now().Add(-time.Minute)}
+	if err := worker.updateInstallationReservation(ownerID, job); err != nil {
+		t.Fatal(err)
+	}
+	receipt := managedUpdateReceipt{Version: 1, Job: job, State: "downloading", CreatedAt: time.Now(), HelperID: ownerID, ReservationID: ownerID}
+	if err := worker.publishManagedUpdateReceipt(ownerID, receipt); err == nil {
+		t.Fatal("expired reservation published an update receipt")
+	}
+	if _, err := os.Lstat(worker.receiptPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("receipt exists after expired reservation: %v", err)
 	}
 }
 
@@ -75,15 +218,18 @@ func TestManagedUpdateReceiptRecoveryReportsFailureAfterHelperExit(t *testing.T)
 		t.Fatal(err)
 	}
 	fake := &managedUpdateAPIFake{}
-	worker := &managedUpdateWorker{client: fake, networkID: "net-a", nodeID: "node-a", stateDir: stateDir, keyPath: keyPath}
+	fixture := newSelfUpdateFixture(t, false)
+	clients := &managedUpdateClientSlot{}
+	clients.store(fake)
+	worker := &managedUpdateWorker{clients: clients, networkID: "net-a", nodeID: "node-a", stateDir: stateDir, keyPath: keyPath, installDir: fixture.install}
 	receipt := managedUpdateReceipt{
 		Version: 1,
 		Job: serviceapi.AgentUpdateJob{
-			ID: "job-1", Version: 1, NetworkID: "net-a", NodeID: "node-a", ReleaseTag: "v1.2.3",
+			ID: "job-1", Version: 1, Attempt: 1, NetworkID: "net-a", NodeID: "node-a", ReleaseTag: "v1.2.3",
 			OS: runtime.GOOS, Arch: runtime.GOARCH, ArtifactSHA256: "sha256:" + "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
 			State: "downloading", ExpiresAt: time.Now().Add(time.Hour), QueuedAt: time.Now(), ClaimedAt: time.Now(), UpdatedAt: time.Now(),
 		},
-		State: "installing", CreatedAt: time.Now(), HelperFinished: true, HelperError: "update_failed", HelperID: "0123456789abcdef01234567",
+		State: "installing", CreatedAt: time.Now(), HelperFinished: true, HelperError: "update_failed", HelperID: "0123456789abcdef01234567", ReservationID: "0123456789abcdef01234567",
 	}
 	if err := installstate.WritePrivate(worker.receiptPath(), []byte("{}\n")); err != nil {
 		t.Fatal(err)
@@ -102,6 +248,67 @@ func TestManagedUpdateReceiptRecoveryReportsFailureAfterHelperExit(t *testing.T)
 	}
 }
 
+func TestManagedUpdateReceiptSurvivesReservationCleanupFailure(t *testing.T) {
+	stateDir := t.TempDir()
+	managedDir := filepath.Join(stateDir, "managed")
+	if err := os.Mkdir(managedDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(managedDir, "net-a.revoke")
+	if _, err := revocation.LoadOrCreatePrivateKey(keyPath); err != nil {
+		t.Fatal(err)
+	}
+	fake := &managedUpdateAPIFake{}
+	fixture := newSelfUpdateFixture(t, false)
+	clients := &managedUpdateClientSlot{}
+	clients.store(fake)
+	worker := &managedUpdateWorker{clients: clients, networkID: "net-a", nodeID: "node-a", stateDir: stateDir, keyPath: keyPath, installDir: fixture.install}
+	const ownerID = "0123456789abcdef01234567"
+	job := serviceapi.AgentUpdateJob{
+		ID: "job-1", Version: 1, Attempt: 1, NetworkID: "net-a", NodeID: "node-a", ReleaseTag: "v1.2.3",
+		OS: runtime.GOOS, Arch: runtime.GOARCH, ArtifactSHA256: "sha256:" + "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+		State: "downloading", ExpiresAt: time.Now().Add(time.Hour), QueuedAt: time.Now(), ClaimedAt: time.Now(), UpdatedAt: time.Now(),
+	}
+	receipt := managedUpdateReceipt{Version: 1, Job: job, State: "installing", CreatedAt: time.Now(), HelperFinished: true, HelperError: "update_failed", HelperID: ownerID, ReservationID: ownerID}
+	if err := worker.writeReceipt(receipt); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := installstate.Load(fixture.install)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reservationPath := filepath.Join(inv.LockDir, managedUpdateReservationName)
+	if err := installstate.WritePrivate(reservationPath, []byte("invalid\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.recoverReceipt(context.Background()); err == nil {
+		t.Fatal("recovery succeeded despite malformed reservation")
+	}
+	if len(fake.reports) != 1 || fake.reports[0].State != "failed" {
+		t.Fatalf("initial terminal reports = %#v", fake.reports)
+	}
+	if _, err := os.Stat(worker.receiptPath()); err != nil {
+		t.Fatalf("receipt was deleted before reservation cleanup: %v", err)
+	}
+	reservation := managedUpdateReservation{Version: 1, OwnerID: ownerID, NetworkID: job.NetworkID, NodeID: job.NodeID, StateDir: stateDir, JobID: job.ID, CreatedAt: time.Now(), ExpiresAt: job.ExpiresAt}
+	data, err := json.Marshal(reservation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := installstate.WritePrivate(reservationPath, append(data, '\n')); err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.recoverReceipt(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.reports) != 1 {
+		t.Fatalf("terminal status was resent after persisted state: %#v", fake.reports)
+	}
+	if _, err := os.Stat(worker.receiptPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("receipt remains after reservation cleanup: %v", err)
+	}
+}
+
 func TestManagedUpdateHelperReceiptBindsPathTagDigestAndID(t *testing.T) {
 	stateDir := t.TempDir()
 	managedDir := filepath.Join(stateDir, "managed")
@@ -111,8 +318,8 @@ func TestManagedUpdateHelperReceiptBindsPathTagDigestAndID(t *testing.T) {
 	const digest = "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
 	const helperID = "0123456789abcdef01234567"
 	receipt := managedUpdateReceipt{
-		Version: 1, HelperID: helperID, State: "installing", CreatedAt: time.Now(),
-		Job: serviceapi.AgentUpdateJob{ID: "job-1", Version: 1, NetworkID: "net-a", NodeID: "node-a", ReleaseTag: "v1.2.3", OS: runtime.GOOS, Arch: runtime.GOARCH, ArtifactSHA256: digest, State: "downloading", ExpiresAt: time.Now().Add(time.Hour), QueuedAt: time.Now(), ClaimedAt: time.Now(), UpdatedAt: time.Now()},
+		Version: 1, HelperID: helperID, ReservationID: helperID, State: "installing", CreatedAt: time.Now(),
+		Job: serviceapi.AgentUpdateJob{ID: "job-1", Version: 1, Attempt: 1, NetworkID: "net-a", NodeID: "node-a", ReleaseTag: "v1.2.3", OS: runtime.GOOS, Arch: runtime.GOARCH, ArtifactSHA256: digest, State: "downloading", ExpiresAt: time.Now().Add(time.Hour), QueuedAt: time.Now(), ClaimedAt: time.Now(), UpdatedAt: time.Now()},
 	}
 	worker := &managedUpdateWorker{stateDir: stateDir, networkID: "net-a", nodeID: "node-a"}
 	if err := worker.writeReceipt(receipt); err != nil {

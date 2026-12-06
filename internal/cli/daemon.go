@@ -114,7 +114,7 @@ func runDaemon(cmd *cobra.Command, app *application, opts daemonOptions) error {
 	if err != nil {
 		return err
 	}
-	return runManagedConfigs(managedConfigsRunOptions{ctx: cmd.Context(), commandName: cmd.Name(), networkID: opts.networkID, override: opts.override, operator: opts.operator, layout: layout, configs: configs, out: app.out, backend: app.backend, disableHosts: disableHosts, hostsFilePath: opts.hostsFilePath, background: func(ctx context.Context, item managedConfig, profile paths.Layout, runner agent.RecoveryRuntime) {
+	return runManagedConfigs(managedConfigsRunOptions{ctx: cmd.Context(), commandName: cmd.Name(), networkID: opts.networkID, override: opts.override, operator: opts.operator, layout: layout, configs: configs, out: app.out, backend: app.backend, disableHosts: disableHosts, hostsFilePath: opts.hostsFilePath, agentUpdateSupported: service.IsNativeServiceProcess() && managedAgentUpdateCapability(true), background: func(ctx context.Context, item managedConfig, profile paths.Layout, runner agent.RecoveryRuntime) {
 		runner.SetHealthGrace(opts.healthGrace)
 		profileOptions := opts.paths
 		profileOptions.RuntimeDir = profile.RuntimeDir

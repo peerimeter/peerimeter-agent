@@ -47,23 +47,24 @@ func Run(ctx context.Context, backend platform.Backend, desired platform.Desired
 
 // ManagedOptions groups the configuration and callbacks for managed runtime.
 type ManagedOptions struct {
-	Backend         platform.Backend
-	Desired         platform.Desired
-	Directory       string
-	Reload          func(context.Context) (platform.Desired, error)
-	Operator        string
-	InstanceID      string
-	BeforeServe     func() error
-	OnClose         func() error
-	RefreshInterval time.Duration
-	ConfigPath      string
-	ReplaceConfig   func([]byte) (func() error, error)
-	Background      func(context.Context, RecoveryRuntime)
-	DisableHosts    bool
-	HostsFilePath   string
-	OnConfigApplied func(config.Config)
-	BeforeReload    func()
-	AfterReload     func()
+	Backend              platform.Backend
+	Desired              platform.Desired
+	Directory            string
+	Reload               func(context.Context) (platform.Desired, error)
+	Operator             string
+	InstanceID           string
+	BeforeServe          func() error
+	OnClose              func() error
+	RefreshInterval      time.Duration
+	ConfigPath           string
+	ReplaceConfig        func([]byte) (func() error, error)
+	Background           func(context.Context, RecoveryRuntime)
+	DisableHosts         bool
+	HostsFilePath        string
+	OnConfigApplied      func(config.Config)
+	BeforeReload         func()
+	AfterReload          func()
+	AgentUpdateSupported bool
 }
 
 // RunManaged exposes only protected local control after the native tunnel starts.
@@ -125,7 +126,7 @@ func RunManagedWithBackground(ctx context.Context, options ManagedOptions) (resu
 		}
 	}
 	publicKey := managedPublicKey(desired.PrivateKey)
-	closeControl, quiesceControl, err = local.ServeWithQuiesce(ctx, dir, local.Operations{Operator: operator, InstanceID: instanceID, NetworkID: desired.Config.Network.ID, ConfigPath: configPath, PublicKey: publicKey, HostsFileManaged: &hostsEnabled, BeforeListen: beforeServe, OnClose: onClose,
+	closeControl, quiesceControl, err = local.ServeWithQuiesce(ctx, dir, local.Operations{Operator: operator, InstanceID: instanceID, NetworkID: desired.Config.Network.ID, ConfigPath: configPath, PublicKey: publicKey, HostsFileManaged: &hostsEnabled, AgentUpdateSupported: options.AgentUpdateSupported, BeforeListen: beforeServe, OnClose: onClose,
 		Config: func() ([]byte, error) {
 			return runner.configJSON()
 		},
