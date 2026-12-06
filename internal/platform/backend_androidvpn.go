@@ -725,7 +725,7 @@ func (session *androidVPNSession) ForceStop(ctx context.Context) error {
 		session.pendingSessionID = ""
 		session.pendingStopID = ""
 		session.closed = true
-		return nil
+		return ErrSessionReplaced
 	}
 	if session.pendingSessionID != "" {
 		if err := session.backend.stopSession(ctx, session.desired.Config.Network.ID, session.pendingSessionID); err != nil {

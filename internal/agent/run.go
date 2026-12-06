@@ -204,6 +204,13 @@ func closeSessionWithFallback(ctx context.Context, backend platform.Backend, ses
 	stopCtx, cancelStop := context.WithTimeout(ctx, 5*time.Second)
 	stopErr := stopper.ForceStop(stopCtx)
 	cancelStop()
+	if errors.Is(stopErr, platform.ErrSessionReplaced) {
+		if closeErr != nil && !errors.Is(closeErr, platform.ErrSessionReplaced) {
+			return closeErr
+		}
+		slog.Info("Android VPN session was replaced during cleanup; leaving replacement active", "network_id", networkID)
+		return nil
+	}
 	if stopErr != nil {
 		return errors.Join(closeErr, fmt.Errorf("retry Android VPN session stop: %w", stopErr))
 	}

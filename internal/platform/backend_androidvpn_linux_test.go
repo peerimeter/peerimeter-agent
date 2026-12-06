@@ -161,8 +161,8 @@ func TestAndroidVPNForceStopDoesNotStopReplacementWithPendingStart(t *testing.T)
 		desired:    Desired{Config: config.Config{Network: config.Network{ID: "home-test"}}},
 		generation: generation, pendingSessionID: "stale-pending-start",
 	}
-	if err := session.ForceStop(context.Background()); err != nil {
-		t.Fatalf("old session force stop = %v", err)
+	if err := session.ForceStop(context.Background()); !errors.Is(err, ErrSessionReplaced) {
+		t.Fatalf("old session force stop = %v, want replaced-session result", err)
 	}
 	if session.pendingSessionID != "" || !session.closed {
 		t.Fatal("superseded pending session was not discarded safely")

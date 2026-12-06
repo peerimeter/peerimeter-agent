@@ -144,8 +144,8 @@ func TestAndroidSessionForceStopDoesNotStopReplacementGeneration(t *testing.T) {
 		sessionID:  "old-session",
 		running:    true,
 	}
-	if err := session.ForceStop(context.Background()); err != nil {
-		t.Fatalf("old session force stop = %v", err)
+	if err := session.ForceStop(context.Background()); !errors.Is(err, ErrSessionReplaced) {
+		t.Fatalf("old session force stop = %v, want replaced-session result", err)
 	}
 	androidVPNSessionState.Lock()
 	defer androidVPNSessionState.Unlock()
