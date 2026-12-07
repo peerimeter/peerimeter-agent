@@ -597,24 +597,34 @@ func TestSingleFieldConsoleOutputSanitizesControlCharacters(t *testing.T) {
 }
 
 func TestServiceActionConsoleOutputUsesCompleteSentences(t *testing.T) {
-	for state, sentence := range map[string]string{
-		"started":   "The service has started.",
-		"stopped":   "The service has stopped.",
-		"restarted": "The service has restarted.",
+	for action, result := range map[string]struct {
+		state    string
+		sentence string
+	}{
+		"start":   {state: "started", sentence: "The service has started."},
+		"stop":    {state: "stopped", sentence: "The service has stopped."},
+		"restart": {state: "restarted", sentence: "The service has restarted."},
 	} {
-		t.Run(state, func(t *testing.T) {
+		t.Run(action, func(t *testing.T) {
 			var out strings.Builder
-			raw, err := json.Marshal(map[string]string{"state": state})
+			raw, err := json.Marshal(map[string]string{"state": result.state, "service_action": action})
 			if err != nil {
 				t.Fatal(err)
 			}
 			if err := renderResponse(&out, raw, false, 80); err != nil {
 				t.Fatal(err)
 			}
-			if got, want := out.String(), sentence+"\n"; got != want {
+			if got, want := out.String(), result.sentence+"\n"; got != want {
 				t.Fatalf("renderResponse() = %q, want %q", got, want)
 			}
 		})
+	}
+	var out strings.Builder
+	if err := renderResponse(&out, []byte(`{"state":"stopped"}`), false, 80); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := out.String(), "State: stopped\n"; got != want {
+		t.Fatalf("renderResponse() for a non-service stop = %q, want %q", got, want)
 	}
 }
 
