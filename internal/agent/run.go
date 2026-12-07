@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
@@ -98,27 +99,93 @@ func RunManagedWithBackground(ctx context.Context, options ManagedOptions) (resu
 		"backend", backendDescription.Name, "wireguard_engine", backendDescription.WireGuardEngine,
 		"stun_socket", backendDescription.STUNSocket)
 	runner := managedRunner{backend: backend, session: session, desired: desired, currentDesired: desired, reload: reload, replaceConfig: replaceConfig, hostsEnabled: hostsEnabled, hostsFilePath: options.HostsFilePath, onConfigApplied: options.OnConfigApplied, beforeReload: options.BeforeReload, afterReload: options.AfterReload}
+	runner.shutdownSession.Store(&managedSession{session: session})
 	if runner.onConfigApplied != nil {
 		runner.onConfigApplied(desired.Config)
 	}
-	var closeControl func() error
-	var quiesceControl func()
+	var closeControl func(context.Context, bool) error
+	var quiesceControl func(context.Context) error
+	var workers sync.WaitGroup
+	var workerCount atomic.Int64
+	startWorker := func(work func()) {
+		workerCount.Add(1)
+		workers.Add(1)
+		go func() {
+			defer func() {
+				workers.Done()
+				workerCount.Add(-1)
+			}()
+			work()
+		}()
+	}
+	var releaseOwnershipOnce sync.Once
+	var releaseOwnershipErr error
+	releaseOwnership := func() error {
+		releaseOwnershipOnce.Do(func() {
+			workers.Wait()
+			if onClose != nil {
+				releaseOwnershipErr = onClose()
+			}
+		})
+		return releaseOwnershipErr
+	}
 	defer func() {
-		if quiesceControl != nil {
-			quiesceControl()
-		}
-		cleanupTimeout := 10 * time.Second
-		if platform.IsAndroidVPN(backend) {
-			cleanupTimeout = 15 * time.Second
-		}
-		cleanup, done := context.WithTimeout(context.Background(), cleanupTimeout)
+		runner.shutdownStarted.Store(true)
+		cleanup, done := context.WithTimeout(context.Background(), shutdownCleanupBudget)
 		defer done()
-		result = errors.Join(result, runner.closeSession(cleanup))
-		if hostsEnabled && runner.hostsManaged {
-			result = errors.Join(result, hostfile.RemoveNetworkAt(runner.hostsFilePath, desired.Config.Network.ID))
+		var drainErr error
+		if quiesceControl != nil {
+			drainCtx, cancelDrain := context.WithTimeout(cleanup, controlDrainTimeout)
+			drainErr = quiesceControl(drainCtx)
+			cancelDrain()
+			if drainErr != nil {
+				retryDrain := min(controlDrainRetryTimeout, remainingBeforeReserve(cleanup, tunnelCleanupReserve))
+				if retryDrain > 0 {
+					retryDrainCtx, cancelRetryDrain := context.WithTimeout(cleanup, retryDrain)
+					drainErr = quiesceControl(retryDrainCtx)
+					cancelRetryDrain()
+				}
+			}
+		}
+		workerWait := min(workerShutdownTimeout(backend), remainingBeforeReserve(cleanup, tunnelCleanupReserve))
+		workersStopped := waitForWorkers(&workers, &workerCount, workerWait)
+		if !workersStopped {
+			slog.Warn("background workers did not stop before tunnel cleanup", "network_id", desired.Config.Network.ID)
+		}
+		if drainErr != nil && quiesceControl != nil {
+			if drainWait := remainingBeforeReserve(cleanup, tunnelCleanupReserve); drainWait > 0 {
+				recheckCtx, cancelRecheck := context.WithTimeout(cleanup, drainWait)
+				drainErr = quiesceControl(recheckCtx)
+				cancelRecheck()
+			}
+		}
+		switch {
+		case drainErr != nil:
+			result = errors.Join(result, drainErr)
+			if platform.IsAndroidVPN(backend) {
+				forceStopWait := remainingBeforeReserve(cleanup, hostsCleanupReserve)
+				forceCtx, cancelForce := context.WithTimeout(cleanup, forceStopWait)
+				result = errors.Join(result, runner.forceStopCurrentSession(forceCtx))
+				cancelForce()
+			} else {
+				result = errors.Join(result, closeSessionBeforeReserve(cleanup, &runner))
+			}
+		case !workersStopped && platform.IsAndroidVPN(backend):
+			forceStopWait := remainingBeforeReserve(cleanup, hostsCleanupReserve)
+			forceCtx, cancelForce := context.WithTimeout(cleanup, forceStopWait)
+			result = errors.Join(result, runner.forceStopCurrentSession(forceCtx))
+			cancelForce()
+		default:
+			result = errors.Join(result, closeSessionBeforeReserve(cleanup, &runner))
+		}
+		if hostsEnabled {
+			hostsWait := min(hostsCleanupReserve, remainingBeforeReserve(cleanup, 0))
+			hostsCtx, cancelHosts := context.WithTimeout(context.Background(), max(0, hostsWait))
+			result = errors.Join(result, runner.removeManagedHosts(hostsCtx))
+			cancelHosts()
 		}
 		if closeControl != nil {
-			result = errors.Join(result, closeControl())
+			result = errors.Join(result, closeControl(cleanup, !workersStopped))
 		}
 	}()
 	if hostsEnabled {
@@ -127,7 +194,7 @@ func RunManagedWithBackground(ctx context.Context, options ManagedOptions) (resu
 		}
 	}
 	publicKey := managedPublicKey(desired.PrivateKey)
-	closeControl, quiesceControl, err = local.ServeWithQuiesce(ctx, dir, local.Operations{Operator: operator, InstanceID: instanceID, NetworkID: desired.Config.Network.ID, ConfigPath: configPath, PublicKey: publicKey, HostsFileManaged: &hostsEnabled, AgentUpdateSupported: options.AgentUpdateSupported, RuntimeDescription: backendDescription, TermuxAppVersion: options.TermuxAppVersion, BeforeListen: beforeServe, OnClose: onClose,
+	closeControl, quiesceControl, err = local.ServeWithQuiesce(ctx, dir, local.Operations{Operator: operator, InstanceID: instanceID, NetworkID: desired.Config.Network.ID, ConfigPath: configPath, PublicKey: publicKey, HostsFileManaged: &hostsEnabled, AgentUpdateSupported: options.AgentUpdateSupported, RuntimeDescription: backendDescription, TermuxAppVersion: options.TermuxAppVersion, BeforeListen: beforeServe, OnClose: releaseOwnership,
 		Config: func() ([]byte, error) {
 			return runner.configJSON()
 		},
@@ -141,46 +208,90 @@ func RunManagedWithBackground(ctx context.Context, options ManagedOptions) (resu
 		Stop:   cancel,
 	})
 	if err != nil {
-		return err
+		return errors.Join(err, releaseOwnership())
 	}
-	var workers sync.WaitGroup
-	defer workers.Wait()
-	workers.Add(1)
-	go func() {
-		defer workers.Done()
+	startWorker(func() {
 		runner.samplePeerHealth(ctx)
-	}()
+	})
 	if background != nil {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
+		startWorker(func() {
 			background(ctx, &runner)
-		}()
+		})
 	}
 	if hostsEnabled {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
+		startWorker(func() {
 			runner.runHostsLoop(ctx)
-		}()
+		})
 	}
 	if interval > 0 {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
+		startWorker(func() {
 			runner.runRefreshLoop(ctx, interval)
-		}()
+		})
 	}
 	<-ctx.Done()
 	slog.Info("stopping native tunnel", "network_id", desired.Config.Network.ID)
 	return nil
 }
 
+func waitForWorkers(workers *sync.WaitGroup, workerCount *atomic.Int64, timeout time.Duration) bool {
+	if workerCount.Load() == 0 {
+		return true
+	}
+	done := make(chan struct{})
+	go func() {
+		workers.Wait()
+		close(done)
+	}()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return workerCount.Load() == 0
+	}
+}
+
+const (
+	shutdownCleanupBudget    = 19 * time.Second
+	controlDrainTimeout      = 2 * time.Second
+	controlDrainRetryTimeout = 8 * time.Second
+	tunnelCleanupReserve     = 12 * time.Second
+	hostsCleanupReserve      = 2 * time.Second
+)
+
+func remainingBeforeReserve(ctx context.Context, reserve time.Duration) time.Duration {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return time.Duration(1<<63 - 1)
+	}
+	remaining := time.Until(deadline) - reserve
+	if remaining < 0 {
+		return 0
+	}
+	return remaining
+}
+
+func closeSessionBeforeReserve(ctx context.Context, runner *managedRunner) error {
+	closeWait := remainingBeforeReserve(ctx, hostsCleanupReserve)
+	closeCtx, cancel := context.WithTimeout(ctx, closeWait)
+	defer cancel()
+	return runner.closeSession(closeCtx)
+}
+
+func workerShutdownTimeout(backend platform.Backend) time.Duration {
+	if platform.IsAndroidVPN(backend) {
+		return 3 * time.Second
+	}
+	return 12 * time.Second
+}
+
 func closeSessionWithFallback(ctx context.Context, backend platform.Backend, session platform.Session, networkID string) error {
 	closeTimeout := 10 * time.Second
 	stopper, supportsForceStop := session.(platform.SessionForceStopper)
 	if supportsForceStop {
-		closeTimeout = 5 * time.Second
+		closeTimeout = min(2*time.Second, remainingBeforeReserve(ctx, 8*time.Second))
 	}
 	var closeErr error
 	if session != nil {
@@ -192,7 +303,11 @@ func closeSessionWithFallback(ctx context.Context, backend platform.Backend, ses
 		return closeErr
 	}
 
-	inspectCtx, cancelInspect := context.WithTimeout(ctx, 2*time.Second)
+	inspectTimeout := 2 * time.Second
+	if supportsForceStop {
+		inspectTimeout = min(time.Second, remainingBeforeReserve(ctx, 7*time.Second))
+	}
+	inspectCtx, cancelInspect := context.WithTimeout(ctx, inspectTimeout)
 	snapshot, inspectErr := backend.Inspect(inspectCtx)
 	cancelInspect()
 	// The Android companion reports active VPN sessions as connected or up.
@@ -202,32 +317,43 @@ func closeSessionWithFallback(ctx context.Context, backend platform.Backend, ses
 		return nil
 	}
 
-	slog.Warn("Android VPN tunnel remains active after graceful stop; retrying session-bound stop", "network_id", networkID, "close_error", closeErr, "inspect_error", inspectErr)
+	stopped, forceErr := forceStopSession(ctx, backend, stopper, networkID)
+	if stopped {
+		return nil
+	}
+	if errors.Is(forceErr, platform.ErrSessionReplaced) && (closeErr == nil || errors.Is(closeErr, platform.ErrSessionReplaced)) {
+		return nil
+	}
+	if errors.Is(closeErr, platform.ErrSessionReplaced) && (forceErr == nil || errors.Is(forceErr, platform.ErrSessionReplaced)) {
+		return nil
+	}
+	return errors.Join(closeErr, forceErr)
+}
+
+func forceStopSession(ctx context.Context, backend platform.Backend, stopper platform.SessionForceStopper, networkID string) (bool, error) {
+	slog.Warn("Android VPN tunnel stop requires the session-bound fallback", "network_id", networkID)
 	stopCtx, cancelStop := context.WithTimeout(ctx, 5*time.Second)
 	stopErr := stopper.ForceStop(stopCtx)
 	cancelStop()
 	if errors.Is(stopErr, platform.ErrSessionReplaced) {
-		if closeErr != nil && !errors.Is(closeErr, platform.ErrSessionReplaced) {
-			return closeErr
-		}
 		slog.Info("Android VPN session was replaced during cleanup; leaving replacement active", "network_id", networkID)
-		return nil
+		return false, platform.ErrSessionReplaced
 	}
 	if stopErr != nil {
-		return errors.Join(closeErr, fmt.Errorf("retry Android VPN session stop: %w", stopErr))
+		return false, fmt.Errorf("retry Android VPN session stop: %w", stopErr)
 	}
 
 	verifyCtx, cancelVerify := context.WithTimeout(ctx, 2*time.Second)
 	defer cancelVerify()
 	stopped, err := backend.Inspect(verifyCtx)
 	if err != nil {
-		return fmt.Errorf("verify Android VPN tunnel stopped after force stop: %w", err)
+		return false, fmt.Errorf("verify Android VPN tunnel stopped after force stop: %w", err)
 	}
 	if stopped.State == "connected" || stopped.State == "up" {
-		return errors.New("Android VPN tunnel is still active after force stop")
+		return false, errors.New("Android VPN tunnel is still active after force stop")
 	}
 	slog.Info("Android VPN tunnel stopped after session-bound stop retry", "network_id", networkID)
-	return nil
+	return true, nil
 }
 
 const (
@@ -239,6 +365,10 @@ const (
 type managedRunner struct {
 	backend             platform.Backend
 	session             platform.Session
+	shutdownSession     atomic.Pointer[managedSession]
+	shutdownStarted     atomic.Bool
+	startingSession     atomic.Bool
+	startMu             sync.Mutex
 	desired             platform.Desired
 	currentDesired      platform.Desired
 	reload              func(context.Context) (platform.Desired, error)
@@ -257,15 +387,116 @@ type managedRunner struct {
 	afterReload         func()
 }
 
+type managedSession struct {
+	session platform.Session
+}
+
 func (runner *managedRunner) closeSession(ctx context.Context) error {
-	runner.mu.Lock()
+	if err := lockManagedRunner(ctx, &runner.mu); err != nil {
+		return fmt.Errorf("wait for runtime owner before tunnel cleanup: %w", err)
+	}
 	defer runner.mu.Unlock()
-	return closeSessionWithFallback(ctx, runner.backend, runner.session, runner.currentDesired.Config.Network.ID)
+	state := runner.shutdownSession.Load()
+	if state == nil {
+		return errors.New("current tunnel session is unavailable for cleanup")
+	}
+	return closeSessionWithFallback(ctx, runner.backend, state.session, runner.currentDesired.Config.Network.ID)
+}
+
+func (runner *managedRunner) removeManagedHosts(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := lockManagedRunner(ctx, &runner.mu); err != nil {
+		return fmt.Errorf("wait for hosts-file synchronization before cleanup: %w", err)
+	}
+	defer runner.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !runner.hostsManaged {
+		return nil
+	}
+	if err := hostfile.RemoveNetworkAt(runner.hostsFilePath, runner.desired.Config.Network.ID); err != nil {
+		return err
+	}
+	runner.hostsManaged = false
+	return nil
+}
+
+func lockManagedRunner(ctx context.Context, mutex *sync.Mutex) error {
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if mutex.TryLock() {
+			if err := ctx.Err(); err != nil {
+				mutex.Unlock()
+				return err
+			}
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func (runner *managedRunner) forceStopCurrentSession(ctx context.Context) error {
+	for {
+		runner.startMu.Lock()
+		current := runner.shutdownSession.Load()
+		runner.startMu.Unlock()
+		if current == nil {
+			return errors.New("current tunnel session is unavailable for forced stop")
+		}
+		stopper, ok := current.session.(platform.SessionForceStopper)
+		if !ok {
+			return errors.New("current tunnel session does not support a forced stop")
+		}
+		stopped, err := forceStopSession(ctx, runner.backend, stopper, runner.desired.Config.Network.ID)
+		runner.startMu.Lock()
+		replacement := runner.shutdownSession.Load() != current
+		stillStarting := runner.startingSession.Load()
+		runner.startMu.Unlock()
+		if replacement {
+			continue
+		}
+		if stillStarting {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(20 * time.Millisecond):
+			}
+			continue
+		}
+		if err != nil {
+			if errors.Is(err, platform.ErrSessionReplaced) {
+				return errors.New("Android VPN session was replaced without a managed replacement session")
+			}
+			return err
+		}
+		if stopped {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(errors.New("Android VPN session was replaced before the current session could be stopped"), ctx.Err())
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
 
 func (runner *managedRunner) ensureSessionLocked(ctx context.Context) error {
 	if !runner.sessionNeedsRestart {
 		return nil
+	}
+	if runner.shutdownStarted.Load() {
+		return errors.New("tunnel restart cancelled because shutdown began")
 	}
 	if runner.backend == nil {
 		return errors.New("managed WireGuard backend is unavailable")
@@ -308,6 +539,18 @@ func (runner *managedRunner) ensureSessionLocked(ctx context.Context) error {
 		startCtx, cancel, _ = restartCandidateContext(ctx, false)
 		defer cancel()
 	}
+	runner.startMu.Lock()
+	if runner.shutdownStarted.Load() {
+		runner.startMu.Unlock()
+		return errors.Join(reloadErr, errors.New("tunnel restart cancelled because shutdown began"))
+	}
+	runner.startingSession.Store(true)
+	runner.startMu.Unlock()
+	defer func() {
+		runner.startMu.Lock()
+		runner.startingSession.Store(false)
+		runner.startMu.Unlock()
+	}()
 	session, startErr := runner.backend.Start(startCtx, runner.withRecoveredEndpoints(desired))
 	if startErr != nil && candidateDiffers && ctx.Err() == nil {
 		fallbackCtx, cancelFallback := context.WithTimeout(ctx, 15*time.Second)
@@ -323,10 +566,22 @@ func (runner *managedRunner) ensureSessionLocked(ctx context.Context) error {
 	} else if startErr != nil {
 		return errors.Join(reloadErr, startErr)
 	}
+	runner.startMu.Lock()
 	runner.session = session
+	state := &managedSession{session: session}
+	runner.shutdownSession.Store(state)
+	runner.startMu.Unlock()
+	if runner.shutdownStarted.Load() {
+		cleanup, cancelCleanup := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancelCleanup()
+		return errors.Join(reloadErr, errors.New("tunnel restart cancelled because shutdown began"), closeSessionWithFallback(cleanup, runner.backend, session, runner.desired.Config.Network.ID))
+	}
 	runner.sessionNeedsRestart = false
 	if reloaded && reloadErr == nil {
 		runner.updateDesiredAfterRestart(desired)
+	}
+	if err := ctx.Err(); err != nil {
+		return errors.Join(reloadErr, err)
 	}
 	return reloadErr
 }
@@ -397,14 +652,27 @@ func (runner *managedRunner) reconcile(ctx context.Context) error {
 }
 
 func (runner *managedRunner) reconcileLocked(ctx context.Context) error {
+	return runner.reconcileLockedWithAttempt(ctx, nil)
+}
+
+func (runner *managedRunner) reconcileLockedWithAttempt(ctx context.Context, runtimeAttempted *bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if runner.beforeReload != nil {
 		runner.beforeReload()
 	}
 	if runner.afterReload != nil {
 		defer runner.afterReload()
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if runner.recovering {
 		return errRecoveryInProgress
+	}
+	if runtimeAttempted != nil {
+		*runtimeAttempted = true
 	}
 	if err := runner.ensureSessionLocked(ctx); err != nil {
 		return err
@@ -458,6 +726,9 @@ func (runner *managedRunner) applyConfig(ctx context.Context, data []byte) error
 	if err := config.Validate(next, runtime.GOOS); err != nil {
 		return errors.Join(errors.New("refreshed configuration is invalid"), err)
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	unchanged := runner.currentDesired.Config
 	unchanged.Interface.Address = next.Interface.Address
 	unchanged.Interface.MTU = next.Interface.MTU
@@ -469,12 +740,15 @@ func (runner *managedRunner) applyConfig(ctx context.Context, data []byte) error
 	if err != nil {
 		return err
 	}
-	err = runner.reconcileLocked(ctx)
+	var runtimeAttempted bool
+	err = runner.reconcileLockedWithAttempt(ctx, &runtimeAttempted)
 	if err != nil && rollback != nil {
 		err = errors.Join(err, rollback())
-		recoveryCtx, cancelRecovery := context.WithTimeout(context.Background(), 10*time.Second)
-		err = errors.Join(err, runner.reconcileLocked(recoveryCtx))
-		cancelRecovery()
+		if runtimeAttempted {
+			recoveryCtx, cancelRecovery := context.WithTimeout(context.Background(), 10*time.Second)
+			err = errors.Join(err, runner.reconcileLocked(recoveryCtx))
+			cancelRecovery()
+		}
 	}
 	return err
 }

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
@@ -49,8 +51,13 @@ var ErrNotReachable = errors.New("agent is not reachable through its local contr
 
 // Guard is an OS-held exclusive lock; the lock automatically releases on crash.
 type Guard struct {
-	f   *os.File
-	dir string
+	f             *os.File
+	dir           string
+	mu            sync.Mutex
+	refs          int
+	ownerReleased bool
+	fileClosed    bool
+	closeErr      error
 }
 
 type interfaceChoiceState struct {
@@ -77,7 +84,7 @@ func acquire(dir string, prepare func(string) error, allowSudoOwner bool) (*Guar
 	if err != nil {
 		return nil, err
 	}
-	return &Guard{f: f, dir: dir}, nil
+	return &Guard{f: f, dir: dir, refs: 1}, nil
 }
 
 // TryAcquireExisting never creates/chmods a path. A nil guard means the state
@@ -96,10 +103,51 @@ func TryAcquireExisting(dir string) (*Guard, error) {
 	if f == nil {
 		return nil, nil
 	}
-	return &Guard{f: f, dir: dir}, nil
+	return &Guard{f: f, dir: dir, refs: 1}, nil
 }
 func (g *Guard) Close() error {
-	return g.f.Close()
+	g.mu.Lock()
+	if g.ownerReleased {
+		err := g.closeErr
+		g.mu.Unlock()
+		return err
+	}
+	g.ownerReleased = true
+	err := g.releaseLocked()
+	g.mu.Unlock()
+	return err
+}
+
+// Retain keeps the state lock held after the original owner closes it. The
+// returned release function is idempotent and can be called after asynchronous
+// shutdown work has drained.
+func (g *Guard) Retain() func() error {
+	g.mu.Lock()
+	if !g.fileClosed {
+		g.refs++
+	}
+	g.mu.Unlock()
+	var once sync.Once
+	var err error
+	return func() error {
+		once.Do(func() {
+			g.mu.Lock()
+			err = g.releaseLocked()
+			g.mu.Unlock()
+		})
+		return err
+	}
+}
+
+func (g *Guard) releaseLocked() error {
+	if g.refs > 0 {
+		g.refs--
+	}
+	if g.refs == 0 && !g.fileClosed {
+		g.fileClosed = true
+		g.closeErr = g.f.Close()
+	}
+	return g.closeErr
 }
 
 // PrepareDirectory validates or creates an owner-controlled agent directory.
@@ -208,13 +256,16 @@ type Operations struct {
 
 func Serve(ctx context.Context, dir string, ops Operations) (func() error, error) {
 	closeServer, _, err := ServeWithQuiesce(ctx, dir, ops)
-	return closeServer, err
+	if err != nil {
+		return nil, err
+	}
+	return func() error { return closeServer(context.Background(), false) }, nil
 }
 
 // ServeWithQuiesce starts the authenticated control server and returns a
-// quiesce function that drains control operations without releasing runtime
-// ownership. Call close only after the managed resource has been stopped.
-func ServeWithQuiesce(ctx context.Context, dir string, ops Operations) (func() error, func(), error) {
+// bounded quiesce function and a close function. Call close only after the
+// managed resource has been stopped.
+func ServeWithQuiesce(ctx context.Context, dir string, ops Operations) (func(context.Context, bool) error, func(context.Context) error, error) {
 	listener, err := listenWithHooks(dir, ops.Operator, ops.BeforeListen, ops.OnClose)
 	if err != nil {
 		return nil, nil, err
@@ -237,19 +288,31 @@ func ServeWithQuiesce(ctx context.Context, dir string, ops Operations) (func() e
 	server := &http.Server{Handler: control.handler(), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 4096}
 	go func() { _ = server.Serve(listener) }()
 	quiesce := control.stopOperations
-	closeServer := func() error {
-		control.stopOperations()
-		shutdown, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
+	closeServer := func(shutdown context.Context, retainOwnership bool) error {
+		quiesceErr := control.stopOperations(shutdown)
+		retainer, canRetainOwnership := listener.(ownershipRetainer)
+		retainOwnership = retainOwnership || quiesceErr != nil
+		if retainOwnership && canRetainOwnership {
+			retainer.retainOwnership()
+		}
 		// net/http ignores some listener Close errors. Explicit idempotent Close
 		// retrieves the recorded callback/guard error instead of reporting success.
 		shutdownErr := server.Shutdown(shutdown)
 		if shutdownErr != nil {
 			shutdownErr = errors.Join(shutdownErr, server.Close())
 		}
-		return errors.Join(shutdownErr, listener.Close())
+		closeErr := listener.Close()
+		if retainOwnership && canRetainOwnership {
+			control.releaseOwnershipAfterOperations(retainer.releaseOwnership)
+		}
+		return errors.Join(quiesceErr, shutdownErr, closeErr)
 	}
 	return closeServer, quiesce, nil
+}
+
+type ownershipRetainer interface {
+	retainOwnership()
+	releaseOwnership() error
 }
 
 type controlServer struct {
@@ -258,6 +321,7 @@ type controlServer struct {
 	applyMu          sync.Mutex
 	applyStateMu     sync.Mutex
 	operationWG      sync.WaitGroup
+	operationCount   atomic.Int64
 	applyStopping    bool
 	ctx              context.Context
 	cancelOperations context.CancelFunc
@@ -300,7 +364,7 @@ func (server *controlServer) config(w http.ResponseWriter, r *http.Request) {
 	if !server.beginOperation(w) {
 		return
 	}
-	defer server.operationWG.Done()
+	defer server.endOperation()
 	data, err := server.ops.Config()
 	if err != nil {
 		write(w, nil, err)
@@ -325,11 +389,15 @@ func (server *controlServer) applyConfig(w http.ResponseWriter, r *http.Request)
 	if !server.beginOperation(w) {
 		return
 	}
-	defer server.operationWG.Done()
+	defer server.endOperation()
 	server.applyMu.Lock()
 	defer server.applyMu.Unlock()
-	applyCtx, cancelApply := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+	applyCtx, cancelApply := context.WithTimeout(server.ctx, 10*time.Second)
 	defer cancelApply()
+	if err := applyCtx.Err(); err != nil {
+		write(w, nil, errors.New("agent is stopping"))
+		return
+	}
 	write(w, map[string]string{"state": "reconciled"}, server.ops.ApplyConfig(applyCtx, request.Config))
 }
 
@@ -337,7 +405,7 @@ func (server *controlServer) status(w http.ResponseWriter, r *http.Request) {
 	if !server.beginOperation(w) {
 		return
 	}
-	defer server.operationWG.Done()
+	defer server.endOperation()
 	ctx, cancel := server.operationContext(r.Context())
 	defer cancel()
 	snapshot, err := server.ops.Snapshot(ctx)
@@ -348,7 +416,7 @@ func (server *controlServer) peers(w http.ResponseWriter, r *http.Request) {
 	if !server.beginOperation(w) {
 		return
 	}
-	defer server.operationWG.Done()
+	defer server.endOperation()
 	ctx, cancel := server.operationContext(r.Context())
 	defer cancel()
 	snapshot, err := server.ops.Snapshot(ctx)
@@ -359,7 +427,7 @@ func (server *controlServer) reload(w http.ResponseWriter, r *http.Request) {
 	if !server.beginOperation(w) {
 		return
 	}
-	defer server.operationWG.Done()
+	defer server.endOperation()
 	ctx, cancel := server.operationContext(r.Context())
 	defer cancel()
 	write(w, map[string]string{"state": "reconciled"}, server.ops.Reload(ctx))
@@ -378,8 +446,14 @@ func (server *controlServer) beginOperation(w http.ResponseWriter) bool {
 		return false
 	}
 	server.operationWG.Add(1)
+	server.operationCount.Add(1)
 	server.applyStateMu.Unlock()
 	return true
+}
+
+func (server *controlServer) endOperation() {
+	server.operationWG.Done()
+	server.operationCount.Add(-1)
 }
 
 func (server *controlServer) operationContext(parent context.Context) (context.Context, context.CancelFunc) {
@@ -391,12 +465,34 @@ func (server *controlServer) operationContext(parent context.Context) (context.C
 	}
 }
 
-func (server *controlServer) stopOperations() {
+func (server *controlServer) stopOperations(ctx context.Context) error {
 	server.applyStateMu.Lock()
 	server.applyStopping = true
 	server.applyStateMu.Unlock()
 	server.cancelOperations()
-	server.operationWG.Wait()
+	drained := make(chan struct{})
+	go func() {
+		server.operationWG.Wait()
+		close(drained)
+	}()
+	select {
+	case <-drained:
+		return nil
+	case <-ctx.Done():
+		if server.operationCount.Load() == 0 {
+			return nil
+		}
+		return fmt.Errorf("control operations did not stop before shutdown deadline: %w", ctx.Err())
+	}
+}
+
+func (server *controlServer) releaseOwnershipAfterOperations(release func() error) {
+	go func() {
+		server.operationWG.Wait()
+		if err := release(); err != nil {
+			slog.Error("release local runtime ownership after control operations failed", "error", err)
+		}
+	}()
 }
 
 type Identity struct {

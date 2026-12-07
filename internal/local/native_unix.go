@@ -199,12 +199,16 @@ func controlResourcePath(dir string) string { return filepath.Join(dir, "control
 // the service identity and root may use the HTTP control protocol.
 type authenticatedListener struct {
 	net.Listener
-	operator, owner uint32
-	credentials     func(net.Conn) (uint32, error)
-	runtimeLock     *os.File
-	closeOnce       sync.Once
-	closeError      error
-	onClose         func() error
+	operator, owner   uint32
+	credentials       func(net.Conn) (uint32, error)
+	runtimeLock       *os.File
+	closeOnce         sync.Once
+	releaseOnce       sync.Once
+	ownershipMu       sync.Mutex
+	ownershipRetained bool
+	closeError        error
+	releaseError      error
+	onClose           func() error
 }
 
 func (l *authenticatedListener) Accept() (net.Conn, error) {
@@ -223,14 +227,39 @@ func (l *authenticatedListener) Accept() (net.Conn, error) {
 }
 
 func (l *authenticatedListener) Close() error {
-	l.closeOnce.Do(func() {
-		l.closeError = l.Listener.Close()
+	l.closeOnce.Do(func() { l.closeError = l.Listener.Close() })
+	l.ownershipMu.Lock()
+	retain := l.ownershipRetained
+	l.ownershipMu.Unlock()
+	if !retain {
+		_ = l.releaseOwnership()
+	}
+	l.ownershipMu.Lock()
+	releaseErr := l.releaseError
+	l.ownershipMu.Unlock()
+	return errors.Join(l.closeError, releaseErr)
+}
+
+func (l *authenticatedListener) retainOwnership() {
+	l.ownershipMu.Lock()
+	l.ownershipRetained = true
+	l.ownershipMu.Unlock()
+}
+
+func (l *authenticatedListener) releaseOwnership() error {
+	l.releaseOnce.Do(func() {
+		var releaseErr error
 		if l.onClose != nil {
-			l.closeError = errors.Join(l.closeError, l.onClose())
+			releaseErr = errors.Join(releaseErr, l.onClose())
 		}
 		if l.runtimeLock != nil {
-			l.closeError = errors.Join(l.closeError, l.runtimeLock.Close())
+			releaseErr = errors.Join(releaseErr, l.runtimeLock.Close())
 		}
+		l.ownershipMu.Lock()
+		l.releaseError = releaseErr
+		l.ownershipMu.Unlock()
 	})
-	return l.closeError
+	l.ownershipMu.Lock()
+	defer l.ownershipMu.Unlock()
+	return l.releaseError
 }

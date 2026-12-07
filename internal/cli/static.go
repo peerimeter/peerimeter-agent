@@ -159,6 +159,13 @@ func staticCommandWithBackground(options staticCommandOptions) error {
 	}
 	desired := platform.Desired{Config: cfg, InterfaceName: name, PrivateKey: private, OwnershipToken: token}
 	reload := buildReloadFunc(reloadOptions{path: path, override: override, interfaceName: name, ownership: token, remote: remoteReload, validate: options.validateReload})
+	var retainedGuardTransferred bool
+	releaseRetainedGuard := guard.Retain()
+	defer func() {
+		if !retainedGuardTransferred {
+			_ = releaseRetainedGuard()
+		}
+	}()
 	ready := func() error {
 		if err := startup.Check(); err != nil {
 			return err
@@ -171,7 +178,19 @@ func staticCommandWithBackground(options staticCommandOptions) error {
 		if options.onReady != nil {
 			options.onReady()
 		}
+		retainedGuardTransferred = true
 		return nil
+	}
+	var releaseOwnershipOnce sync.Once
+	var releaseOwnershipErr error
+	releaseOwnership := func() error {
+		releaseOwnershipOnce.Do(func() {
+			releaseOwnershipErr = errors.Join(
+				installstate.ReleaseRuntime(filepath.Dir(exe), layout.StateDir, layout.RuntimeDir),
+				releaseRetainedGuard(),
+			)
+		})
+		return releaseOwnershipErr
 	}
 	replaceConfig := func(data []byte) (func() error, error) {
 		previous, err := os.ReadFile(path)
@@ -187,9 +206,8 @@ func staticCommandWithBackground(options staticCommandOptions) error {
 		Backend: backend, Desired: desired, Directory: layout.RuntimeDir, Reload: reload,
 		DisableHosts:  disableHosts,
 		HostsFilePath: hostsFilePath,
-		Operator:      operator, InstanceID: local.InstanceID(layout.StateDir), BeforeServe: ready, OnClose: func() error {
-			return installstate.ReleaseRuntime(filepath.Dir(exe), layout.StateDir, layout.RuntimeDir)
-		}, RefreshInterval: refresh, ConfigPath: path, ReplaceConfig: replaceConfig, Background: background,
+		Operator:      operator, InstanceID: local.InstanceID(layout.StateDir), BeforeServe: ready, OnClose: releaseOwnership,
+		RefreshInterval: refresh, ConfigPath: path, ReplaceConfig: replaceConfig, Background: background,
 		OnConfigApplied: options.onConfigApplied, BeforeReload: options.beforeReload, AfterReload: options.afterReload,
 		AgentUpdateSupported: options.agentUpdateSupported,
 		TermuxAppVersion:     currentManagedRuntimeTelemetry(backend).termuxAppVersion,

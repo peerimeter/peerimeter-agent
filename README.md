@@ -113,11 +113,21 @@ sudo peerimeter-agent run --config /absolute/path/to/peer.yaml
 sudo peerimeter-agent status
 ```
 
+Press Ctrl-C to stop `run` or `daemon`. Foreground shutdown allows up to 20
+seconds for tunnel cleanup, including the Android companion's forced-stop
+fallback, then exits if shutdown is still blocked. The timeout message can add
+up to 100 milliseconds. Windows native services use the service manager's stop
+handling instead. A forced exit can leave the tunnel or managed hosts entries
+active; run `peerimeter-agent stop` or the next `run` to reconcile cleanup. For
+hosts entries, enable hosts management for that network and use the same hosts
+file.
+
 Daemon mode also maintains marked hosts-file entries for named peers with
 WireGuard host addresses (`<peer-name>.<network-name>`). Managed peer names
 default to their service node IDs (normally hostnames); static YAML peers can
-set `name`. Entries are refreshed as peer state changes and removed on shutdown
-or full uninstall. Set `--hosts-file PATH` to choose another file. Linux and
+set `name`. Entries are refreshed as peer state changes and removed on normal
+shutdown or full uninstall. A forced exit can leave marked entries behind until
+the next `run`. Set `--hosts-file PATH` to choose another file. Linux and
 Windows default to their system hosts files; Nix-on-Droid defaults to
 `/etc/custom_hosts`. Hostname resolution through the Nix-on-Droid DNS forwarder
 is handled by the companion app when that DNS integration is available. On

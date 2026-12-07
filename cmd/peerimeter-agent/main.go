@@ -6,7 +6,9 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"runtime"
 	"syscall"
+	"time"
 
 	"github.com/peerimeter/peerimeter-agent/internal/cli"
 	"github.com/peerimeter/peerimeter-agent/internal/config"
@@ -36,11 +38,54 @@ func run(args []string, stdout, stderr io.Writer) int {
 	slog.SetDefault(slog.New(handler))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go func() {
-		<-ctx.Done()
-		stop()
-	}()
+	finished := make(chan struct{})
+	defer close(finished)
+	shutdownRequested := make(chan struct{}, 1)
+	windowsService := runtime.GOOS == "windows" && service.IsNativeServiceProcess()
+	if !windowsService {
+		go func() {
+			select {
+			case <-finished:
+				return
+			case <-ctx.Done():
+			case <-shutdownRequested:
+			}
+			timer := time.NewTimer(20 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-finished:
+			case <-timer.C:
+				select {
+				case <-finished:
+					return
+				default:
+				}
+				logged := make(chan struct{})
+				go func() {
+					slog.Error("shutdown exceeded 20 seconds; forcing process exit")
+					close(logged)
+				}()
+				select {
+				case <-logged:
+				case <-time.After(100 * time.Millisecond):
+				}
+				select {
+				case <-finished:
+					return
+				default:
+				}
+				os.Exit(1)
+			}
+		}()
+	}
 	handled, err := service.Dispatch(ctx, func(ctx context.Context) error {
+		stopWatchdog := context.AfterFunc(ctx, func() {
+			select {
+			case shutdownRequested <- struct{}{}:
+			default:
+			}
+		})
+		defer stopWatchdog()
 		if cli.ExecuteWithEnvironment(ctx, args, stdout, stderr, settings) != 0 {
 			return syscall.EINVAL
 		}
