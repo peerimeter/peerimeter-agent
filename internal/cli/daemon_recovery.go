@@ -30,7 +30,10 @@ const (
 	recoveryRetryLimit           = 3
 	recoveryMinimumWindow        = 8 * time.Second
 	recoveryReceiveCooldown      = 10 * time.Second
-	recoveryRoundLimit           = 20 * time.Second
+	recoveryRoundLimit           = 35 * time.Second
+	auditBatchTimeout            = 5 * time.Second
+	auditBatchMaxAttempts        = 3
+	auditBatchRetryDelay         = 250 * time.Millisecond
 )
 
 type daemonRecovery struct {
@@ -415,6 +418,16 @@ func (loop *daemonRecovery) runOffers(ctx context.Context, plan serviceapi.Recov
 			delete(loop.attempts, id)
 		}
 	}
+	var currentSnapshot platform.Snapshot
+	var hasSnapshot bool
+	if loop.runner != nil {
+		snapshotStarted := time.Now()
+		if snap, snapErr := loop.runner.Snapshot(ctx); snapErr == nil {
+			currentSnapshot = snap
+			hasSnapshot = true
+		}
+		plan.ServerTime = plan.ServerTime.Add(time.Since(snapshotStarted))
+	}
 	var offered []agent.RecoveryPeer
 	var selected []serviceapi.RecoveryOffer
 	var windowEnd time.Time
@@ -425,6 +438,10 @@ func (loop *daemonRecovery) runOffers(ctx context.Context, plan serviceapi.Recov
 		}
 		_, processed := loop.attempts[offer.AttemptID]
 		if processed || !validRecoveryOffer(offer, plan.ServerTime) {
+			continue
+		}
+		if offer.DelayedAttemptID == "" && hasSnapshot && shouldSkipHealthyOffer(currentSnapshot, offer) {
+			loop.attempts[offer.AttemptID] = offer.EndsAt
 			continue
 		}
 		if windowEnd.IsZero() || offer.EndsAt.Before(windowEnd) {
@@ -539,6 +556,20 @@ func (loop *daemonRecovery) runOffers(ctx context.Context, plan serviceapi.Recov
 		slog.Warn("endpoint recovery reconciliation failed", "network_id", loop.networkID, "error", err)
 	}
 	return true
+}
+
+func shouldSkipHealthyOffer(snapshot platform.Snapshot, offer serviceapi.RecoveryOffer) bool {
+	for _, peer := range snapshot.Peers {
+		if peer.Name == offer.PeerID {
+			if peer.PathHealth == nil || peer.PathHealth.State != "healthy" {
+				return false
+			}
+			// Participate in coordinated recovery when the peer advertises a
+			// different endpoint than the currently healthy path.
+			return offer.PeerEndpoint == "" || offer.PeerEndpoint == peer.Endpoint
+		}
+	}
+	return false
 }
 
 func delayedVerification(snapshot platform.Snapshot, offer serviceapi.RecoveryOffer) (platform.PeerRecovery, bool) {
@@ -698,14 +729,35 @@ func (loop *daemonRecovery) audit(ctx context.Context, events []serviceapi.Audit
 }
 
 func (loop *daemonRecovery) auditBatch(ctx context.Context, events []serviceapi.AuditEvent) int {
-	record, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	sent, err := loop.client.ReportAuditBatch(record, loop.networkID, loop.nodeID, events)
-	if err != nil {
-		if ctx.Err() == nil {
-			slog.Warn("endpoint audit report failed", "network_id", loop.networkID, "error", err)
-		}
-		return sent
+	if len(events) == 0 {
+		return 0
 	}
-	return len(events)
+	totalSent := 0
+	var lastErr error
+	for attempt := 0; attempt < auditBatchMaxAttempts; attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(auditBatchRetryDelay * time.Duration(attempt))
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return totalSent
+			case <-timer.C:
+			}
+		}
+		record, cancel := context.WithTimeout(ctx, auditBatchTimeout)
+		sent, err := loop.client.ReportAuditBatch(record, loop.networkID, loop.nodeID, events[totalSent:])
+		cancel()
+		totalSent += sent
+		if err == nil {
+			return totalSent
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	if lastErr != nil && ctx.Err() == nil {
+		slog.Warn("endpoint audit report failed", "network_id", loop.networkID, "error", lastErr)
+	}
+	return totalSent
 }
