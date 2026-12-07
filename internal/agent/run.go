@@ -317,7 +317,7 @@ func closeSessionWithFallback(ctx context.Context, backend platform.Backend, ses
 		return nil
 	}
 
-	stopped, forceErr := forceStopSession(ctx, backend, stopper, networkID)
+	stopped, forceErr := forceStopAndroidTunnel(ctx, backend, stopper, networkID)
 	if stopped {
 		return nil
 	}
@@ -330,7 +330,7 @@ func closeSessionWithFallback(ctx context.Context, backend platform.Backend, ses
 	return errors.Join(closeErr, forceErr)
 }
 
-func forceStopSession(ctx context.Context, backend platform.Backend, stopper platform.SessionForceStopper, networkID string) (bool, error) {
+func forceStopAndroidTunnel(ctx context.Context, backend platform.Backend, stopper platform.SessionForceStopper, networkID string) (bool, error) {
 	slog.Warn("Android VPN tunnel stop requires the session-bound fallback", "network_id", networkID)
 	stopCtx, cancelStop := context.WithTimeout(ctx, 5*time.Second)
 	stopErr := stopper.ForceStop(stopCtx)
@@ -458,7 +458,7 @@ func (runner *managedRunner) forceStopCurrentSession(ctx context.Context) error 
 		if !ok {
 			return errors.New("current tunnel session does not support a forced stop")
 		}
-		stopped, err := forceStopSession(ctx, runner.backend, stopper, runner.desired.Config.Network.ID)
+		stopped, err := forceStopAndroidTunnel(ctx, runner.backend, stopper, runner.desired.Config.Network.ID)
 		runner.startMu.Lock()
 		replacement := runner.shutdownSession.Load() != current
 		stillStarting := runner.startingSession.Load()
