@@ -380,12 +380,19 @@ for the CLI credential; the selected node ID is still used for peer registration
 even if the credential label is edited in the browser.
 
 Browser enrollment stores the dedicated revocable service credential in the
-agent's protected state directory, in a protected `.token` file for each
-approved network, alongside that network's managed metadata. Each file holds
-the same CLI credential, which is scoped to the complete set of networks
-approved in the latest browser enrollment. Reauthorizing the same installation
-replaces its scope, so approve every existing network whose sync access should
-continue. If a network is omitted, its stale local CLI token is removed while
+agent's protected state directory in a protected `.token` file for each
+eligible approved network, alongside that network's managed metadata. Each
+file holds the same CLI credential, scoped to the complete set of networks
+approved in the latest browser enrollment. An approved network that already
+has a saved join token is skipped; its join token and local configuration are
+preserved while other eligible networks can be enrolled. The result lists
+skipped network IDs and recovery steps. Run
+`peerimeter-agent leave <network-id> --local-only` before rejoining a skipped
+network; local-only leave keeps its server peer registration, so reuse the
+existing node ID to update that peer, or remove the old peer in the dashboard
+before changing IDs. Reauthorizing the same installation replaces its scope,
+so approve every existing network whose sync access should continue. If a
+network is omitted, its stale local CLI token is removed while
 its configuration and running tunnel remain; reauthorize it or use
 `leave --local-only` to remove its local enrollment. An enrollment token remains
 scoped to one network. Revoking the CLI credential blocks future API authentication but does not stop an
