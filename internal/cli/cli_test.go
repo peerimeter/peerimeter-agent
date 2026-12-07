@@ -596,6 +596,28 @@ func TestSingleFieldConsoleOutputSanitizesControlCharacters(t *testing.T) {
 	}
 }
 
+func TestServiceActionConsoleOutputUsesCompleteSentences(t *testing.T) {
+	for state, sentence := range map[string]string{
+		"started":   "The service has started.",
+		"stopped":   "The service has stopped.",
+		"restarted": "The service has restarted.",
+	} {
+		t.Run(state, func(t *testing.T) {
+			var out strings.Builder
+			raw, err := json.Marshal(map[string]string{"state": state})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := renderResponse(&out, raw, false, 80); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := out.String(), sentence+"\n"; got != want {
+				t.Fatalf("renderResponse() = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestSTUNConsoleAndJSON(t *testing.T) {
 	previous := probeSTUN
 	defer func() { probeSTUN = previous }()
