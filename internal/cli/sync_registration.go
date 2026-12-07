@@ -154,10 +154,12 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 		return serviceapi.RegisteredNode{}, fmt.Errorf("cannot refresh node registration: %w", err)
 	}
 	if candidate != nil && (updated.EndpointCandidate == nil || !updated.EndpointCandidate.ObservedAt.Equal(candidate.ObservedAt)) {
-		return serviceapi.RegisteredNode{}, errors.New("service retained an earlier endpoint candidate")
+		return serviceapi.RegisteredNode{}, errServiceRetainedCandidate
 	}
 	return updated, nil
 }
+
+var errServiceRetainedCandidate = errors.New("service retained an earlier endpoint candidate")
 
 func effectiveKeepAlive(desired config.Config, override *int) int {
 	if override != nil {

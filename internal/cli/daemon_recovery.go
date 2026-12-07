@@ -686,6 +686,8 @@ func (loop *daemonRecovery) refreshCandidate(ctx context.Context, snapshot platf
 			loop.lastPublicIP = endpointAddress(mapped)
 			loop.pendingEndpointRefresh = false
 			loop.pendingUnderlay = false
+		} else if errors.Is(err, errServiceRetainedCandidate) {
+			result = "candidate_retained"
 		}
 	} else if loop.pendingUnderlay {
 		if _, regErr := registerManagedEndpoint(managedRegistrationOptions{ctx: refresh, client: loop.client, networkID: loop.networkID, nodeID: loop.nodeID, publicKey: snapshot.PublicKey, underlay: underlay, desired: loop.runner.Config(), revocationKeyFile: loop.revocationKeyFile, hostsFileManaged: loop.hostsFileManaged, backend: loop.backend, authType: loop.authType, cliDeviceID: loop.cliDeviceID, agentUpdateSupported: loop.agentUpdateSupported}); regErr == nil {
@@ -696,12 +698,16 @@ func (loop *daemonRecovery) refreshCandidate(ctx context.Context, snapshot platf
 		EventID: serviceapi.NewEventID(), Kind: "recovery_finished", OccurredAt: time.Now().UTC(), SyncID: correlation, Result: result,
 	}})
 	if err != nil {
+		if errors.Is(err, errServiceRetainedCandidate) {
+			slog.Info("endpoint candidate unchanged; service retained earlier candidate", "network_id", loop.networkID)
+			return
+		}
 		if ctx.Err() == nil {
 			slog.Warn("endpoint candidate refresh failed", "network_id", loop.networkID, "error", err)
 		}
 		return
 	}
-	slog.Info("endpoint candidate registered", "network_id", loop.networkID, "result", "unverified")
+	slog.Info("endpoint candidate registered", "network_id", loop.networkID)
 }
 
 func probeWireGuardMapping(ctx context.Context, runner agent.RecoveryRuntime, probeListenPort func(context.Context, int) (netip.AddrPort, error)) (netip.AddrPort, bool, error) {
