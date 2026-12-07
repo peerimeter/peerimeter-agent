@@ -45,7 +45,7 @@ On Android, set both `PEERIMETER_WG_ENGINE=userspace` and
 | `validate-config` | Validate a static YAML config and its key |
 | `run` | Run every network YAML in `--config-dir` (or one with `--network`/`--config`); `--manage-hosts=false` disables hosts-file updates |
 | `daemon` | Run configured networks, sync joined networks, watch config-dir for changes, and apply eligible managed update jobs |
-| `join` | Enroll with a join token or browser authorization (`--api-url`); interactive join offers saved managed API URLs |
+| `join` | Enroll with a join token or browser authorization (`--api-url`); interactive join offers saved API URLs and accepts a pasted callback URL when loopback is unreachable |
 | `leave <network-id>` | Stop a network and remove its local enrollment; `--local-only` skips service contact, so verify the peer in the dashboard |
 | `sync` | Refresh all joined networks or select one with `--network-id`; under `sudo`, detects managed credentials in the invoking user's state directory |
 | `status` | Show local tunnel status and peer path health. Native backends support `--network` and `--watch`, while Android returns one snapshot and supports neither |

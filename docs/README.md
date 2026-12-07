@@ -368,10 +368,14 @@ flow, or provide a token through
 The dashboard asks the signed-in administrator to select one or more existing
 networks and approve a named CLI credential. The CLI uses a short-lived,
 single-use authorization code with PKCE and a callback bound to an ephemeral
-IPv4 loopback port. If the system cannot open a browser, it prints the
-authorization URL for manual use. That URL does not contain the resulting
-credential. The default output is a short console summary; pass `--json` for
-machine-readable output. Browser enrollment summarizes each approved network
+IPv4 loopback port. In an interactive terminal, you can paste the full callback
+URL while the CLI also listens for a loopback callback. This works when the
+browser runs on a different machine, such as with SSH: open the printed
+authorization URL locally, then paste the browser's final address bar URL into
+the SSH terminal. The agent checks that it matches this authorization request
+and validates its state before exchanging the code. That URL does not contain
+the resulting credential. The default output is a short console summary; pass
+`--json` for machine-readable output. Browser enrollment summarizes each approved network
 separately, including its registered peer count.
 
 The consent page's device-name field defaults to the resolved `--node-id`
