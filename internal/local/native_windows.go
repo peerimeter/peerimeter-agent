@@ -187,7 +187,11 @@ func openWindowsLock(path string, existing bool, resource string, attributes *wi
 	if err := windows.LockFileEx(h, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &overlapped); err != nil {
 		windows.CloseHandle(h)
 		if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
-			return nil, fmt.Errorf("%w: another agent already owns this directory", ErrBusy)
+			directoryKind := "state"
+			if resource == "runtime.lock" {
+				directoryKind = "runtime"
+			}
+			return nil, fmt.Errorf("%w: another agent already owns this %s directory", ErrBusy, directoryKind)
 		}
 		return nil, fmt.Errorf("cannot lock Windows %s: %w", resource, err)
 	}
