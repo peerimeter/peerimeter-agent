@@ -326,6 +326,20 @@ func TestAwaitBrowserCallbackOrManualAcceptsPastedCallback(t *testing.T) {
 	}
 }
 
+func TestAwaitBrowserCallbackOrManualRetriesInvalidInput(t *testing.T) {
+	const callbackURL = "http://127.0.0.1:43210/oauth/callback/path-token"
+	server := &loopbackCallbackServer{result: make(chan loopbackCallback, 1)}
+	input := strings.NewReader("not a callback URL\n" + callbackURL + "?code=one-time-code&state=expected-state\n")
+	var output strings.Builder
+	got, err := awaitBrowserCallbackOrManual(context.Background(), server, input, &output, callbackURL, "expected-state")
+	if err != nil || got.code != "one-time-code" {
+		t.Fatalf("awaitBrowserCallbackOrManual() = %#v, %v", got, err)
+	}
+	if !strings.Contains(output.String(), "Callback URL not accepted") {
+		t.Fatalf("invalid callback was not explained: %q", output.String())
+	}
+}
+
 func TestAwaitBrowserCallbackOrManualAcceptsLoopbackWhileWaitingForInput(t *testing.T) {
 	reader, writer := io.Pipe()
 	defer reader.Close()
