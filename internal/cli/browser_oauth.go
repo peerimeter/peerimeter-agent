@@ -249,6 +249,26 @@ func runBrowserJoin(ctx context.Context, app *application, options joinOptions) 
 	if len(registrationFailures) > 0 {
 		return summarizeBrowserJoinFailures(registeredNetworks, omittedNetworks, errors.Join(append(registrationFailures, localPreflightErr, registrationPreflightErr, invalidateErr)...))
 	}
+	if canContinueAfterSkippedJoinTokenNetworks(localPreflightErr, registrationPreflightErr, invalidateErr, registeredNetworks) {
+		skippedNetworks := networkIDsNotRegistered(credential.NetworkIDs, registeredNetworks)
+		result := map[string]any{
+			"state": "registered", "credential_id": credential.CredentialID, "networks": joined,
+			"skipped_networks":            skippedNetworks,
+			"locally_active_without_sync": omittedNetworks.active,
+			"pending_without_sync":        omittedNetworks.pending,
+		}
+		actions := make([]string, 0, 2)
+		if len(skippedNetworks) > 0 {
+			actions = append(actions, "for each skipped join-token network, run `peerimeter-agent leave <network-id> --local-only` before rejoining; reuse its existing node ID to update the server peer, or remove the old peer in the dashboard before changing IDs")
+		}
+		if len(omittedNetworks.active)+len(omittedNetworks.pending) > 0 {
+			actions = append(actions, "reauthorize the listed active or pending networks to restore sync access, or use leave --local-only to remove their local enrollment")
+		}
+		if len(actions) > 0 {
+			result["action_required"] = strings.Join(actions, "; ")
+		}
+		return json.NewEncoder(app.out).Encode(result)
+	}
 	if localPreflightErr != nil || registrationPreflightErr != nil || invalidateErr != nil {
 		return fmt.Errorf("eligible approved networks were registered (%s); other approved networks were skipped or need local credential cleanup; active networks omitted from the new scope: %s; pending networks omitted from the new scope: %s. If a saved configuration or key lacks a verifiable fingerprint, the rotated credential may be saved while that file is retained; stop the tunnel, back up and inspect the file, then move unverified files out of config-dir before retrying: %w", strings.Join(registeredNetworks, ", "), strings.Join(omittedNetworks.active, ", "), strings.Join(omittedNetworks.pending, ", "), errors.Join(localPreflightErr, registrationPreflightErr, invalidateErr))
 	}
@@ -385,26 +405,20 @@ func selectSafeCLINetworks(layout paths.Layout, options []joinOptions, bundles [
 	ownedIDs := make([]string, 0, len(bundles))
 	ownedOptions := make([]joinOptions, 0, len(bundles))
 	ownedBundles := make([]serviceapi.JoinBundle, 0, len(bundles))
-	var firstError error
+	var blockers []error
 	for index, bundle := range bundles {
 		if err := preflightCLIServiceIdentity(layout.StateDir, bundle.NetworkID, bundle.APIURL); err != nil {
-			if firstError == nil {
-				firstError = fmt.Errorf("approved network %s failed service identity checks: %w", bundle.NetworkID, err)
-			}
+			blockers = append(blockers, fmt.Errorf("approved network %s failed service identity checks: %w", bundle.NetworkID, err))
 			continue
 		}
 		metadata, metadataErr := readManagedNetworkMetadata(layout.StateDir, bundle.NetworkID)
 		if metadataErr == nil && metadata.CLIManaged && metadata.CLIDeviceID != "" && metadata.CLIDeviceID != deviceID {
-			if firstError == nil {
-				firstError = diagnostic.WithResource(errors.New("network enrollment belongs to a different CLI installation; run leave --local-only before adopting it"), filepath.Join(layout.StateDir, "managed", bundle.NetworkID+".yaml"), "operation=compare; reason=device_id_mismatch")
-			}
+			blockers = append(blockers, diagnostic.WithResource(errors.New("network enrollment belongs to a different CLI installation; run leave --local-only before adopting it"), filepath.Join(layout.StateDir, "managed", bundle.NetworkID+".yaml"), "operation=compare; reason=device_id_mismatch"))
 			continue
 		}
 		if metadataErr != nil {
 			if _, statErr := os.Lstat(filepath.Join(layout.StateDir, "managed", bundle.NetworkID+".yaml")); statErr == nil {
-				if firstError == nil {
-					firstError = metadataErr
-				}
+				blockers = append(blockers, metadataErr)
 				continue
 			}
 		}
@@ -414,11 +428,54 @@ func selectSafeCLINetworks(layout paths.Layout, options []joinOptions, bundles [
 			ownedOptions = append(ownedOptions, options[index])
 			ownedBundles = append(ownedBundles, bundle)
 		}
-		if err != nil && firstError == nil {
-			firstError = fmt.Errorf("approved network %s failed local ownership checks: %w", bundle.NetworkID, err)
+		if err != nil {
+			blockers = append(blockers, fmt.Errorf("approved network %s failed local ownership checks: %w", bundle.NetworkID, err))
 		}
 	}
-	return ownedIDs, ownedOptions, ownedBundles, firstError
+	return ownedIDs, ownedOptions, ownedBundles, errors.Join(blockers...)
+}
+
+func canContinueAfterSkippedJoinTokenNetworks(localPreflightErr, registrationPreflightErr, invalidateErr error, registeredNetworks []string) bool {
+	return len(registeredNetworks) > 0 && registrationPreflightErr == nil && invalidateErr == nil && onlyPreservedJoinTokenConflicts(localPreflightErr)
+}
+
+func onlyPreservedJoinTokenConflicts(err error) bool {
+	if err == nil {
+		return false
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		causes := joined.Unwrap()
+		if len(causes) == 0 {
+			return false
+		}
+		for _, cause := range causes {
+			if !onlyPreservedJoinTokenConflicts(cause) {
+				return false
+			}
+		}
+		return true
+	}
+	if _, detail, ok := diagnostic.Resource(err); ok {
+		return detail == "operation=compare; reason=credential_type_mismatch"
+	}
+	if cause := errors.Unwrap(err); cause != nil {
+		return onlyPreservedJoinTokenConflicts(cause)
+	}
+	return false
+}
+
+func networkIDsNotRegistered(approved, registered []string) []string {
+	registeredIDs := make(map[string]struct{}, len(registered))
+	for _, networkID := range registered {
+		registeredIDs[networkID] = struct{}{}
+	}
+	var skipped []string
+	for _, networkID := range approved {
+		if _, ok := registeredIDs[networkID]; !ok {
+			skipped = append(skipped, networkID)
+		}
+	}
+	return skipped
 }
 
 func sameServiceManagedCLINetworks(stateDir, apiURL, deviceID string) ([]string, error) {

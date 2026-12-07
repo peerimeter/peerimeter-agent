@@ -96,6 +96,12 @@ func renderBrowserEnrollmentSummary(out io.Writer, fields map[string]json.RawMes
 	if err := json.Unmarshal(rawNetworks, &result.Networks); err != nil {
 		return fmt.Errorf("decode browser enrollment networks: %w", err)
 	}
+	var skippedNetworks []string
+	if rawSkipped, ok := fields["skipped_networks"]; ok {
+		if err := json.Unmarshal(rawSkipped, &skippedNetworks); err != nil {
+			return fmt.Errorf("decode skipped browser enrollment networks: %w", err)
+		}
+	}
 	for index, network := range result.Networks {
 		if index > 0 {
 			if _, err := io.WriteString(out, "\n"); err != nil {
@@ -107,6 +113,11 @@ func renderBrowserEnrollmentSummary(out io.Writer, fields map[string]json.RawMes
 			peerLabel = "peer"
 		}
 		if _, err := fmt.Fprintf(out, "Joined network %s as %s (%s); %d %s configured.\n", presentation.Safe(network.NetworkID), presentation.Safe(network.NodeID), presentation.Safe(network.TunnelAddress), network.PeerCount, peerLabel); err != nil {
+			return err
+		}
+	}
+	if len(skippedNetworks) > 0 {
+		if _, err := fmt.Fprintf(out, "Skipped approved networks; existing local credentials and configuration were preserved: %s.\n", presentation.Safe(strings.Join(skippedNetworks, ", "))); err != nil {
 			return err
 		}
 	}
