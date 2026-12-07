@@ -102,6 +102,17 @@ func renderBrowserEnrollmentSummary(out io.Writer, fields map[string]json.RawMes
 			return fmt.Errorf("decode skipped browser enrollment networks: %w", err)
 		}
 	}
+	var activeWithoutSync, pendingWithoutSync []string
+	for key, target := range map[string]*[]string{
+		"locally_active_without_sync": &activeWithoutSync,
+		"pending_without_sync":        &pendingWithoutSync,
+	} {
+		if raw, ok := fields[key]; ok {
+			if err := json.Unmarshal(raw, target); err != nil {
+				return fmt.Errorf("decode %s browser enrollment networks: %w", key, err)
+			}
+		}
+	}
 	for index, network := range result.Networks {
 		if index > 0 {
 			if _, err := io.WriteString(out, "\n"); err != nil {
@@ -118,6 +129,16 @@ func renderBrowserEnrollmentSummary(out io.Writer, fields map[string]json.RawMes
 	}
 	if len(skippedNetworks) > 0 {
 		if _, err := fmt.Fprintf(out, "Skipped approved networks; existing local credentials and configuration were preserved: %s.\n", presentation.Safe(strings.Join(skippedNetworks, ", "))); err != nil {
+			return err
+		}
+	}
+	if len(activeWithoutSync) > 0 {
+		if _, err := fmt.Fprintf(out, "Active networks omitted from the new credential scope; local enrollment remains without sync: %s.\n", presentation.Safe(strings.Join(activeWithoutSync, ", "))); err != nil {
+			return err
+		}
+	}
+	if len(pendingWithoutSync) > 0 {
+		if _, err := fmt.Fprintf(out, "Pending networks omitted from the new credential scope: %s.\n", presentation.Safe(strings.Join(pendingWithoutSync, ", "))); err != nil {
 			return err
 		}
 	}

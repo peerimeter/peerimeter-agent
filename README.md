@@ -63,6 +63,13 @@ On Android, set both `PEERIMETER_WG_ENGINE=userspace` and
 | `check-update` | Check whether a newer version is available |
 | `self-update` | Update an installed agent to the latest or a selected stable release |
 
+Browser authorization can partially succeed when an approved network already
+has a saved join token: that token and its local configuration are preserved,
+and the network is listed as skipped. Run
+`peerimeter-agent leave <network-id> --local-only` before rejoining it; reuse
+the existing node ID to update its server peer, or remove the old peer in the
+dashboard before changing IDs.
+
 Peer endpoint-observation and recovery-attempt timestamps shown by `wg` use
 the CLI process's local time in `YYYY-MM-DD HH:mm:ss` format; the timezone
 offset is omitted.
