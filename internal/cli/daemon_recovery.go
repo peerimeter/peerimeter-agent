@@ -269,20 +269,25 @@ func (loop *daemonRecovery) poll(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	if !now.Before(loop.nextReport) {
-		loop.reportHealth(ctx, snapshot, time.Now())
-		loop.nextReport = now.Add(healthReportingPeriod)
+	reportDue := func() {
+		if !now.Before(loop.nextReport) {
+			loop.reportHealth(ctx, snapshot, time.Now())
+			loop.nextReport = now.Add(healthReportingPeriod)
+		}
 	}
 	if !loop.nextRetryCheck.IsZero() && !now.Before(loop.nextRetryCheck) {
 		loop.nextRetryCheck = time.Time{}
 		if loop.revalidatePrevious(ctx) {
+			reportDue()
 			return
 		}
 	}
 	plan.ServerTime = plan.ServerTime.Add(time.Since(receivedAt))
 	if loop.runOffers(ctx, plan, snapshot.PublicKey) {
+		reportDue()
 		return
 	}
+	reportDue()
 	if loop.canRecover {
 		loop.checkPublicIP(ctx, now)
 		loop.refreshCandidate(ctx, snapshot, now)

@@ -435,7 +435,7 @@ func TestAuditBatchRetriesTransientFailure(t *testing.T) {
 	var attempts int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		attempts++
-		if attempts == 1 {
+		if attempts <= 6 {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
@@ -448,7 +448,42 @@ func TestAuditBatchRetriesTransientFailure(t *testing.T) {
 	if sent := loop.auditBatch(context.Background(), events); sent != 1 {
 		t.Fatalf("auditBatch() sent = %d, want 1", sent)
 	}
-	if attempts != 2 {
-		t.Fatalf("auditBatch() attempts = %d, want 2", attempts)
+	if attempts < 6 {
+		t.Fatalf("auditBatch() attempts = %d, want at least 6 to exhaust inner client retries", attempts)
+	}
+}
+
+func TestAuditBatchRetriesOnlyUnsentSlices(t *testing.T) {
+	var received []string
+	var secondSliceFailures int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Events []serviceapi.AuditEvent `json:"events"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decode audit batch: %v", err)
+		}
+		if len(body.Events) < 128 && secondSliceFailures < 6 {
+			secondSliceFailures++
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		for _, event := range body.Events {
+			received = append(received, event.EventID)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	client := serviceapi.New(serviceapi.JoinBundle{APIURL: server.URL, EnrollmentToken: "test-token"})
+	loop := daemonRecovery{client: client, networkID: "network", nodeID: "node"}
+	events := make([]serviceapi.AuditEvent, 130)
+	for i := range events {
+		events[i] = serviceapi.AuditEvent{EventID: serviceapi.NewEventID(), Kind: "recovery_finished", OccurredAt: time.Now().UTC()}
+	}
+	if sent := loop.auditBatch(context.Background(), events); sent != len(events) {
+		t.Fatalf("auditBatch() sent = %d, want %d", sent, len(events))
+	}
+	if len(received) != len(events) {
+		t.Fatalf("server received %d events, want %d (no resent slices)", len(received), len(events))
 	}
 }

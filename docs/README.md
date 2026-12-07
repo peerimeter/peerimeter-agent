@@ -659,15 +659,19 @@ waits at least two minutes, plus jitter, between attempts. STUN does not
 guarantee that destination-dependent NATs will use the same mapping for a peer.
 
 The service gives both peers the same 35-second window. Each agent spends
-up to 20 seconds if it joins the window in time. Offers with time remaining
+up to 35 seconds if it joins the window in time. Offers with time remaining
 are grouped when possible. During an attempt
 the agent sends small UDP packets to the peer's tunnel address over the
 existing WireGuard interface. A new authenticated WireGuard handshake
-verifies the path. The agent restores the earlier endpoint after an unverified
+verifies the path. Fresh same-endpoint offers for peers that are already
+`healthy` locally are skipped so one degraded peer does not re-probe healthy
+peers; a degraded peer behind an expired asymmetric NAT mapping without
+keepalive may remain degraded until traffic resumes or the local verification
+window expires. The agent restores the earlier endpoint after an unverified
 attempt. A verified endpoint stays active in memory while the corresponding
 configured fallback remains the same. After a daemon restart, the agent can
 revalidate its own recent verified endpoints from PostgreSQL during one
-20-second window. Each path still needs a fresh authenticated handshake.
+35-second window. Each path still needs a fresh authenticated handshake.
 `status` and `wg` display the most recent attempt result. Static networks
 remain offline.
 
