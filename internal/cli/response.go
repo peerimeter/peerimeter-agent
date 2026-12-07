@@ -164,15 +164,27 @@ func renderActionSummary(out io.Writer, raw []byte, fields map[string]json.RawMe
 	if err := json.Unmarshal(state, &status); err != nil {
 		return false, nil
 	}
+	var serviceAction string
+	if rawAction, ok := fields["service_action"]; ok {
+		if err := json.Unmarshal(rawAction, &serviceAction); err != nil {
+			return false, nil
+		}
+	}
 	switch status {
 	case "installed", "started", "stopped", "restarted", "uninstalled":
+		if serviceAction == "" {
+			return false, nil
+		}
 		message := map[string]string{
-			"installed":   "The service has been installed.",
-			"started":     "The service has started.",
-			"stopped":     "The service has stopped.",
-			"restarted":   "The service has restarted.",
-			"uninstalled": "The service has been uninstalled.",
-		}[status]
+			"install":   "The service has been installed.",
+			"start":     "The service has started.",
+			"stop":      "The service has stopped.",
+			"restart":   "The service has restarted.",
+			"uninstall": "The service has been uninstalled.",
+		}[serviceAction]
+		if message == "" {
+			return false, nil
+		}
 		_, err := fmt.Fprintln(out, message)
 		return true, err
 	case "registered":
