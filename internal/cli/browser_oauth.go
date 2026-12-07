@@ -294,28 +294,46 @@ func awaitBrowserCallbackOrManual(ctx context.Context, server *loopbackCallbackS
 		callback loopbackCallback
 		err      error
 	}
-	manual := make(chan manualResult, 1)
-	go func() {
-		line, err := bufio.NewReaderSize(io.LimitReader(input, maxAPIURLLength+1), maxAPIURLLength+1).ReadString('\n')
-		if len(line) > maxAPIURLLength {
-			manual <- manualResult{err: errors.New("browser callback URL is too long")}
-			return
+	inputReader := bufio.NewReader(input)
+	for {
+		manual := make(chan manualResult, 1)
+		go func() {
+			callback, err := readManualBrowserCallback(inputReader, callbackURL, state)
+			manual <- manualResult{callback: callback, err: err}
+		}()
+		select {
+		case <-ctx.Done():
+			return loopbackCallback{}, errors.New("browser authorization timed out or was canceled")
+		case callback := <-server.result:
+			return validateLoopbackCallback(callback, state)
+		case result := <-manual:
+			if result.err == nil {
+				return result.callback, nil
+			}
+			if errors.Is(result.err, errBrowserCallbackInputUnavailable) {
+				return loopbackCallback{}, result.err
+			}
+			if _, err := fmt.Fprintf(output, "Callback URL not accepted: %v\nPaste the full callback URL: ", result.err); err != nil {
+				return loopbackCallback{}, errors.New("could not display callback URL error")
+			}
 		}
-		if err != nil && !errors.Is(err, io.EOF) {
-			manual <- manualResult{err: errors.New("could not read browser callback URL")}
-			return
-		}
-		callback, err := parseManualBrowserCallback(strings.TrimSpace(line), callbackURL, state)
-		manual <- manualResult{callback: callback, err: err}
-	}()
-	select {
-	case <-ctx.Done():
-		return loopbackCallback{}, errors.New("browser authorization timed out or was canceled")
-	case callback := <-server.result:
-		return validateLoopbackCallback(callback, state)
-	case result := <-manual:
-		return result.callback, result.err
 	}
+}
+
+var errBrowserCallbackInputUnavailable = errors.New("could not read browser callback URL")
+
+func readManualBrowserCallback(input *bufio.Reader, callbackURL, state string) (loopbackCallback, error) {
+	line, err := input.ReadString('\n')
+	if len(line) > maxAPIURLLength {
+		return loopbackCallback{}, errors.New("browser callback URL is too long")
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return loopbackCallback{}, errBrowserCallbackInputUnavailable
+	}
+	if len(line) == 0 && errors.Is(err, io.EOF) {
+		return loopbackCallback{}, errBrowserCallbackInputUnavailable
+	}
+	return parseManualBrowserCallback(strings.TrimSpace(line), callbackURL, state)
 }
 
 func parseManualBrowserCallback(raw, expectedURL, expectedState string) (loopbackCallback, error) {
