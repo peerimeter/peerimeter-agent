@@ -153,8 +153,13 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 	if err != nil {
 		return serviceapi.RegisteredNode{}, fmt.Errorf("cannot refresh node registration: %w", err)
 	}
-	if candidate != nil && (updated.EndpointCandidate == nil || !updated.EndpointCandidate.ObservedAt.Equal(candidate.ObservedAt)) {
-		return serviceapi.RegisteredNode{}, errServiceRetainedCandidate
+	if candidate != nil {
+		if updated.EndpointCandidate == nil {
+			return serviceapi.RegisteredNode{}, errors.New("service omitted endpoint candidate")
+		}
+		if !updated.EndpointCandidate.ObservedAt.Equal(candidate.ObservedAt) {
+			return serviceapi.RegisteredNode{}, errServiceRetainedCandidate
+		}
 	}
 	return updated, nil
 }
