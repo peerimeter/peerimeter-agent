@@ -146,6 +146,23 @@ func TestBrowserEnrollmentRendersPerNetworkPeerCounts(t *testing.T) {
 	}
 }
 
+func TestBrowserEnrollmentRendersSkippedNetworkRecoveryAction(t *testing.T) {
+	var output bytes.Buffer
+	raw := []byte(`{"state":"registered","networks":[{"network_id":"api-network","node_id":"agent","tunnel_address":"10.0.0.2","peer_count":1}],"skipped_networks":["token-network"],"locally_active_without_sync":["old-network"],"pending_without_sync":[],"action_required":"run leave --local-only before rejoining; reuse the existing node ID"}`)
+	if err := renderResponse(&output, raw, false, 80); err != nil {
+		t.Fatal(err)
+	}
+	got := output.String()
+	for _, want := range []string{
+		"Skipped approved networks; existing local credentials and configuration were preserved: token-network.",
+		"Action required: run leave --local-only before rejoining; reuse the existing node ID",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("renderResponse() = %q; want it to contain %q", got, want)
+		}
+	}
+}
+
 func TestDefaultNodeIDDropsLocalDomainSuffix(t *testing.T) {
 	id, err := defaultNodeID("zero-m5-max.localdomain")
 	if err != nil || id != "zero-m5-max" {
