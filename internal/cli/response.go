@@ -165,6 +165,16 @@ func renderActionSummary(out io.Writer, raw []byte, fields map[string]json.RawMe
 		return false, nil
 	}
 	switch status {
+	case "installed", "started", "stopped", "restarted", "uninstalled":
+		message := map[string]string{
+			"installed":   "The service has been installed.",
+			"started":     "The service has started.",
+			"stopped":     "The service has stopped.",
+			"restarted":   "The service has restarted.",
+			"uninstalled": "The service has been uninstalled.",
+		}[status]
+		_, err := fmt.Fprintln(out, message)
+		return true, err
 	case "registered":
 		var result struct {
 			NetworkID     string `json:"network_id"`

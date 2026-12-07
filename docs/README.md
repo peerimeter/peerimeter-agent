@@ -1031,12 +1031,13 @@ the bound local address and mapped public address in console format; pass
 WireGuard connectivity or promise NAT traversal.
 
 Command results default to readable console text, including example generation,
-configuration validation, service actions, sync, stop and uninstall. Use `--json`
-when a script needs the machine-readable result. For `run`, `--json` selects
-newline-delimited structured JSON runtime logs on stderr; it does not change the
-agent's normal stdout output. `PEERIMETER_LOG_FORMAT` controls diagnostic logs
-unless `--json` is supplied. Config files use YAML; the local control protocol
-remains JSON.
+configuration validation, service actions, sync, stop and uninstall. The
+console output for service start, stop and restart is a complete English
+sentence. `--json` keeps the machine-readable state values. For
+`run`, `--json` selects newline-delimited structured JSON runtime logs on stderr;
+it does not change the agent's normal stdout output. `PEERIMETER_LOG_FORMAT`
+controls diagnostic logs unless `--json` is supplied. Config files use YAML; the
+local control protocol remains JSON.
 
 STUN uses a Bubble Tea progress indicator in an interactive terminal and prints
 a table containing the STUN server, local address and mapped address on completion.
