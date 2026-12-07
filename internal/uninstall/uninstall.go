@@ -75,6 +75,9 @@ func resources(p installstate.Profile) []removalFile {
 	}
 	if p.RuntimeOwned {
 		files = append(files, removalFile{Path: filepath.Join(p.RuntimeDir, "control.sock")}, removalFile{Path: filepath.Join(p.RuntimeDir, installstate.RuntimeMarkerFilename), Marker: true})
+		if runtime.GOOS == "windows" {
+			files = append(files, removalFile{Path: filepath.Join(p.RuntimeDir, "runtime.lock")})
+		}
 	}
 	files = append(files, removalFile{Path: filepath.Join(p.StateDir, installstate.MarkerFilename), Marker: true})
 	return files

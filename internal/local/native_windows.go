@@ -6,13 +6,16 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/Microsoft/go-winio"
-	"golang.org/x/sys/windows"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"unsafe"
+
+	"github.com/Microsoft/go-winio"
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
+	"golang.org/x/sys/windows"
 )
 
 func trustedStateOwner(owner, current *windows.SID) bool {
@@ -139,7 +142,26 @@ func openStateLock(dir string, existing, _ bool) (*os.File, error) {
 			return nil, err
 		}
 	}
-	path := filepath.Join(dir, "agent.lock")
+	return openWindowsLock(filepath.Join(dir, "agent.lock"), existing, "agent.lock", nil)
+}
+
+func openRuntimeLock(dir string) (*os.File, error) {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return nil, err
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;;GA;;;" + user.User.Sid.String() + ")(A;;GA;;;SY)(A;;GA;;;BA)")
+	if err != nil {
+		return nil, errors.New("cannot construct Windows runtime lock permissions")
+	}
+	attributes := &windows.SecurityAttributes{
+		Length:             uint32(unsafe.Sizeof(windows.SecurityAttributes{})),
+		SecurityDescriptor: sd,
+	}
+	return openWindowsLock(filepath.Join(dir, "runtime.lock"), false, "runtime.lock", attributes)
+}
+
+func openWindowsLock(path string, existing bool, resource string, attributes *windows.SecurityAttributes) (*os.File, error) {
 	disposition := uint32(windows.OPEN_ALWAYS)
 	if existing {
 		disposition = windows.OPEN_EXISTING
@@ -149,28 +171,28 @@ func openStateLock(dir string, existing, _ bool) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	h, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, disposition, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	h, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, attributes, disposition, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if existing && errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, errors.New("cannot open agent lock")
+		return nil, fmt.Errorf("cannot open Windows %s: %w", resource, err)
 	}
 	var info windows.ByHandleFileInformation
 	if windows.GetFileInformationByHandle(h, &info) != nil || info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0 || info.NumberOfLinks != 1 {
 		windows.CloseHandle(h)
-		return nil, errors.New("Windows agent lock must be a regular file without links")
+		return nil, fmt.Errorf("Windows %s must be a regular file without links", resource)
 	}
 	var overlapped windows.Overlapped
 	if err := windows.LockFileEx(h, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &overlapped); err != nil {
 		windows.CloseHandle(h)
 		if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
-			return nil, fmt.Errorf("%w: another agent already owns this state directory", ErrBusy)
+			return nil, fmt.Errorf("%w: another agent already owns this directory", ErrBusy)
 		}
-		return nil, errors.New("cannot lock Windows agent coordination file")
+		return nil, fmt.Errorf("cannot lock Windows %s: %w", resource, err)
 	}
 
-	return os.NewFile(uintptr(h), "agent-lock"), nil
+	return os.NewFile(uintptr(h), resource), nil
 }
 func pipeName(dir string) string {
 	path, _ := filepath.Abs(dir)
@@ -215,8 +237,26 @@ func listenWithHooks(dir, operator string, beforeListen, onClose func() error) (
 	if err != nil {
 		return nil, err
 	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, diagnostic.WithResource(errors.New("cannot create runtime directory"), dir, err.Error())
+	}
+	if err := inspectExistingStateDirectory(dir); err != nil {
+		return nil, diagnostic.WithResource(errors.New("cannot validate runtime directory"), dir, err.Error())
+	}
+	runtimeLock, err := openRuntimeLock(dir)
+	if err != nil {
+		if errors.Is(err, ErrBusy) {
+			return nil, diagnostic.WithResource(errors.New("another agent owns this runtime directory"), filepath.Join(dir, "runtime.lock"), err.Error())
+		}
+		return nil, diagnostic.WithResource(errors.New("cannot secure runtime directory lock"), filepath.Join(dir, "runtime.lock"), err.Error())
+	}
+	if err := prepareDirectory(dir); err != nil {
+		_ = runtimeLock.Close()
+		return nil, diagnostic.WithResource(errors.New("cannot prepare runtime directory"), dir, err.Error())
+	}
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
+		_ = runtimeLock.Close()
 		return nil, err
 	}
 	descriptor := "D:P(A;;GA;;;" + user.User.Sid.String() + ")(A;;GA;;;SY)(A;;GA;;;BA)"
@@ -225,14 +265,10 @@ func listenWithHooks(dir, operator string, beforeListen, onClose func() error) (
 	}
 	listener, err := winio.ListenPipe(pipeName(dir), &winio.PipeConfig{SecurityDescriptor: descriptor, MessageMode: false, InputBufferSize: 4096, OutputBufferSize: 4096})
 	if err != nil {
+		_ = runtimeLock.Close()
 		return nil, err
 	}
-	wrapped := &hookedPipeListener{Listener: listener, onClose: onClose}
-	// A custom runtime path may not exist yet. Prepare it only after the first
-	// pipe instance proves exclusive ownership of this control namespace.
-	if err := prepareDirectory(dir); err != nil {
-		return nil, errors.Join(err, wrapped.Close())
-	}
+	wrapped := &hookedPipeListener{Listener: listener, onClose: onClose, runtimeLock: runtimeLock}
 	if beforeListen != nil {
 		if err := beforeListen(); err != nil {
 			return nil, errors.Join(err, wrapped.Close())
@@ -246,17 +282,50 @@ func dial(ctx context.Context, dir string) (net.Conn, error) {
 
 type hookedPipeListener struct {
 	net.Listener
-	onClose    func() error
-	once       sync.Once
-	closeError error
+	onClose           func() error
+	runtimeLock       *os.File
+	once              sync.Once
+	releaseOnce       sync.Once
+	ownershipMu       sync.Mutex
+	ownershipRetained bool
+	closeError        error
+	releaseError      error
 }
 
 func (l *hookedPipeListener) Close() error {
-	l.once.Do(func() {
-		l.closeError = l.Listener.Close()
+	l.once.Do(func() { l.closeError = l.Listener.Close() })
+	l.ownershipMu.Lock()
+	retain := l.ownershipRetained
+	l.ownershipMu.Unlock()
+	if !retain {
+		_ = l.releaseOwnership()
+	}
+	l.ownershipMu.Lock()
+	releaseErr := l.releaseError
+	l.ownershipMu.Unlock()
+	return errors.Join(l.closeError, releaseErr)
+}
+
+func (l *hookedPipeListener) retainOwnership() {
+	l.ownershipMu.Lock()
+	l.ownershipRetained = true
+	l.ownershipMu.Unlock()
+}
+
+func (l *hookedPipeListener) releaseOwnership() error {
+	l.releaseOnce.Do(func() {
+		var releaseErr error
 		if l.onClose != nil {
-			l.closeError = errors.Join(l.closeError, l.onClose())
+			releaseErr = errors.Join(releaseErr, l.onClose())
 		}
+		if l.runtimeLock != nil {
+			releaseErr = errors.Join(releaseErr, l.runtimeLock.Close())
+		}
+		l.ownershipMu.Lock()
+		l.releaseError = releaseErr
+		l.ownershipMu.Unlock()
 	})
-	return l.closeError
+	l.ownershipMu.Lock()
+	defer l.ownershipMu.Unlock()
+	return l.releaseError
 }

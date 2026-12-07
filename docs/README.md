@@ -582,6 +582,15 @@ verification during [managed endpoint recovery](#managed-endpoint-recovery).
 | `run` | Run configured tunnels; `--manage-hosts=false` disables hosts-file updates |
 | `daemon` | Run configured tunnels, sync joined networks and watch config-dir for changes |
 
+Press Ctrl-C to stop `run` or `daemon`. Foreground shutdown allows up to 20
+seconds for tunnel cleanup, including the Android companion's forced-stop
+fallback, then exits if shutdown is still blocked. The timeout message can add
+up to 100 milliseconds. Windows native services use the service manager's stop
+handling instead. A forced exit can leave the tunnel or managed hosts entries
+active; run `peerimeter-agent stop` or the next `run` to reconcile cleanup. For
+hosts entries, enable hosts management for that network and use the same hosts
+file.
+
 `status` reads actual local adapter state through a protected Unix socket or
 Windows named pipe and reports whether the native service is installed and
 running. `service status` reports the same service fields independently of
