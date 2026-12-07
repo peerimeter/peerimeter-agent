@@ -282,6 +282,77 @@ func TestLoopbackCallbackRequiresValidStateAndPath(t *testing.T) {
 	}
 }
 
+func TestParseManualBrowserCallback(t *testing.T) {
+	const expected = "http://127.0.0.1:43210/oauth/callback/path-token"
+	tests := []struct {
+		name    string
+		input   string
+		wantErr string
+	}{
+		{name: "valid", input: expected + "?code=one-time-code&state=expected-state"},
+		{name: "wrong address", input: "http://127.0.0.1:43211/oauth/callback/path-token?code=c&state=expected-state", wantErr: "does not match"},
+		{name: "wrong state", input: expected + "?code=c&state=other", wantErr: "state did not match"},
+		{name: "duplicate code", input: expected + "?code=a&code=b&state=expected-state", wantErr: "one authorization code"},
+		{name: "denied", input: expected + "?error=access_denied&state=expected-state", wantErr: "denied"},
+		{name: "malformed query", input: expected + "?code=%ZZ&state=expected-state", wantErr: "invalid"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := parseManualBrowserCallback(test.input, expected, "expected-state")
+			if test.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+					t.Fatalf("parseManualBrowserCallback() error = %v, want %q", err, test.wantErr)
+				}
+				return
+			}
+			if err != nil || got.code != "one-time-code" || got.state != "expected-state" {
+				t.Fatalf("parseManualBrowserCallback() = %#v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestAwaitBrowserCallbackOrManualAcceptsPastedCallback(t *testing.T) {
+	const callbackURL = "http://127.0.0.1:43210/oauth/callback/path-token"
+	server := &loopbackCallbackServer{result: make(chan loopbackCallback, 1)}
+	var output strings.Builder
+	got, err := awaitBrowserCallbackOrManual(context.Background(), server,
+		strings.NewReader(callbackURL+"?code=one-time-code&state=expected-state\n"), &output, callbackURL, "expected-state")
+	if err != nil || got.code != "one-time-code" {
+		t.Fatalf("awaitBrowserCallbackOrManual() = %#v, %v", got, err)
+	}
+	if !strings.Contains(output.String(), "paste its full URL") {
+		t.Fatalf("callback prompt = %q", output.String())
+	}
+}
+
+func TestAwaitBrowserCallbackOrManualAcceptsLoopbackWhileWaitingForInput(t *testing.T) {
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	server := &loopbackCallbackServer{result: make(chan loopbackCallback, 1)}
+	server.result <- loopbackCallback{code: "one-time-code", state: "expected-state"}
+	got, err := awaitBrowserCallbackOrManual(context.Background(), server, reader, io.Discard,
+		"http://127.0.0.1:43210/oauth/callback/path-token", "expected-state")
+	if err != nil || got.code != "one-time-code" {
+		t.Fatalf("awaitBrowserCallbackOrManual() = %#v, %v", got, err)
+	}
+}
+
+func TestAwaitBrowserCallbackOrManualHonorsDeadline(t *testing.T) {
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	server := &loopbackCallbackServer{result: make(chan loopbackCallback, 1)}
+	_, err := awaitBrowserCallbackOrManual(ctx, server, reader, io.Discard,
+		"http://127.0.0.1:43210/oauth/callback/path-token", "expected-state")
+	if err == nil || !strings.Contains(err.Error(), "canceled") {
+		t.Fatalf("awaitBrowserCallbackOrManual() error = %v, want cancellation", err)
+	}
+}
+
 func TestLoopbackCallbackRejectsWrongStateBeforeExchange(t *testing.T) {
 	callbackServer, callbackURL, err := startLoopbackCallback("expected-state")
 	if err != nil {

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -172,13 +173,20 @@ func runBrowserJoin(ctx context.Context, app *application, options joinOptions) 
 	if err := printAuthorizationURL(app.promptOut, start.AuthorizationURL, browserErr); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintln(app.promptOut, "Waiting for dashboard approval in the browser..."); err != nil {
-		return errors.New("could not display browser authorization status")
+	if !isTerminalInput(app.in) {
+		if _, err := fmt.Fprintln(app.promptOut, "Waiting for dashboard approval in the browser..."); err != nil {
+			return errors.New("could not display browser authorization status")
+		}
 	}
 
 	waitCtx, cancel := context.WithTimeout(ctx, browserAuthorizationTimeout)
 	defer cancel()
-	callback, err := awaitLoopbackCallback(waitCtx, callbackServer, state)
+	var callback loopbackCallback
+	if isTerminalInput(app.in) {
+		callback, err = awaitBrowserCallbackOrManual(waitCtx, callbackServer, app.in, app.promptOut, callbackURL, state)
+	} else {
+		callback, err = awaitLoopbackCallback(waitCtx, callbackServer, state)
+	}
 	if err != nil {
 		return err
 	}
@@ -276,6 +284,65 @@ func runBrowserJoin(ctx context.Context, app *application, options joinOptions) 
 		return json.NewEncoder(app.out).Encode(map[string]any{"state": "registered", "credential_id": credential.CredentialID, "networks": joined, "locally_active_without_sync": omittedNetworks.active, "pending_without_sync": omittedNetworks.pending, "action_required": "reauthorize these networks to restore sync access, or use leave --local-only to remove their local enrollment"})
 	}
 	return json.NewEncoder(app.out).Encode(map[string]any{"state": "registered", "credential_id": credential.CredentialID, "networks": joined})
+}
+
+func awaitBrowserCallbackOrManual(ctx context.Context, server *loopbackCallbackServer, input io.Reader, output io.Writer, callbackURL, state string) (loopbackCallback, error) {
+	if _, err := fmt.Fprint(output, "Waiting for dashboard approval. If the callback cannot reach this machine, paste its full URL here: "); err != nil {
+		return loopbackCallback{}, errors.New("could not display callback URL prompt")
+	}
+	type manualResult struct {
+		callback loopbackCallback
+		err      error
+	}
+	manual := make(chan manualResult, 1)
+	go func() {
+		line, err := bufio.NewReaderSize(io.LimitReader(input, maxAPIURLLength+1), maxAPIURLLength+1).ReadString('\n')
+		if len(line) > maxAPIURLLength {
+			manual <- manualResult{err: errors.New("browser callback URL is too long")}
+			return
+		}
+		if err != nil && !errors.Is(err, io.EOF) {
+			manual <- manualResult{err: errors.New("could not read browser callback URL")}
+			return
+		}
+		callback, err := parseManualBrowserCallback(strings.TrimSpace(line), callbackURL, state)
+		manual <- manualResult{callback: callback, err: err}
+	}()
+	select {
+	case <-ctx.Done():
+		return loopbackCallback{}, errors.New("browser authorization timed out or was canceled")
+	case callback := <-server.result:
+		return validateLoopbackCallback(callback, state)
+	case result := <-manual:
+		return result.callback, result.err
+	}
+}
+
+func parseManualBrowserCallback(raw, expectedURL, expectedState string) (loopbackCallback, error) {
+	callbackURL, err := url.Parse(raw)
+	if err != nil || callbackURL.User != nil || callbackURL.Fragment != "" {
+		return loopbackCallback{}, errors.New("browser callback URL is invalid")
+	}
+	expected, err := url.Parse(expectedURL)
+	if err != nil || !strings.EqualFold(callbackURL.Scheme, expected.Scheme) || !strings.EqualFold(callbackURL.Host, expected.Host) || callbackURL.Path != expected.Path {
+		return loopbackCallback{}, errors.New("browser callback URL does not match this authorization request")
+	}
+	query, err := url.ParseQuery(callbackURL.RawQuery)
+	if err != nil {
+		return loopbackCallback{}, errors.New("browser callback URL is invalid")
+	}
+	returnedState, stateOK := exactlyOneQueryValue(query, "state")
+	if !stateOK || !constantTimeStateEqual(returnedState, expectedState) {
+		return loopbackCallback{}, errors.New("browser authorization callback state did not match")
+	}
+	if denial, denied := exactlyOneQueryValue(query, "error"); denied && denial != "" {
+		return loopbackCallback{}, errors.New("browser authorization was denied")
+	}
+	code, codeOK := exactlyOneQueryValue(query, "code")
+	if !codeOK || code == "" {
+		return loopbackCallback{}, errors.New("browser callback URL does not contain one authorization code")
+	}
+	return loopbackCallback{code: code, state: returnedState}, nil
 }
 
 func summarizeBrowserJoinFailures(registeredNetworks []string, omitted omittedCLINetworks, cause error) error {
@@ -1310,7 +1377,13 @@ func openAuthorizationBrowser(ctx context.Context, authorizationURL string) erro
 	if err := process.Start(); err != nil {
 		return err
 	}
-	go func() { _ = process.Wait() }()
+	finished := make(chan error, 1)
+	go func() { finished <- process.Wait() }()
+	select {
+	case err := <-finished:
+		return err
+	case <-time.After(500 * time.Millisecond):
+	}
 	return nil
 }
 
@@ -1351,20 +1424,24 @@ func awaitLoopbackCallback(ctx context.Context, server *loopbackCallbackServer, 
 	case <-ctx.Done():
 		return loopbackCallback{}, errors.New("browser authorization timed out or was canceled")
 	case callback := <-server.result:
-		if callback.err != nil {
-			if errors.Is(callback.err, errAuthorizationDenied) {
-				if !constantTimeStateEqual(callback.state, state) {
-					return loopbackCallback{}, errors.New("browser authorization callback state did not match")
-				}
-				return loopbackCallback{}, errors.New("browser authorization was denied")
-			}
-			return loopbackCallback{}, errors.New("browser authorization callback listener failed")
-		}
-		if !constantTimeStateEqual(callback.state, state) {
-			return loopbackCallback{}, errors.New("browser authorization callback state did not match")
-		}
-		return callback, nil
+		return validateLoopbackCallback(callback, state)
 	}
+}
+
+func validateLoopbackCallback(callback loopbackCallback, state string) (loopbackCallback, error) {
+	if callback.err != nil {
+		if errors.Is(callback.err, errAuthorizationDenied) {
+			if !constantTimeStateEqual(callback.state, state) {
+				return loopbackCallback{}, errors.New("browser authorization callback state did not match")
+			}
+			return loopbackCallback{}, errors.New("browser authorization was denied")
+		}
+		return loopbackCallback{}, errors.New("browser authorization callback listener failed")
+	}
+	if !constantTimeStateEqual(callback.state, state) {
+		return loopbackCallback{}, errors.New("browser authorization callback state did not match")
+	}
+	return callback, nil
 }
 
 func exactlyOneQueryValue(query url.Values, key string) (string, bool) {

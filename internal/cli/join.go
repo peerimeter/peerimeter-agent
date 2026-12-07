@@ -165,7 +165,7 @@ func newJoinCommand(app *application) *cobra.Command {
 		selectedTokenFile := selectJoinTokenInput(token, tokenFile, tokenFileSet, isTerminalInput(app.in))
 		return runJoin(cmd.Context(), app, joinOptions{nodeID: nodeID, operator: operator, token: token, tokenFile: selectedTokenFile, tokenFileSet: tokenFileSet, apiURL: apiURL, listenPort: listenPort, listenPortSet: cmd.Flags().Changed("listen-port"), allowInsecureHTTP: allowInsecureHTTP, dirs: dirs})
 	})}
-	cmd.Long = "Register this agent using a network-scoped join token or browser authorization. Tokens may be supplied with --token, --token-file, or stdin. With no token input, --api-url starts browser authorization; an interactive terminal offers saved service API URLs and a custom URL field. API URLs without a scheme default to https://. The node ID defaults to the machine hostname. Start a tunnel separately with run --config."
+	cmd.Long = "Register this agent using a network-scoped join token or browser authorization. Tokens may be supplied with --token, --token-file, or stdin. With no token input, --api-url starts browser authorization; an interactive terminal offers saved service API URLs and a custom URL field, and accepts a pasted callback URL if the browser cannot reach this machine. API URLs without a scheme default to https://. The node ID defaults to the machine hostname. Start a tunnel separately with run --config."
 	cmd.Flags().StringVar(&token, "token", "", "Join token (prefer --token-file for sensitive values)")
 	cmd.Flags().StringVar(&tokenFile, "token-file", "-", "Read join token from this file, or - for stdin (default)")
 	cmd.Flags().StringVar(&apiURL, "api-url", "", "Service API URL for browser authorization (defaults to https:// when scheme is omitted)")
