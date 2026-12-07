@@ -71,11 +71,8 @@ func (runner *managedRunner) ProbeListenPort(ctx context.Context, probe func(con
 	cancelStop()
 	if closeErr != nil {
 		runner.sessionNeedsRestart = true
-		startCtx, cancelStart := context.WithTimeout(context.Background(), 15*time.Second)
-		restarted, restartErr := runner.backend.Start(startCtx, desired)
-		cancelStart()
+		_, restartErr := runner.startProbeReplacement(desired)
 		if restartErr == nil {
-			runner.session = restarted
 			runner.sessionNeedsRestart = false
 		}
 		return netip.AddrPort{}, errors.Join(closeErr, restartErr)
@@ -88,14 +85,38 @@ func (runner *managedRunner) ProbeListenPort(ctx context.Context, probe func(con
 	} else {
 		endpoint, probeErr = probe(ctx, port)
 	}
-	startCtx, cancelStart := context.WithTimeout(context.Background(), 15*time.Second)
-	restarted, restartErr := runner.backend.Start(startCtx, desired)
-	cancelStart()
+	_, restartErr := runner.startProbeReplacement(desired)
 	if restartErr == nil {
-		runner.session = restarted
 		runner.sessionNeedsRestart = false
 	}
 	return endpoint, errors.Join(probeErr, restartErr)
+}
+
+func (runner *managedRunner) startProbeReplacement(desired platform.Desired) (platform.Session, error) {
+	runner.startMu.Lock()
+	if runner.shutdownStarted.Load() {
+		runner.startMu.Unlock()
+		return nil, errors.New("tunnel restart cancelled because shutdown began")
+	}
+	runner.startingSession.Store(true)
+	runner.startMu.Unlock()
+	defer func() {
+		runner.startMu.Lock()
+		runner.startingSession.Store(false)
+		runner.startMu.Unlock()
+	}()
+
+	startCtx, cancelStart := context.WithTimeout(context.Background(), 15*time.Second)
+	session, err := runner.backend.Start(startCtx, desired)
+	cancelStart()
+	if err != nil {
+		return nil, err
+	}
+	runner.startMu.Lock()
+	runner.session = session
+	runner.shutdownSession.Store(&managedSession{session: session})
+	runner.startMu.Unlock()
+	return session, nil
 }
 
 func (runner *managedRunner) preserveLiveEndpointsLocked(ctx context.Context) (platform.Desired, error) {

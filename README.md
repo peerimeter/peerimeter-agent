@@ -118,9 +118,9 @@ seconds for tunnel cleanup, including the Android companion's forced-stop
 fallback, then exits if shutdown is still blocked. The timeout message can add
 up to 100 milliseconds. Windows native services use the service manager's stop
 handling instead. A forced exit can leave the tunnel or managed hosts entries
-active; run `peerimeter-agent stop` or the next `run` to reconcile cleanup. For
-hosts entries, enable hosts management for that network and use the same hosts
-file.
+active. Use `peerimeter-agent stop` for Android; on native backends, restart the
+same network. Hosts recovery requires hosts management enabled for that network
+and the same hosts file.
 
 Daemon mode also maintains marked hosts-file entries for named peers with
 WireGuard host addresses (`<peer-name>.<network-name>`). Managed peer names
