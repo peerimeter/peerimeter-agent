@@ -52,7 +52,7 @@ On Android, set both `PEERIMETER_WG_ENGINE=userspace` and
 | `wg [show]` | Show all local WireGuard interfaces, peers, and available path health |
 | `stop` | Stop all configured tunnels or select one with `--network` |
 | `service install` | Install and register the native OS service; repeat `--env KEY=VALUE` to set service-only environment variables |
-| `service start` / `service stop` / `service restart` | Start, stop, or restart the installed service |
+| `service start` / `service stop` / `service restart` | Start, stop, or restart the installed service; console output uses complete English sentences, while `--json` keeps machine-readable state values |
 | `service status` | Show whether the native service is installed and running |
 | `service logs` | Show or follow native service runtime logs |
 | `service uninstall` | Remove service registration, keeping config and keys |
