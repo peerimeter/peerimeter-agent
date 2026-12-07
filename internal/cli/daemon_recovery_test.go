@@ -361,6 +361,7 @@ func TestRunOffersStartsLinkedRecoveryWhenDelayedHandshakeIsMissing(t *testing.T
 type retryRuntimeStub struct {
 	snapshot        platform.Snapshot
 	recoverCalls    int
+	recoverPeers    []string
 	recoveryResults map[string]platform.PeerRecovery
 }
 
@@ -375,7 +376,79 @@ func (*retryRuntimeStub) ProbeListenPort(context.Context, func(context.Context, 
 	return netip.AddrPort{}, nil
 }
 func (*retryRuntimeStub) Config() config.Config { return config.Config{} }
-func (runtime *retryRuntimeStub) Recover(context.Context, []agent.RecoveryPeer) (map[string]platform.PeerRecovery, error) {
+func (runtime *retryRuntimeStub) Recover(_ context.Context, offers []agent.RecoveryPeer) (map[string]platform.PeerRecovery, error) {
 	runtime.recoverCalls++
+	for _, offer := range offers {
+		runtime.recoverPeers = append(runtime.recoverPeers, offer.Name)
+	}
 	return runtime.recoveryResults, nil
+}
+
+func TestRunOffersSkipsHealthyPeersOnFreshOffers(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	client := serviceapi.New(serviceapi.JoinBundle{APIURL: server.URL, EnrollmentToken: "test-token"})
+	runtime := &retryRuntimeStub{
+		snapshot: platform.Snapshot{Peers: []platform.PeerState{
+			{Name: "healthy-peer", Endpoint: "8.8.8.8:51820", PathHealth: &platform.PeerPathHealth{State: "healthy"}},
+			{Name: "degraded-peer", Endpoint: "1.1.1.1:51820", PathHealth: &platform.PeerPathHealth{State: "degraded"}},
+		}},
+		recoveryResults: map[string]platform.PeerRecovery{
+			"degraded-peer": {AttemptID: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Result: "unverified", At: time.Now().UTC(), Endpoint: "1.1.1.1:51820"},
+		},
+	}
+	loop := daemonRecovery{
+		client: client, runner: runtime, networkID: "network", nodeID: "node", canRecover: true,
+		attempts: map[string]time.Time{}, previousAttempts: map[string]platform.PeerRecovery{},
+	}
+	now := time.Now().UTC()
+	offers := []serviceapi.RecoveryOffer{
+		{AttemptID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", PeerID: "healthy-peer", PeerEndpoint: "8.8.8.8:51820", StartsAt: now.Add(-time.Second), EndsAt: now.Add(30 * time.Second)},
+		{AttemptID: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", PeerID: "degraded-peer", PeerEndpoint: "1.1.1.1:51820", StartsAt: now.Add(-time.Second), EndsAt: now.Add(30 * time.Second)},
+	}
+	if !loop.runOffers(context.Background(), serviceapi.RecoveryPlan{ServerTime: now, Offers: offers}, "node-public-key") {
+		t.Fatal("degraded offer was not processed")
+	}
+	if runtime.recoverCalls != 1 || len(runtime.recoverPeers) != 1 || runtime.recoverPeers[0] != "degraded-peer" {
+		t.Fatalf("Recover called with peers %v (calls=%d), want [degraded-peer]", runtime.recoverPeers, runtime.recoverCalls)
+	}
+	if _, recorded := loop.attempts["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]; !recorded {
+		t.Fatal("skipped healthy peer offer was not recorded in attempts")
+	}
+	roamedOffer := serviceapi.RecoveryOffer{
+		AttemptID: "cccccccccccccccccccccccccccccccc", PeerID: "healthy-peer", PeerEndpoint: "9.9.9.9:51820",
+		StartsAt: now.Add(-time.Second), EndsAt: now.Add(30 * time.Second),
+	}
+	runtime.recoverPeers = nil
+	loop.nextAttempt = time.Time{}
+	if !loop.runOffers(context.Background(), serviceapi.RecoveryPlan{ServerTime: now, Offers: []serviceapi.RecoveryOffer{roamedOffer}}, "node-public-key") {
+		t.Fatal("healthy peer offer with changed endpoint was not processed")
+	}
+	if len(runtime.recoverPeers) != 1 || runtime.recoverPeers[0] != "healthy-peer" {
+		t.Fatalf("Recover for roamed endpoint called with peers %v, want [healthy-peer]", runtime.recoverPeers)
+	}
+}
+
+func TestAuditBatchRetriesTransientFailure(t *testing.T) {
+	var attempts int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	client := serviceapi.New(serviceapi.JoinBundle{APIURL: server.URL, EnrollmentToken: "test-token"})
+	loop := daemonRecovery{client: client, networkID: "network", nodeID: "node"}
+	events := []serviceapi.AuditEvent{{EventID: serviceapi.NewEventID(), Kind: "recovery_finished", OccurredAt: time.Now().UTC()}}
+	if sent := loop.auditBatch(context.Background(), events); sent != 1 {
+		t.Fatalf("auditBatch() sent = %d, want 1", sent)
+	}
+	if attempts != 2 {
+		t.Fatalf("auditBatch() attempts = %d, want 2", attempts)
+	}
 }
