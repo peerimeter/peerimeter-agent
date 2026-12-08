@@ -26,7 +26,7 @@ type selfUpdateProgress struct {
 	color       bool
 	message     string
 	spinnerOnly bool
-	onStage     func(string)
+	onStage     func(string) error
 	onStageDone func(string, error)
 }
 
@@ -68,12 +68,17 @@ func newSelfUpdateProgress(out io.Writer, colorMode ...string) *selfUpdateProgre
 	return p
 }
 
-func (p *selfUpdateProgress) start(message string) func(error) {
-	if p == nil || p.out == nil {
-		return func(error) {}
+func (p *selfUpdateProgress) start(message string) (func(error), error) {
+	if p == nil {
+		return func(error) {}, nil
 	}
 	if p.onStage != nil {
-		p.onStage(message)
+		if err := p.onStage(message); err != nil {
+			return nil, err
+		}
+	}
+	if p.out == nil {
+		return func(error) {}, nil
 	}
 	if !p.tty {
 		_, _ = fmt.Fprintf(p.out, "→ %s\n", message)
@@ -88,7 +93,7 @@ func (p *selfUpdateProgress) start(message string) func(error) {
 				line = selfUpdateGreen(line, p.color)
 			}
 			_, _ = fmt.Fprintln(p.out, line)
-		}
+		}, nil
 	}
 
 	p.mu.Lock()
@@ -111,7 +116,7 @@ func (p *selfUpdateProgress) start(message string) func(error) {
 			p.mu.Unlock()
 			program.Send(selfUpdateProgressFinish{err: err})
 		})
-	}
+	}, nil
 }
 
 func (p *selfUpdateProgress) getProgram() *tea.Program {
@@ -300,15 +305,22 @@ func selfUpdateProgressTickCmd(generation uint64) tea.Cmd {
 }
 
 func runSelfUpdateStep[T any](progress *selfUpdateProgress, message string, action func() (T, error)) (T, error) {
-	finish := progress.start(message)
+	finish, err := progress.start(message)
+	if err != nil {
+		var zero T
+		return zero, err
+	}
 	result, err := action()
 	finish(err)
 	return result, err
 }
 
 func runSelfUpdateAction(progress *selfUpdateProgress, message string, action func() error) error {
-	finish := progress.start(message)
-	err := action()
+	finish, err := progress.start(message)
+	if err != nil {
+		return err
+	}
+	err = action()
 	finish(err)
 	return err
 }

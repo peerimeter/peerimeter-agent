@@ -224,17 +224,22 @@ func runManagedUpdateRunner(ctx context.Context, args []string) (runErr error) {
 		return err
 	}
 	progress := newSelfUpdateProgress(io.Discard)
-	progress.onStage = func(message string) {
+	progress.onStage = func(message string) error {
 		switch message {
-		case "Stopping the managed agent service", "Replacing inventoried program files":
+		case "Stopping the managed agent service":
 			if err := reportManagedUpdateProgress(ctx, receiptPath, id, "installing"); err != nil {
-				slog.Warn("managed update stage report failed", "state", "installing", "error", err)
+				return err
 			}
-		case "Scheduling Windows file replacement", "Starting the updated agent service":
+		case "Replacing inventoried program files":
+			if err := reportManagedUpdateAuthorization(ctx, receiptPath, id, "installing"); err != nil {
+				return err
+			}
+		case "Starting the updated agent service":
 			if err := reportManagedUpdateProgress(ctx, receiptPath, id, "restarting"); err != nil {
-				slog.Warn("managed update stage report failed", "state", "restarting", "error", err)
+				return err
 			}
 		}
+		return nil
 	}
 	progress.onStageDone = func(message string, stageErr error) {
 		if stageErr == nil && strings.HasPrefix(message, "Downloading and verifying ") {
@@ -243,7 +248,7 @@ func runManagedUpdateRunner(ctx context.Context, args []string) (runErr error) {
 			}
 		}
 	}
-	updateErr := runManagedSelfUpdate(ctx, filepath.Dir(executable), tag, digest, progress)
+	updateErr := runManagedSelfUpdate(ctx, filepath.Dir(executable), tag, digest, progress, receiptPath, id)
 	runErr = updateErr
 	if err := finishManagedUpdateReceipt(receiptPath, id, runErr); err != nil {
 		runErr = errors.Join(runErr, err)
@@ -273,7 +278,7 @@ func validateManagedUpdateReservation(installDir, receiptPath string, receipt ma
 	return nil
 }
 
-func runManagedSelfUpdate(ctx context.Context, installDir, tag, digest string, progress *selfUpdateProgress) error {
+func runManagedSelfUpdate(ctx context.Context, installDir, tag, digest string, progress *selfUpdateProgress, receiptPath, helperID string) error {
 	var output bytes.Buffer
 	err := selfUpdateAt(selfUpdateOptions{
 		ctx: ctx, out: &output, jsonOutput: true, installDir: installDir,
@@ -283,6 +288,7 @@ func runManagedSelfUpdate(ctx context.Context, installDir, tag, digest string, p
 			latest: latestStableReleaseTag, fetch: selfupdate.Fetch, fetchVersion: selfupdate.FetchVersion,
 			verify: verifyUpdatedBinary, manage: service.Manage, wait: waitForService,
 			yes: true, progress: progress,
+			managedUpdateAuthorization: &managedUpdateAuthorization{ReceiptPath: receiptPath, HelperID: helperID},
 		},
 	})
 	if err != nil || runtime.GOOS != "windows" {
@@ -327,6 +333,8 @@ func waitForWindowsManagedUpdate(ctx context.Context, installDir, resultPath, ta
 				return nil
 			case "failed":
 				return errors.New("Windows update helper failed before committing the replacement")
+			case "rolled_back":
+				return &selfUpdateRolledBackError{cause: errors.New("Windows update helper restored the previous program files")}
 			case "pending":
 				if !result.HelperReady && result.Message != "" {
 					return errors.New("Windows update helper left recovery pending")
@@ -357,6 +365,10 @@ func finishManagedUpdateReceipt(path, id string, runErr error) error {
 	receipt.HelperFinished = true
 	if runErr != nil {
 		receipt.HelperError = "update_failed"
+		var rolledBack *selfUpdateRolledBackError
+		if errors.As(runErr, &rolledBack) {
+			receipt.HelperError = "rolled_back"
+		}
 	}
 	encoded, err := json.Marshal(receipt)
 	if err != nil {

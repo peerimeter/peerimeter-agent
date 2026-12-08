@@ -152,6 +152,33 @@ func TestPullPeersUsesEnrollmentAuthorization(t *testing.T) {
 	}
 }
 
+func TestRotateCLICredentialValidatesScopeAndDoesNotNeedDashboardAuth(t *testing.T) {
+	newToken := "pmcli_" + strings.Repeat("b", 43)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/networks/net-a/cli/credentials/rotate" {
+			t.Errorf("rotation request = %s %s", r.Method, r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer pmcli_"+strings.Repeat("a", 43) {
+			t.Errorf("Authorization header = %q", got)
+		}
+		var body struct {
+			Version       int    `json:"version"`
+			RotationID    string `json:"rotation_id"`
+			NewCredential string `json:"new_credential"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Version != 1 || len(body.RotationID) != 24 || body.NewCredential != newToken {
+			t.Errorf("rotation body = %#v, err=%v", body, err)
+		}
+		_, _ = io.WriteString(w, `{"version":1,"credential_id":"credential-a","network_ids":["net-a","net-b"]}`)
+	}))
+	defer server.Close()
+	client := newClient(JoinBundle{APIURL: server.URL, EnrollmentToken: "pmcli_" + strings.Repeat("a", 43)}, server.Client())
+	result, err := client.RotateCLICredential(context.Background(), "net-a", strings.Repeat("c", 24), newToken)
+	if err != nil || result.CredentialID != "credential-a" || len(result.NetworkIDs) != 2 {
+		t.Fatalf("rotation result = %#v, err=%v", result, err)
+	}
+}
+
 func TestGetNetworkValidatesNetworkCIDRResource(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/networks/net-a" {
