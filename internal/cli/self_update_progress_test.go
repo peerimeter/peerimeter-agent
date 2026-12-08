@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -25,11 +26,46 @@ func TestSelfUpdateProgressReportsStartedAndFinishedSteps(t *testing.T) {
 	}
 }
 
+func TestSelfUpdateProgressRejectsStageBeforeRunningAction(t *testing.T) {
+	progress := newSelfUpdateProgress(io.Discard)
+	authorizationErr := errors.New("managed update authorization was revoked")
+	progress.onStage = func(string) error { return authorizationErr }
+	actionCalled := false
+
+	err := runSelfUpdateAction(progress, "Stopping the managed agent service", func() error {
+		actionCalled = true
+		return nil
+	})
+	if !errors.Is(err, authorizationErr) {
+		t.Fatalf("stage error = %v, want authorization error", err)
+	}
+	if actionCalled {
+		t.Fatal("stage action ran after authorization was rejected")
+	}
+}
+
+func TestSelfUpdateProgressRejectsStageWithoutOutput(t *testing.T) {
+	progress := newSelfUpdateProgress(nil)
+	authorizationErr := errors.New("managed update authorization was revoked")
+	progress.onStage = func(string) error { return authorizationErr }
+	actionCalled := false
+	err := runSelfUpdateAction(progress, "Replacing inventoried program files", func() error {
+		actionCalled = true
+		return nil
+	})
+	if !errors.Is(err, authorizationErr) || actionCalled {
+		t.Fatalf("nil-output stage err=%v actionCalled=%t", err, actionCalled)
+	}
+}
+
 func TestSelfUpdateProgressStopKeepsFinalStatusVisible(t *testing.T) {
 	var output bytes.Buffer
 	progress := newSelfUpdateProgress(&output)
 	progress.tty = true
-	finish := progress.start("Checking the latest stable release")
+	finish, err := progress.start("Checking the latest stable release")
+	if err != nil {
+		t.Fatal(err)
+	}
 	finish(nil)
 	progress.stop(selfUpdateProgressUpToDate)
 
@@ -118,7 +154,10 @@ func TestSelfUpdateProgressDoesNotPrintOrangeUpdateAvailableBar(t *testing.T) {
 	var output bytes.Buffer
 	progress := newSelfUpdateProgress(&output)
 	progress.tty = true
-	finish := progress.start("Checking the latest stable release")
+	finish, err := progress.start("Checking the latest stable release")
+	if err != nil {
+		t.Fatal(err)
+	}
 	finish(nil)
 	progress.stop(selfUpdateProgressUpdateAvailable)
 	if strings.Contains(output.String(), completedSelfUpdateProgressBar(selfUpdateProgressUpdateAvailable, false)) {

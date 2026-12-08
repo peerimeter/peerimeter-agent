@@ -346,7 +346,7 @@ To register with a network created in the service API and save its managed
 configuration, run:
 
 ```sh
-cat /secure/join-token.txt | sudo peerimeter-agent join
+cat /secure/join-token.txt | sudo peerimeter-agent join --token-file -
 # or read the token from an explicit file
 sudo peerimeter-agent join --token-file /secure/join-token.txt
 # or pass the token directly
@@ -362,8 +362,8 @@ saved for existing managed networks. The final selector option opens a custom
 URL field prefilled with `https://`; choosing a saved HTTP service also reuses
 its recorded insecure-HTTP setting. Selecting an API URL starts browser
 authorization. Non-interactive automation can pass `--api-url` to use the same
-flow, or provide a token through
-`--token`, `--token-file`, or standard input. Token input takes precedence over
+flow, or provide a token through `--token`, `--token-file`, or `--token-file -`
+for standard input. Token input takes precedence over
 `--api-url`; `--token` and an explicit `--token-file` cannot be used together.
 The dashboard asks the signed-in administrator to select one or more existing
 networks and approve a named CLI credential. The CLI uses a short-lived,
@@ -382,6 +382,22 @@ The consent page's device-name field defaults to the resolved `--node-id`
 (the local hostname when the flag is omitted). This is only the dashboard label
 for the CLI credential; the selected node ID is still used for peer registration
 even if the credential label is edited in the browser.
+
+If the credential is still active, rotate it without opening the dashboard:
+
+```sh
+sudo peerimeter-agent credential renew --network-id home
+```
+
+The agent updates protected credential files only for networks in the returned
+scope that are locally enrolled with the same CLI device and credential.
+Other scoped networks and their saved join tokens are left alone. If the
+command reports that local credentials need recovery, rerun it with
+`--network-id` set to a locally enrolled network using that credential. The
+agent resumes the saved rotation and can finish updating files after the
+previous token's short recovery window has expired. After that window, the
+service accepts only an exact retry of the saved rotation; the old token
+cannot start a different rotation.
 
 Browser enrollment stores the dedicated revocable service credential in the
 agent's protected state directory in a protected `.token` file for each

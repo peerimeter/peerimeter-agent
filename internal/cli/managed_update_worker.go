@@ -731,22 +731,21 @@ func (w *managedUpdateWorker) recoverReceipt(ctx context.Context) error {
 	switch receipt.State {
 	case "succeeded":
 		return w.finishOrAbandonExpiredReceipt(ctx, path, &receipt, "succeeded", "", receipt.Job.ReleaseTag)
-	case "failed", "rolled_back":
-		safeError := receipt.HelperError
-		if !managedUpdateSafeError.MatchString(safeError) || safeError == "" {
-			safeError = "update_failed"
-		}
-		return w.finishOrAbandonExpiredReceipt(ctx, path, &receipt, receipt.State, safeError, "")
-	}
-	if Version == receipt.Job.ReleaseTag && receipt.HelperFinished && receipt.HelperError == "" {
-		return w.finishOrAbandonExpiredReceipt(ctx, path, &receipt, "succeeded", "", Version)
-	}
-	if receipt.HelperFinished {
+	case "failed":
 		safeError := receipt.HelperError
 		if !managedUpdateSafeError.MatchString(safeError) || safeError == "" {
 			safeError = "update_failed"
 		}
 		return w.finishOrAbandonExpiredReceipt(ctx, path, &receipt, "failed", safeError, "")
+	case "rolled_back":
+		return w.finishOrAbandonExpiredReceipt(ctx, path, &receipt, "rolled_back", "", "")
+	}
+	if Version == receipt.Job.ReleaseTag && receipt.HelperFinished && receipt.HelperError == "" {
+		return w.finishOrAbandonExpiredReceipt(ctx, path, &receipt, "succeeded", "", Version)
+	}
+	if receipt.HelperFinished {
+		state, safeError := managedUpdateHelperFailure(receipt)
+		return w.finishOrAbandonExpiredReceipt(ctx, path, &receipt, state, safeError, "")
 	}
 	if time.Now().Before(receipt.Job.ExpiresAt) {
 		return nil
@@ -771,13 +770,21 @@ func (w *managedUpdateWorker) recoverReceipt(ctx context.Context) error {
 		if Version == receipt.Job.ReleaseTag && receipt.HelperError == "" {
 			return w.finishOrAbandonExpiredReceipt(ctx, path, &receipt, "succeeded", "", Version)
 		}
-		failure := receipt.HelperError
-		if !managedUpdateSafeError.MatchString(failure) || failure == "" {
-			failure = "update_failed"
-		}
-		return w.finishOrAbandonExpiredReceipt(ctx, path, &receipt, "failed", failure, "")
+		state, safeError := managedUpdateHelperFailure(receipt)
+		return w.finishOrAbandonExpiredReceipt(ctx, path, &receipt, state, safeError, "")
 	}
 	return w.finishOrAbandonExpiredReceipt(ctx, path, &receipt, "failed", "update_not_applied", "")
+}
+
+func managedUpdateHelperFailure(receipt managedUpdateReceipt) (string, string) {
+	if receipt.HelperError == "rolled_back" {
+		return "rolled_back", ""
+	}
+	safeError := receipt.HelperError
+	if !managedUpdateSafeError.MatchString(safeError) || safeError == "" {
+		safeError = "update_failed"
+	}
+	return "failed", safeError
 }
 
 func (w *managedUpdateWorker) finishOrAbandonExpiredReceipt(ctx context.Context, path string, receipt *managedUpdateReceipt, state, safeError, resultVersion string) error {
@@ -819,6 +826,16 @@ func (w *managedUpdateWorker) advanceReceiptStatus(ctx context.Context, receipt 
 func advanceManagedUpdateStatus(ctx context.Context, receipt *managedUpdateReceipt, targetState, safeError, resultVersion string, report func(context.Context, string, string, string) error, persist func(managedUpdateReceipt) error) error {
 	if targetState == "failed" {
 		if err := report(ctx, targetState, safeError, ""); err != nil {
+			return err
+		}
+		receipt.State = targetState
+		return persist(*receipt)
+	}
+	if targetState == "rolled_back" {
+		if receipt.State != "installing" && receipt.State != "restarting" {
+			return errors.New("managed update rollback transition is invalid")
+		}
+		if err := report(ctx, targetState, "", ""); err != nil {
 			return err
 		}
 		receipt.State = targetState
@@ -889,6 +906,25 @@ func reportManagedUpdateProgress(ctx context.Context, receiptPath, helperID, tar
 		return nil
 	}
 	return advanceManagedUpdateStatus(ctx, &receipt, targetState, "", "", reporter, persist)
+}
+
+func reportManagedUpdateAuthorization(ctx context.Context, receiptPath, helperID, state string) error {
+	receipt, err := loadManagedUpdateReceipt(receiptPath, helperID, "", "")
+	if err != nil {
+		return err
+	}
+	stateDir := filepath.Dir(filepath.Dir(receiptPath))
+	key, err := revocation.LoadPrivateKey(filepath.Join(stateDir, "managed", receipt.Job.NetworkID+".revoke"))
+	if err != nil {
+		return errors.New("managed update signing key is unavailable")
+	}
+	client, err := managedServiceClient(serviceConfigOptions{networkID: receipt.Job.NetworkID}, paths.Layout{StateDir: stateDir})
+	if err != nil {
+		return err
+	}
+	return client.ReportAgentUpdate(ctx, receipt.Job.NetworkID, receipt.Job.NodeID, serviceapi.AgentUpdateReport{
+		JobID: receipt.Job.ID, Attempt: receipt.Job.Attempt, ReleaseTag: receipt.Job.ReleaseTag, State: state,
+	}, key)
 }
 
 func (w *managedUpdateWorker) validReceipt(receipt managedUpdateReceipt) bool {

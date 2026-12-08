@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -97,6 +98,12 @@ type RegisteredNode struct {
 	NodeID            string             `json:"node_id"`
 	TunnelAddress     string             `json:"tunnel_address"`
 	EndpointCandidate *EndpointCandidate `json:"endpoint_candidate,omitempty"`
+}
+
+type CLICredentialRotation struct {
+	Version      int      `json:"version"`
+	CredentialID string   `json:"credential_id"`
+	NetworkIDs   []string `json:"network_ids"`
 }
 
 // DecodeJoinToken validates and decodes an unpadded Base64URL join token.
@@ -243,6 +250,55 @@ func (c *Client) GetNetwork(ctx context.Context, networkID string) (NetworkResou
 		return NetworkResource{}, c.responseBodyError("service returned an invalid network", data)
 	}
 	return result, nil
+}
+
+func (c *Client) RotateCLICredential(ctx context.Context, networkID, rotationID, newCredential string) (CLICredentialRotation, error) {
+	if _, err := hex.DecodeString(rotationID); !config.ValidIdentifier(networkID) || len(rotationID) != 24 || err != nil || !validCLICredentialToken(newCredential) {
+		return CLICredentialRotation{}, errors.New("CLI credential rotation request is invalid")
+	}
+	body, err := json.Marshal(struct {
+		Version       int    `json:"version"`
+		RotationID    string `json:"rotation_id"`
+		NewCredential string `json:"new_credential"`
+	}{Version: 1, RotationID: rotationID, NewCredential: newCredential})
+	if err != nil {
+		return CLICredentialRotation{}, errors.New("could not encode CLI credential rotation request")
+	}
+	path := "/api/v1/networks/" + url.PathEscape(networkID) + "/cli/credentials/rotate"
+	data, err := c.request(ctx, http.MethodPost, path, body)
+	if err != nil {
+		return CLICredentialRotation{}, err
+	}
+	var result CLICredentialRotation
+	if err := json.Unmarshal(data, &result); err != nil || result.Version != 1 || !config.ValidIdentifier(result.CredentialID) || len(result.NetworkIDs) == 0 {
+		return CLICredentialRotation{}, c.responseBodyError("service returned an invalid CLI credential rotation", data)
+	}
+	seen := make(map[string]bool, len(result.NetworkIDs))
+	includesNetwork := false
+	for _, id := range result.NetworkIDs {
+		if !config.ValidIdentifier(id) || seen[id] {
+			return CLICredentialRotation{}, c.responseBodyError("service returned an invalid CLI credential rotation", data)
+		}
+		seen[id] = true
+		includesNetwork = includesNetwork || id == networkID
+	}
+	if !includesNetwork {
+		return CLICredentialRotation{}, c.responseBodyError("service returned an invalid CLI credential rotation", data)
+	}
+	return result, nil
+}
+
+func validCLICredentialToken(token string) bool {
+	const prefix = "pmcli_"
+	if len(token) != len(prefix)+43 || !strings.HasPrefix(token, prefix) {
+		return false
+	}
+	for _, char := range token[len(prefix):] {
+		if !(char >= 'A' && char <= 'Z' || char >= 'a' && char <= 'z' || char >= '0' && char <= '9' || char == '_' || char == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 func validNetworkResource(n NetworkResource) bool {
@@ -479,6 +535,13 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte) 
 		data, err := io.ReadAll(io.LimitReader(res.Body, maxConfigSize+1))
 		if err != nil || len(data) > maxConfigSize || (!validConfig(data) && !validPeerSet(data)) {
 			return nil, c.responseBodyError("service returned an invalid configuration", data)
+		}
+		return data, nil
+	}
+	if method == http.MethodPost && res.StatusCode == http.StatusOK {
+		data, err := io.ReadAll(io.LimitReader(res.Body, maxConfigSize+1))
+		if err != nil || len(data) > maxConfigSize || !validConfig(data) {
+			return nil, c.responseBodyError("service returned an invalid CLI credential rotation", data)
 		}
 		return data, nil
 	}

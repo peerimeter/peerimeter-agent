@@ -274,6 +274,42 @@ func TestManagedUpdateReceiptRecoveryReportsFailureAfterHelperExit(t *testing.T)
 	}
 }
 
+func TestManagedUpdateReceiptRecoveryReportsSuccessfulRollback(t *testing.T) {
+	stateDir := t.TempDir()
+	managedDir := filepath.Join(stateDir, "managed")
+	if err := os.Mkdir(managedDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(managedDir, "net-a.revoke")
+	if _, err := revocation.LoadOrCreatePrivateKey(keyPath); err != nil {
+		t.Fatal(err)
+	}
+	fake := &managedUpdateAPIFake{}
+	fixture := newSelfUpdateFixture(t, false)
+	clients := &managedUpdateClientSlot{}
+	clients.store(fake)
+	worker := &managedUpdateWorker{clients: clients, networkID: "net-a", nodeID: "node-a", stateDir: stateDir, keyPath: keyPath, installDir: fixture.install}
+	receipt := managedUpdateReceipt{
+		Version: 1,
+		Job: serviceapi.AgentUpdateJob{
+			ID: "job-rollback", Version: 1, Attempt: 1, NetworkID: "net-a", NodeID: "node-a", ReleaseTag: "v1.2.3",
+			OS: runtime.GOOS, Arch: runtime.GOARCH, ArtifactSHA256: "sha256:" + "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+			State: "downloading", ExpiresAt: time.Now().Add(time.Hour), QueuedAt: time.Now(), ClaimedAt: time.Now(), UpdatedAt: time.Now(),
+		},
+		State: "installing", CreatedAt: time.Now(), HelperFinished: true, HelperError: "rolled_back",
+		HelperID: "0123456789abcdef01234567", ReservationID: "0123456789abcdef01234567",
+	}
+	if err := worker.writeReceipt(receipt); err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.recoverReceipt(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.reports) != 1 || fake.reports[0].State != "rolled_back" || fake.reports[0].SafeError != "" {
+		t.Fatalf("rollback report = %#v, want a distinct rolled_back state", fake.reports)
+	}
+}
+
 func TestManagedUpdateReceiptSurvivesReservationCleanupFailure(t *testing.T) {
 	stateDir := t.TempDir()
 	managedDir := filepath.Join(stateDir, "managed")

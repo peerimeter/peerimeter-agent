@@ -66,6 +66,16 @@ type serviceStartupFailure struct {
 func (failure *serviceStartupFailure) Error() string { return failure.err.Error() }
 func (failure *serviceStartupFailure) Unwrap() error { return failure.err }
 
+type selfUpdateRolledBackError struct {
+	cause error
+}
+
+func (failure *selfUpdateRolledBackError) Error() string {
+	return fmt.Sprintf("%v; previous program files were restored", failure.cause)
+}
+
+func (failure *selfUpdateRolledBackError) Unwrap() error { return failure.cause }
+
 func startAndWaitForUpdatedService(start, wait, stop func() error, startMessage, readyMessage string) error {
 	if err := start(); err != nil {
 		cause := fmt.Errorf("%s: %w", startMessage, err)
@@ -167,17 +177,18 @@ type updateServiceManager func(string, service.Config) error
 type updateServiceWaiter func(context.Context, string) error
 
 type selfUpdateDeps struct {
-	latest              updateReleaseChecker
-	fetch               updateFetcher
-	fetchVersion        versionedUpdateFetcher
-	verify              updateBinaryVerifier
-	manage              updateServiceManager
-	wait                updateServiceWaiter
-	yes                 bool
-	resultColor         bool
-	confirm             func(string, string) (bool, error)
-	progress            *selfUpdateProgress
-	allowUnknownCurrent bool
+	latest                     updateReleaseChecker
+	fetch                      updateFetcher
+	fetchVersion               versionedUpdateFetcher
+	verify                     updateBinaryVerifier
+	manage                     updateServiceManager
+	wait                       updateServiceWaiter
+	yes                        bool
+	resultColor                bool
+	confirm                    func(string, string) (bool, error)
+	progress                   *selfUpdateProgress
+	allowUnknownCurrent        bool
+	managedUpdateAuthorization *managedUpdateAuthorization
 }
 
 // selfUpdateAt keeps release retrieval and binary execution injectable so the
@@ -295,9 +306,13 @@ func selfUpdateAt(options selfUpdateOptions) error {
 		return restartAfterFailure(managedService, err)
 	}
 	if goos == "windows" {
-		return runSelfUpdateAction(deps.progress, "Scheduling Windows file replacement", func() error {
-			return scheduleWindowsUpdate(windowsUpdateScheduleOptions{inventory: inv, files: files, tag: tag, profile: managedService, out: out, jsonOutput: jsonOutput})
+		scheduleErr := runSelfUpdateAction(deps.progress, "Scheduling Windows file replacement", func() error {
+			return scheduleWindowsUpdate(windowsUpdateScheduleOptions{inventory: inv, files: files, tag: tag, profile: managedService, out: out, jsonOutput: jsonOutput, managedUpdateAuthorization: deps.managedUpdateAuthorization})
 		})
+		if scheduleErr != nil {
+			return restartAfterFailure(managedService, scheduleErr)
+		}
+		return nil
 	}
 	inv, applied, err := replaceInstalledFiles(deps.progress, installDir, updateSnapshot, files)
 	if err != nil {
@@ -858,7 +873,7 @@ func rollbackInstalledUpdate(options rollbackUpdateOptions) error {
 	if rollbackErr != nil {
 		return errors.Join(cause, rollbackErr)
 	}
-	return fmt.Errorf("%w; previous program files were restored", cause)
+	return &selfUpdateRolledBackError{cause: cause}
 }
 
 func ensureNoActiveUpdateProfiles(inv installstate.Inventory) error {

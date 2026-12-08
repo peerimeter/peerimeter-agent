@@ -37,19 +37,26 @@ type windowsUpdateResult struct {
 }
 
 type helperManifest struct {
-	Version   string                  `json:"version"`
-	InstallID string                  `json:"installation_id"`
-	Hashes    map[string]string       `json:"hashes"`
-	Snapshot  updateInventorySnapshot `json:"inventory_snapshot"`
+	Version       string                      `json:"version"`
+	InstallID     string                      `json:"installation_id"`
+	Hashes        map[string]string           `json:"hashes"`
+	Snapshot      updateInventorySnapshot     `json:"inventory_snapshot"`
+	ManagedUpdate *managedUpdateAuthorization `json:"managed_update,omitempty"`
+}
+
+type managedUpdateAuthorization struct {
+	ReceiptPath string `json:"receipt_path"`
+	HelperID    string `json:"helper_id"`
 }
 
 type windowsUpdateScheduleOptions struct {
-	inventory  installstate.Inventory
-	files      map[string][]byte
-	tag        string
-	profile    *installstate.Profile
-	out        io.Writer
-	jsonOutput bool
+	inventory                  installstate.Inventory
+	files                      map[string][]byte
+	tag                        string
+	profile                    *installstate.Profile
+	out                        io.Writer
+	jsonOutput                 bool
+	managedUpdateAuthorization *managedUpdateAuthorization
 }
 
 func scheduleWindowsUpdate(options windowsUpdateScheduleOptions) error {
@@ -72,7 +79,7 @@ func scheduleWindowsUpdate(options windowsUpdateScheduleOptions) error {
 			return restartManagedServiceAfterFailure(profile, err)
 		}
 	}
-	manifest, err := json.Marshal(helperManifest{Version: tag, InstallID: inv.ID, Hashes: hashes, Snapshot: snapshotUpdateInventory(inv)})
+	manifest, err := json.Marshal(helperManifest{Version: tag, InstallID: inv.ID, Hashes: hashes, Snapshot: snapshotUpdateInventory(inv), ManagedUpdate: options.managedUpdateAuthorization})
 	if err != nil {
 		cleanup()
 		return restartManagedServiceAfterFailure(profile, err)
@@ -359,7 +366,20 @@ func applyWindowsHelperUpdate(ctx context.Context, installDir, transactionDir st
 	if manifestProfile != nil {
 		profile = manifestProfile
 	}
-	_, rollback, commit, lock, err := applyHelperUpdateWithRetry(ctx, installDir, manifest, files)
+	beforeApply := func() error {
+		if manifest.ManagedUpdate == nil {
+			return nil
+		}
+		receipt, err := loadManagedUpdateReceipt(manifest.ManagedUpdate.ReceiptPath, manifest.ManagedUpdate.HelperID, manifest.Version, "")
+		if err != nil {
+			return err
+		}
+		if err := validateManagedUpdateReservation(installDir, manifest.ManagedUpdate.ReceiptPath, receipt); err != nil {
+			return err
+		}
+		return reportManagedUpdateAuthorization(ctx, manifest.ManagedUpdate.ReceiptPath, manifest.ManagedUpdate.HelperID, "installing")
+	}
+	_, rollback, commit, lock, err := applyHelperUpdateWithRetry(ctx, installDir, manifest, files, beforeApply)
 	serviceRestartAttempted := false
 	if err != nil {
 		err, serviceRestartAttempted = restartAfterWindowsReplacementFailure(err, profile, startManagedService)
@@ -395,7 +415,7 @@ func applyWindowsHelperUpdate(ctx context.Context, installDir, transactionDir st
 	return updatedVersion, profile, serviceRestartAttempted, nil
 }
 
-func applyHelperUpdateWithRetry(ctx context.Context, installDir string, manifest helperManifest, files map[string][]byte) (map[string]string, func() error, func() error, io.Closer, error) {
+func applyHelperUpdateWithRetry(ctx context.Context, installDir string, manifest helperManifest, files map[string][]byte, beforeApply func() error) (map[string]string, func() error, func() error, io.Closer, error) {
 	lock, err := installstate.Lock(installDir)
 	if err != nil {
 		return nil, nil, nil, nil, err
@@ -430,6 +450,11 @@ func applyHelperUpdateWithRetry(ctx context.Context, installDir string, manifest
 	var lastErr error
 	deadline := time.Now().Add(45 * time.Second)
 	for time.Now().Before(deadline) {
+		if beforeApply != nil {
+			if err := beforeApply(); err != nil {
+				return fail(err)
+			}
+		}
 		newHashes, rollback, commit, lastErr = selfupdate.Apply(inv, files)
 		if lastErr == nil {
 			if err := installstate.UpdateProgramHashesLocked(inv, newHashes); err != nil {
@@ -466,11 +491,14 @@ func windowsHelperRecoveryPending(cause error) error {
 }
 
 func windowsUpdateResultState(err error) string {
+	var rolledBack *selfUpdateRolledBackError
 	switch {
 	case err == nil:
 		return "updated"
 	case errors.Is(err, errWindowsHelperRecoveryPending):
 		return "pending"
+	case errors.As(err, &rolledBack):
+		return "rolled_back"
 	default:
 		return "failed"
 	}
@@ -620,7 +648,10 @@ func helperRollback(dir string, rollback func() error, profile installstate.Prof
 	if profile.Service {
 		err = errors.Join(err, startManagedService(profile), waitForService(context.Background(), profile.RuntimeDir))
 	}
-	return errors.Join(cause, err)
+	if err != nil {
+		return errors.Join(cause, err)
+	}
+	return &selfUpdateRolledBackError{cause: cause}
 }
 
 func acquireWindowsUpdateLock(ctx context.Context, inv installstate.Inventory, timeout time.Duration) (io.Closer, error) {

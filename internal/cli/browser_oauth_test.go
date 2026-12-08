@@ -58,18 +58,17 @@ func TestSelectJoinTokenInputPrecedence(t *testing.T) {
 		token         string
 		tokenFile     string
 		tokenFileSet  bool
-		terminal      bool
 		wantTokenFile string
 	}{
-		{name: "explicit token skips default stdin", token: "bundle", tokenFile: "-", wantTokenFile: ""},
-		{name: "explicit token file wins", tokenFile: "token.txt", tokenFileSet: true, terminal: true, wantTokenFile: "token.txt"},
-		{name: "terminal input selects browser flow", terminal: true},
-		{name: "piped stdin selects token flow", wantTokenFile: "-"},
-		{name: "noninteractive defaults to stdin", wantTokenFile: "-"},
+		{name: "explicit token skips token file", token: "bundle", tokenFile: "-", wantTokenFile: ""},
+		{name: "explicit token file wins", tokenFile: "token.txt", tokenFileSet: true, wantTokenFile: "token.txt"},
+		{name: "no explicit input selects browser flow"},
+		{name: "noninteractive input selects browser flow", wantTokenFile: ""},
+		{name: "explicit stdin selects token flow", tokenFile: "-", tokenFileSet: true, wantTokenFile: "-"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			gotFile := selectJoinTokenInput(test.token, test.tokenFile, test.tokenFileSet, test.terminal)
+			gotFile := selectJoinTokenInput(test.token, test.tokenFile, test.tokenFileSet)
 			if gotFile != test.wantTokenFile {
 				t.Fatalf("selectJoinTokenInput() = %q, want %q", gotFile, test.wantTokenFile)
 			}

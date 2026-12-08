@@ -18,6 +18,7 @@ func TestWindowsUpdateResultState(t *testing.T) {
 	}{
 		{name: "updated", want: "updated"},
 		{name: "failed", err: errors.New("replacement failed"), want: "failed"},
+		{name: "successful rollback", err: &selfUpdateRolledBackError{cause: errors.New("replacement failed")}, want: "rolled_back"},
 		{name: "recovery pending", err: fmt.Errorf("preserve details: %w", windowsHelperRecoveryPending(errors.New("restore failed"))), want: "pending"},
 	}
 	for _, test := range tests {
