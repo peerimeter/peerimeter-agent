@@ -31,7 +31,7 @@ type nativeBackend struct{}
 type linuxUserspaceBackend struct{}
 
 func (nativeBackend) RuntimeDescription() BackendDescription {
-	return BackendDescription{Name: "linux-kernel", WireGuardEngine: "kernel", STUNSocket: "listen-port-probe"}
+	return BackendDescription{Name: "linux-kernel", WireGuardEngine: "kernel", STUNSocket: "ephemeral-port-probe"}
 }
 
 func (linuxUserspaceBackend) RuntimeDescription() BackendDescription {

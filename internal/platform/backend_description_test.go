@@ -18,7 +18,7 @@ func TestSelectedBackendRuntimeDescription(t *testing.T) {
 			backend Backend
 			want    BackendDescription
 		}{
-			{name: "kernel", backend: Native(), want: BackendDescription{Name: "linux-kernel", WireGuardEngine: "kernel", STUNSocket: "listen-port-probe"}},
+			{name: "kernel", backend: Native(), want: BackendDescription{Name: "linux-kernel", WireGuardEngine: "kernel", STUNSocket: "ephemeral-port-probe"}},
 			{name: "userspace", backend: Userspace(), want: BackendDescription{Name: "linux-wireguard-go", WireGuardEngine: "userspace", STUNSocket: "shared-wireguard-socket"}},
 		}
 	case "darwin":
@@ -44,7 +44,7 @@ func TestSelectedBackendRuntimeDescription(t *testing.T) {
 			backend Backend
 			want    BackendDescription
 		}{
-			{name: "kernel", backend: Native(), want: BackendDescription{Name: "windows-wireguardnt", WireGuardEngine: "kernel", STUNSocket: "listen-port-probe"}},
+			{name: "kernel", backend: Native(), want: BackendDescription{Name: "windows-wireguardnt", WireGuardEngine: "kernel", STUNSocket: "ephemeral-port-probe"}},
 			{name: "userspace", backend: Userspace(), want: BackendDescription{Name: "windows-wintun-wireguard-go", WireGuardEngine: "userspace", STUNSocket: "shared-wireguard-socket"}},
 		}
 	case "android":

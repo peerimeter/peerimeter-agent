@@ -16,7 +16,13 @@ import (
 const recoveryProbeInterval = 3 * time.Second
 const recoveryProbePort = 60481
 
-var errRecoveryInProgress = errors.New("endpoint recovery is in progress")
+var (
+	errRecoveryInProgress = errors.New("endpoint recovery is in progress")
+	// ErrListenPortProbeDisallowed indicates that probing the configured
+	// WireGuard listen port by restarting the tunnel is not permitted (for
+	// example, on kernel backends or while peers have active handshakes).
+	ErrListenPortProbeDisallowed = errors.New("listen-port probe is disallowed while preserving the active WireGuard tunnel")
+)
 
 type RecoveryRuntime interface {
 	SetHealthGrace(time.Duration)
@@ -41,7 +47,10 @@ func (runner *managedRunner) ProbeMappedAddress(ctx context.Context, server stri
 }
 
 // ProbeListenPort briefly stops the managed tunnel, probes its configured UDP
-// port, and restores the tunnel before returning. Userspace sessions should use
+// port, and restores the tunnel before returning. Kernel backends and sessions
+// with active peer handshakes refuse to restart the tunnel and return
+// ErrListenPortProbeDisallowed so callers can fall back to an ephemeral STUN
+// probe without interrupting traffic. Userspace sessions should use
 // ProbeMappedAddress instead to avoid interrupting traffic.
 func (runner *managedRunner) ProbeListenPort(ctx context.Context, probe func(context.Context, int) (netip.AddrPort, error)) (netip.AddrPort, error) {
 	runner.mu.Lock()
@@ -52,16 +61,23 @@ func (runner *managedRunner) ProbeListenPort(ctx context.Context, probe func(con
 	if runner.backend == nil || runner.session == nil {
 		return netip.AddrPort{}, errors.New("managed WireGuard session is unavailable")
 	}
+	if platform.DescribeBackend(runner.backend).WireGuardEngine == "kernel" {
+		return netip.AddrPort{}, ErrListenPortProbeDisallowed
+	}
 	if probe == nil {
 		return netip.AddrPort{}, errors.New("listen-port probe is required")
 	}
 	if err := runner.ensureSessionLocked(ctx); err != nil {
 		return netip.AddrPort{}, err
 	}
-	desired, err := runner.preserveLiveEndpointsLocked(ctx)
+	snapshot, err := runner.observeSnapshotLocked(ctx, runner.session.Snapshot)
 	if err != nil {
 		return netip.AddrPort{}, err
 	}
+	if hasActivePeerHandshake(snapshot) {
+		return netip.AddrPort{}, ErrListenPortProbeDisallowed
+	}
+	desired := runner.preserveLiveEndpointsFromSnapshotLocked(snapshot)
 	port := desired.Config.Interface.ListenPort
 	if port < 1 || port > 65535 {
 		return netip.AddrPort{}, errors.New("managed WireGuard listen port is invalid")
@@ -119,12 +135,28 @@ func (runner *managedRunner) startProbeReplacement(desired platform.Desired) (pl
 	return session, nil
 }
 
+func hasActivePeerHandshake(snapshot platform.Snapshot) bool {
+	for _, peer := range snapshot.Peers {
+		if peer.PathHealth != nil && peer.PathHealth.State == "healthy" {
+			return true
+		}
+		if !peer.LastHandshake.IsZero() && (peer.PathHealth == nil || peer.PathHealth.State != "degraded") {
+			return true
+		}
+	}
+	return false
+}
+
 func (runner *managedRunner) preserveLiveEndpointsLocked(ctx context.Context) (platform.Desired, error) {
-	desired := runner.withRecoveredEndpoints(runner.currentDesired)
 	snapshot, err := runner.session.Snapshot(ctx)
 	if err != nil {
 		return platform.Desired{}, err
 	}
+	return runner.preserveLiveEndpointsFromSnapshotLocked(snapshot), nil
+}
+
+func (runner *managedRunner) preserveLiveEndpointsFromSnapshotLocked(snapshot platform.Snapshot) platform.Desired {
+	desired := runner.withRecoveredEndpoints(runner.currentDesired)
 	liveEndpoints := make(map[string]string, len(snapshot.Peers))
 	for _, peer := range snapshot.Peers {
 		endpoint, err := netip.ParseAddrPort(peer.Endpoint)
@@ -143,7 +175,7 @@ func (runner *managedRunner) preserveLiveEndpointsLocked(ctx context.Context) (p
 		}
 	}
 	if err := config.Validate(desired.Config, runtime.GOOS); err != nil {
-		return runner.withRecoveredEndpoints(runner.currentDesired), nil
+		return runner.withRecoveredEndpoints(runner.currentDesired)
 	}
 	if runner.recovered == nil {
 		runner.recovered = make(map[string]recoveredEndpoint)
@@ -158,7 +190,7 @@ func (runner *managedRunner) preserveLiveEndpointsLocked(ctx context.Context) (p
 		}
 		runner.recovered[peer.PublicKey] = recoveredEndpoint{configured: configuredEndpoint, verified: peer.Endpoint}
 	}
-	return desired, nil
+	return desired
 }
 
 func (runner *managedRunner) SetHealthGrace(grace time.Duration) {
@@ -213,6 +245,8 @@ type recoveryProbe struct {
 	initialRxBytes   uint64
 	initialEndpoint  string
 	startedAt        time.Time
+	alreadyHealthy   bool
+	healthyHandshake time.Time
 }
 
 type verifiedPath struct {
@@ -227,9 +261,17 @@ func (runner *managedRunner) Recover(ctx context.Context, offers []RecoveryPeer)
 		return nil, err
 	}
 	verified := make(map[string]verifiedPath)
+	for key, probe := range probes {
+		if probe.alreadyHealthy && probe.initialEndpoint != "" {
+			verified[key] = verifiedPath{endpoint: probe.initialEndpoint, handshake: probe.healthyHandshake}
+		}
+	}
 	defer func() {
 		results, err = runner.finishRecovery(base, probes, verified, ctx.Err())
 	}()
+	if len(verified) == len(probes) {
+		return nil, nil
+	}
 	for ctx.Err() == nil {
 		for _, probe := range probes {
 			if verified[probe.publicKey].endpoint == "" {
@@ -340,12 +382,19 @@ func (runner *managedRunner) beginRecovery(ctx context.Context, offers []Recover
 		if !ok || !running || !valid {
 			continue
 		}
+		alreadyHealthy := current.PathHealth != nil && current.PathHealth.State == "healthy" &&
+			current.Endpoint != "" && !current.PathHealth.LastVerifiedHandshake.IsZero()
 		if offer.Endpoint != "" && (current.PathHealth == nil || current.PathHealth.State != "healthy") {
 			next.Config.Peers[i].Endpoint = offer.Endpoint
+		}
+		var healthyHandshake time.Time
+		if alreadyHealthy {
+			healthyHandshake = current.PathHealth.LastVerifiedHandshake
 		}
 		probes[peer.PublicKey] = recoveryProbe{
 			RecoveryPeer: offer, publicKey: peer.PublicKey, destination: destination, initialEndpoint: current.Endpoint,
 			initialHandshake: current.LastHandshake, initialRxBytes: current.ReceivedBytes,
+			alreadyHealthy: alreadyHealthy, healthyHandshake: healthyHandshake,
 		}
 	}
 	if len(probes) == 0 {
