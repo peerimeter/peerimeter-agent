@@ -17,6 +17,21 @@ const JournalFilename = ".update-journal.json"
 
 const UpdateLockFilename = ".update.lock"
 
+type RollbackCompleteError struct{ Cause error }
+
+func (failure *RollbackCompleteError) Error() string {
+	return fmt.Sprintf("%v; previous program files were restored", failure.Cause)
+}
+
+func (failure *RollbackCompleteError) Unwrap() error { return failure.Cause }
+
+func rollbackResult(cause, rollbackErr error) error {
+	if rollbackErr != nil {
+		return errors.Join(cause, rollbackErr)
+	}
+	return &RollbackCompleteError{Cause: cause}
+}
+
 // LockUpdate owns an update transaction across inventory-lock release windows
 // such as service restart and readiness verification.
 func LockUpdate(inv installstate.Inventory) (io.Closer, error) {
@@ -114,12 +129,12 @@ func Apply(inv installstate.Inventory, packageFiles map[string][]byte) (map[stri
 	}
 	for _, f := range j.Files {
 		if err := replaceFile(f.Stage, f.Path); err != nil {
-			return nil, nil, nil, errors.Join(fmt.Errorf("replace installed %s: %w", f.Name, err), rollback())
+			return nil, nil, nil, rollbackResult(fmt.Errorf("replace installed %s: %w", f.Name, err), rollback())
 		}
 	}
 	for _, f := range j.Files {
 		if err := installstate.CheckFile(f.Path); err != nil {
-			return nil, nil, nil, errors.Join(err, rollback())
+			return nil, nil, nil, rollbackResult(err, rollback())
 		}
 	}
 	commit := func() error {
