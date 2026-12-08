@@ -99,6 +99,13 @@ func rollbackMustWaitForRecovery(err error) bool {
 	return errors.As(err, &failure) && failure.rollbackPending
 }
 
+func classifyUpdateRollback(cause, restoreErr error) error {
+	if restoreErr != nil {
+		return errors.Join(cause, restoreErr)
+	}
+	return &selfUpdateRolledBackError{cause: cause}
+}
+
 func restoreUpdateFiles(progress *selfUpdateProgress, dir string, rollback func() error) error {
 	lock, err := runSelfUpdateStep(progress, "Locking installation to roll back", func() (io.Closer, error) {
 		return installstate.Lock(dir)
@@ -551,6 +558,10 @@ func replaceInstalledFiles(progress *selfUpdateProgress, installDir string, snap
 
 	applied, err := runSelfUpdateStep(progress, "Replacing inventoried program files", func() (appliedUpdate, error) {
 		hashes, rollback, commit, err := selfupdate.Apply(inventory, files)
+		var rollbackComplete *selfupdate.RollbackCompleteError
+		if errors.As(err, &rollbackComplete) {
+			return appliedUpdate{}, &selfUpdateRolledBackError{cause: err}
+		}
 		return appliedUpdate{hashes: hashes, rollback: rollback, commit: commit}, err
 	})
 	if err != nil {
@@ -561,9 +572,9 @@ func replaceInstalledFiles(progress *selfUpdateProgress, installDir string, snap
 		return installstate.UpdateProgramHashesLocked(inventory, applied.hashes)
 	}); err != nil {
 		restoreErr := applied.rollback()
-		_ = lock.Close()
-		cause := errors.Join(fmt.Errorf("record updated program hashes: %w", err), restoreErr)
-		return installstate.Inventory{}, appliedUpdate{}, cause
+		closeErr := lock.Close()
+		cause := errors.Join(fmt.Errorf("record updated program hashes: %w", err), closeErr)
+		return installstate.Inventory{}, appliedUpdate{}, classifyUpdateRollback(cause, restoreErr)
 	}
 	if err := lock.Close(); err != nil {
 		return inventory, applied, err

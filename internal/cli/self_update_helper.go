@@ -463,7 +463,8 @@ func applyHelperUpdateWithRetry(ctx context.Context, installDir string, manifest
 					cause := errors.Join(fmt.Errorf("record updated program hashes: %w", err), restoreErr)
 					return fail(windowsHelperRecoveryPending(cause))
 				}
-				return fail(errors.Join(fmt.Errorf("record updated program hashes: %w", err), restoreErr))
+				cause := classifyUpdateRollback(fmt.Errorf("record updated program hashes: %w", err), nil)
+				return fail(errors.Join(errWindowsHelperReplacementFailed, cause))
 			}
 			return newHashes, rollback, commit, lock, nil
 		}

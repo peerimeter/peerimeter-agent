@@ -79,6 +79,18 @@ func TestApplyUpdatesOnlyInventoryFilesAndCanRollback(t *testing.T) {
 	}
 }
 
+func TestRollbackResultDistinguishesSuccessfulRestoration(t *testing.T) {
+	cause := errors.New("replacement failed")
+	rollbackErr := errors.New("restore failed")
+	var restored *RollbackCompleteError
+	if err := rollbackResult(cause, nil); !errors.As(err, &restored) || !errors.Is(err, cause) {
+		t.Fatalf("successful rollback result = %v", err)
+	}
+	if err := rollbackResult(cause, rollbackErr); !errors.Is(err, rollbackErr) || errors.As(err, &restored) {
+		t.Fatalf("failed rollback result = %v", err)
+	}
+}
+
 func TestApplyAndRollbackPreservesInventoryWithPmaSymlink(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows installs pma.cmd as a wrapper")
