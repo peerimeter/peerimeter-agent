@@ -428,6 +428,10 @@ func (runner *managedRunner) beginRecovery(ctx context.Context, offers []Recover
 			// Counters can increase on the previous endpoint before Reconcile
 			// installs the candidate, so only count traffic after this snapshot.
 			probe.initialRxBytes = peer.ReceivedBytes
+			if probe.alreadyHealthy && (peer.Endpoint != probe.initialEndpoint || !peer.LastHandshake.Equal(probe.healthyHandshake)) {
+				probe.alreadyHealthy = false
+				probe.healthyHandshake = time.Time{}
+			}
 			probes[peer.PublicKey] = probe
 		}
 	}
