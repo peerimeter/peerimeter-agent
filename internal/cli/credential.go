@@ -108,7 +108,7 @@ func renewCLICredential(ctx context.Context, app *application, networkID string,
 		pending.NetworkIDs = append([]string(nil), rotation.NetworkIDs...)
 		pending.Completed = true
 		if err := savePendingCLICredentialRotation(pendingPath, pending); err != nil {
-			return errors.New("credential rotated, but its local recovery record could not be updated")
+			return fmt.Errorf("credential rotated, but its local recovery record could not be updated; retrying with the same renewal record will recover the result: %w", err)
 		}
 	}
 	networkIDs := append([]string(nil), pending.NetworkIDs...)
