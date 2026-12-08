@@ -106,7 +106,11 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 			return serviceapi.RegisteredNode{}, errors.New("STUN returned an invalid endpoint")
 		}
 		port := endpointCandidatePort(candidate, previous.PublicEndpoint, desired.Interface.ListenPort, underlay.Addresses)
-		candidate.WireGuardEndpoint = netip.AddrPortFrom(endpoint.Addr(), port).String()
+		resolved := netip.AddrPortFrom(endpoint.Addr(), port).String()
+		if candidate.WireGuardEndpoint == "" {
+			candidate.Endpoint = resolved
+		}
+		candidate.WireGuardEndpoint = resolved
 	}
 	revocationKey := ""
 	_, keyStatErr := os.Lstat(options.revocationKeyFile)

@@ -566,12 +566,7 @@ func (loop *daemonRecovery) runOffers(ctx context.Context, plan serviceapi.Recov
 func shouldSkipHealthyOffer(snapshot platform.Snapshot, offer serviceapi.RecoveryOffer) bool {
 	for _, peer := range snapshot.Peers {
 		if peer.Name == offer.PeerID {
-			if peer.PathHealth == nil || peer.PathHealth.State != "healthy" {
-				return false
-			}
-			// Participate in coordinated recovery when the peer advertises a
-			// different endpoint than the currently healthy path.
-			return offer.PeerEndpoint == "" || offer.PeerEndpoint == peer.Endpoint
+			return peer.PathHealth != nil && peer.PathHealth.State == "healthy"
 		}
 	}
 	return false
@@ -607,6 +602,31 @@ func validRecoveryOffer(offer serviceapi.RecoveryOffer, now time.Time) bool {
 }
 
 func (loop *daemonRecovery) refreshCandidate(ctx context.Context, snapshot platform.Snapshot, now time.Time) {
+	loop.refreshCandidateWith(ctx, snapshot, now,
+		func(ctx context.Context, port int) (netip.AddrPort, error) {
+			mapped, err := stunprobe.ProbeContext(ctx, port, "")
+			if err != nil {
+				return netip.AddrPort{}, err
+			}
+			return netip.ParseAddrPort(mapped.MappedAddress)
+		},
+		func(ctx context.Context) (netip.AddrPort, error) {
+			mapped, err := stunprobe.ProbeContext(ctx, 0, "")
+			if err != nil {
+				return netip.AddrPort{}, err
+			}
+			return netip.ParseAddrPort(mapped.MappedAddress)
+		},
+	)
+}
+
+func (loop *daemonRecovery) refreshCandidateWith(
+	ctx context.Context,
+	snapshot platform.Snapshot,
+	now time.Time,
+	probeListenPort func(context.Context, int) (netip.AddrPort, error),
+	probeEphemeral func(context.Context) (netip.AddrPort, error),
+) {
 	underlay, err := discovery.PrimaryUnderlay(ctx)
 	if err != nil {
 		return
@@ -647,26 +667,29 @@ func (loop *daemonRecovery) refreshCandidate(ctx context.Context, snapshot platf
 	refresh, cancel := context.WithTimeout(serviceapi.WithSyncID(ctx, correlation), 30*time.Second)
 	defer cancel()
 	var mapped string
+	var wireGuardEndpoint string
 	var probeErr error
 	activeSocket := false
+	ephemeral := false
 	mapped = loop.lastWireGuardEndpoint
+	wireGuardEndpoint = loop.lastWireGuardEndpoint
 	needsListenPortProbe := loop.forceListenPortProbe || !endpointAddress(mapped).IsValid() ||
 		now.Sub(loop.lastListenPortProbe) >= listenPortProbeInterval
 	if needsListenPortProbe {
-		var mappedAddress netip.AddrPort
-		mappedAddress, activeSocket, probeErr = probeWireGuardMapping(refresh, loop.runner,
-			func(ctx context.Context, port int) (netip.AddrPort, error) {
-				mapped, err := stunprobe.ProbeContext(ctx, port, "")
-				if err != nil {
-					return netip.AddrPort{}, err
-				}
-				return netip.ParseAddrPort(mapped.MappedAddress)
-			})
-		if probeErr == nil && mappedAddress.IsValid() {
-			mapped = mappedAddress.String()
-			loop.lastWireGuardEndpoint = mapped
-			loop.lastListenPortProbe = time.Now()
-			loop.forceListenPortProbe = false
+		var probeResult mappedEndpointProbe
+		probeResult, probeErr = probeWireGuardMapping(refresh, loop.runner, probeListenPort, probeEphemeral)
+		activeSocket = probeResult.activeSocket
+		ephemeral = probeResult.ephemeral
+		if probeErr == nil && probeResult.endpoint.IsValid() {
+			mapped = probeResult.endpoint.String()
+			if ephemeral {
+				wireGuardEndpoint = ""
+			} else {
+				wireGuardEndpoint = mapped
+				loop.lastWireGuardEndpoint = mapped
+				loop.lastListenPortProbe = time.Now()
+				loop.forceListenPortProbe = false
+			}
 		}
 	} else if !loop.pendingEndpointRefresh && !degraded {
 		return
@@ -679,15 +702,35 @@ func (loop *daemonRecovery) refreshCandidate(ctx context.Context, snapshot platf
 		if activeSocket {
 			source = "wireguard_socket_stun"
 		}
-		candidate := &serviceapi.EndpointCandidate{Endpoint: mapped, WireGuardEndpoint: mapped, Source: source, ObservedAt: time.Now().UTC()}
-		_, err = registerManagedEndpoint(managedRegistrationOptions{ctx: refresh, client: loop.client, networkID: loop.networkID, nodeID: loop.nodeID, publicKey: snapshot.PublicKey, underlay: underlay, desired: loop.runner.Config(), candidate: candidate, revocationKeyFile: loop.revocationKeyFile, hostsFileManaged: loop.hostsFileManaged, backend: loop.backend, authType: loop.authType, cliDeviceID: loop.cliDeviceID, agentUpdateSupported: loop.agentUpdateSupported})
+		candidate := &serviceapi.EndpointCandidate{Endpoint: mapped, WireGuardEndpoint: wireGuardEndpoint, Source: source, ObservedAt: time.Now().UTC()}
+		updated, regErr := registerManagedEndpoint(managedRegistrationOptions{ctx: refresh, client: loop.client, networkID: loop.networkID, nodeID: loop.nodeID, publicKey: snapshot.PublicKey, underlay: underlay, desired: loop.runner.Config(), candidate: candidate, revocationKeyFile: loop.revocationKeyFile, hostsFileManaged: loop.hostsFileManaged, backend: loop.backend, authType: loop.authType, cliDeviceID: loop.cliDeviceID, agentUpdateSupported: loop.agentUpdateSupported})
+		err = regErr
 		if err == nil {
 			result = "candidate_registered"
+			if updated.EndpointCandidate != nil && updated.EndpointCandidate.WireGuardEndpoint != "" {
+				loop.lastWireGuardEndpoint = updated.EndpointCandidate.WireGuardEndpoint
+			} else if candidate.WireGuardEndpoint != "" {
+				loop.lastWireGuardEndpoint = candidate.WireGuardEndpoint
+			}
+			if ephemeral {
+				loop.lastListenPortProbe = time.Now()
+				loop.forceListenPortProbe = false
+			}
 			loop.lastPublicIP = endpointAddress(mapped)
 			loop.pendingEndpointRefresh = false
 			loop.pendingUnderlay = false
 		} else if errors.Is(err, errServiceRetainedCandidate) {
 			result = "candidate_retained"
+			if candidate.WireGuardEndpoint != "" {
+				loop.lastWireGuardEndpoint = candidate.WireGuardEndpoint
+			}
+			if ephemeral {
+				loop.lastListenPortProbe = time.Now()
+				loop.forceListenPortProbe = false
+			}
+			loop.lastPublicIP = endpointAddress(mapped)
+			loop.pendingEndpointRefresh = false
+			loop.pendingUnderlay = false
 		}
 	} else if loop.pendingUnderlay {
 		if _, regErr := registerManagedEndpoint(managedRegistrationOptions{ctx: refresh, client: loop.client, networkID: loop.networkID, nodeID: loop.nodeID, publicKey: snapshot.PublicKey, underlay: underlay, desired: loop.runner.Config(), revocationKeyFile: loop.revocationKeyFile, hostsFileManaged: loop.hostsFileManaged, backend: loop.backend, authType: loop.authType, cliDeviceID: loop.cliDeviceID, agentUpdateSupported: loop.agentUpdateSupported}); regErr == nil {
@@ -710,29 +753,46 @@ func (loop *daemonRecovery) refreshCandidate(ctx context.Context, snapshot platf
 	slog.Info("endpoint candidate registered", "network_id", loop.networkID)
 }
 
-func probeWireGuardMapping(ctx context.Context, runner agent.RecoveryRuntime, probeListenPort func(context.Context, int) (netip.AddrPort, error)) (netip.AddrPort, bool, error) {
+type mappedEndpointProbe struct {
+	endpoint     netip.AddrPort
+	activeSocket bool
+	ephemeral    bool
+}
+
+func probeWireGuardMapping(
+	ctx context.Context,
+	runner agent.RecoveryRuntime,
+	probeListenPort func(context.Context, int) (netip.AddrPort, error),
+	probeEphemeral func(context.Context) (netip.AddrPort, error),
+) (mappedEndpointProbe, error) {
 	var lastErr error
 	for _, server := range stunprobe.DefaultServers {
 		mapped, err := runner.ProbeMappedAddress(ctx, server)
 		if err == nil {
 			if !mapped.IsValid() || mapped.Port() == 0 {
-				return netip.AddrPort{}, true, errors.New("active WireGuard socket returned an invalid mapped endpoint")
+				return mappedEndpointProbe{activeSocket: true}, errors.New("active WireGuard socket returned an invalid mapped endpoint")
 			}
-			return mapped, true, nil
+			return mappedEndpointProbe{endpoint: mapped, activeSocket: true}, nil
 		}
 		if errors.Is(err, platform.ErrMappedEndpointProbeUnavailable) {
-			if probeListenPort == nil {
-				return netip.AddrPort{}, false, err
+			if probeListenPort != nil {
+				mapped, probeErr := runner.ProbeListenPort(ctx, probeListenPort)
+				if !errors.Is(probeErr, agent.ErrListenPortProbeDisallowed) {
+					return mappedEndpointProbe{endpoint: mapped}, probeErr
+				}
 			}
-			mapped, probeErr := runner.ProbeListenPort(ctx, probeListenPort)
-			return mapped, false, probeErr
+			if probeEphemeral == nil {
+				return mappedEndpointProbe{}, err
+			}
+			mapped, probeErr := probeEphemeral(ctx)
+			return mappedEndpointProbe{endpoint: mapped, ephemeral: true}, probeErr
 		}
 		if ctx.Err() != nil {
-			return netip.AddrPort{}, false, ctx.Err()
+			return mappedEndpointProbe{}, ctx.Err()
 		}
 		lastErr = err
 	}
-	return netip.AddrPort{}, false, lastErr
+	return mappedEndpointProbe{}, lastErr
 }
 
 func (loop *daemonRecovery) audit(ctx context.Context, events []serviceapi.AuditEvent) bool {

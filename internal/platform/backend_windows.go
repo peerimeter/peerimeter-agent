@@ -36,7 +36,7 @@ type nativeBackend struct{}
 type windowsUserspaceBackend struct{}
 
 func (nativeBackend) RuntimeDescription() BackendDescription {
-	return BackendDescription{Name: "windows-wireguardnt", WireGuardEngine: "kernel", STUNSocket: "listen-port-probe"}
+	return BackendDescription{Name: "windows-wireguardnt", WireGuardEngine: "kernel", STUNSocket: "ephemeral-port-probe"}
 }
 
 func (windowsUserspaceBackend) RuntimeDescription() BackendDescription {

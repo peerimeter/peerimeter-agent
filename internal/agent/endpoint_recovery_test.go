@@ -324,6 +324,7 @@ type listenPortProbeBackend struct {
 	starts    int
 	failStart bool
 	failClose bool
+	peers     []platform.PeerState
 }
 
 func (*listenPortProbeBackend) Inspect(context.Context) (platform.Snapshot, error) {
@@ -347,7 +348,7 @@ func (backend *listenPortProbeBackend) Start(ctx context.Context, desired platfo
 	backend.failClose = false
 	return &listenPortProbeSession{
 		listener: listener, port: desired.Config.Interface.ListenPort,
-		closeErr: closeErr,
+		closeErr: closeErr, peers: backend.peers,
 	}, nil
 }
 
@@ -355,11 +356,12 @@ type listenPortProbeSession struct {
 	listener *net.UDPConn
 	port     int
 	closeErr bool
+	peers    []platform.PeerState
 }
 
 func (session *listenPortProbeSession) Reconcile(context.Context, platform.Desired) error { return nil }
 func (session *listenPortProbeSession) Snapshot(context.Context) (platform.Snapshot, error) {
-	return platform.Snapshot{State: "running", ListenPort: session.port}, nil
+	return platform.Snapshot{State: "running", ListenPort: session.port, Peers: session.peers}, nil
 }
 func (session *listenPortProbeSession) Close(context.Context) error {
 	err := session.listener.Close()
@@ -442,6 +444,108 @@ func TestEndpointRecoveryCommitsOnlyVerifiedRuntimePath(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestProbeListenPortRefusesKernelBackend(t *testing.T) {
+	port := availableAgentUDPPort(t)
+	desired := probeDesired(port)
+	backend := &kernelProbeBackend{}
+	initial, err := backend.Start(context.Background(), desired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &managedRunner{backend: backend, session: initial, currentDesired: desired, desired: desired}
+	defer runner.closeSession(context.Background())
+
+	probeCalled := false
+	_, err = runner.ProbeListenPort(context.Background(), func(context.Context, int) (netip.AddrPort, error) {
+		probeCalled = true
+		return netip.MustParseAddrPort("203.0.113.1:51820"), nil
+	})
+	if !errors.Is(err, ErrListenPortProbeDisallowed) {
+		t.Fatalf("ProbeListenPort() error = %v, want ErrListenPortProbeDisallowed", err)
+	}
+	if probeCalled || backend.starts != 1 || runner.session != initial || runner.sessionNeedsRestart {
+		t.Fatalf("kernel backend restarted tunnel: probeCalled=%t starts=%d sameSession=%t restartNeeded=%t",
+			probeCalled, backend.starts, runner.session == initial, runner.sessionNeedsRestart)
+	}
+}
+
+func TestProbeListenPortRefusesRestartWhenPeerHasActiveHandshake(t *testing.T) {
+	port := availableAgentUDPPort(t)
+	desired := probeDesired(port)
+	backend := &listenPortProbeBackend{
+		peers: []platform.PeerState{{
+			PublicKey:     "peer-key",
+			Endpoint:      "198.51.100.2:51820",
+			LastHandshake: time.Now().UTC().Add(-10 * time.Second),
+		}},
+	}
+	initial := startListenPortProbeSession(t, backend, &desired)
+	runner := &managedRunner{backend: backend, session: initial, currentDesired: desired, desired: desired}
+	defer runner.closeSession(context.Background())
+
+	probeCalled := false
+	_, err := runner.ProbeListenPort(context.Background(), func(context.Context, int) (netip.AddrPort, error) {
+		probeCalled = true
+		return netip.MustParseAddrPort("203.0.113.1:51820"), nil
+	})
+	if !errors.Is(err, ErrListenPortProbeDisallowed) {
+		t.Fatalf("ProbeListenPort() error = %v, want ErrListenPortProbeDisallowed", err)
+	}
+	if probeCalled || backend.starts != 1 || runner.session != initial || runner.sessionNeedsRestart {
+		t.Fatalf("tunnel restarted despite active peer handshake: probeCalled=%t starts=%d sameSession=%t restartNeeded=%t",
+			probeCalled, backend.starts, runner.session == initial, runner.sessionNeedsRestart)
+	}
+}
+
+func TestEndpointRecoveryImmediatelyVerifiesAlreadyHealthyPeer(t *testing.T) {
+	const current = "198.51.100.2:64001"
+	const offered = "198.51.100.2:51820"
+	key := [32]byte{5, 6, 7, 8}
+	publicKey := base64.StdEncoding.EncodeToString(key[:])
+	handshake := time.Now().UTC().Add(-15 * time.Second)
+	desired := platform.Desired{Config: config.Config{
+		Version: 1, Mode: "static", Network: config.Network{ID: "mesh", Name: "Mesh"},
+		Interface: config.Interface{PrivateKeyFile: "test.key", ListenPort: 51820, Address: []string{"10.216.254.1/32"}},
+		Peers:     []config.Peer{{Name: "other", PublicKey: publicKey, Endpoint: current, AllowedIPs: []string{"10.216.254.2/32"}}},
+	}}
+	session := &recoverySession{
+		state: "running",
+		peer:  platform.PeerState{PublicKey: publicKey, Endpoint: current, LastHandshake: handshake},
+	}
+	runner := &managedRunner{
+		session: session, currentDesired: desired, desired: desired,
+		peerHealth: peerHealthTracker{
+			listenPort: 51820,
+			peers: map[string]peerObservation{
+				publicKey: {
+					previous:      session.peer,
+					sampleTime:    snapshotTime{started: time.Now().Add(-2 * time.Second), completed: time.Now().Add(-2 * time.Second)},
+					endpointSince: time.Now().Add(-time.Minute),
+					verifiedAt:    handshake,
+				},
+			},
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	reports, err := runner.Recover(ctx, []RecoveryPeer{{Name: "other", Endpoint: offered, AttemptID: "probe"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := reports["other"]
+	if result.Result != "verified" || result.Endpoint != current || !result.Handshake.Equal(handshake) {
+		t.Fatalf("healthy peer recovery result = %+v, want verified on %s", result, current)
+	}
+}
+
+type kernelProbeBackend struct {
+	listenPortProbeBackend
+}
+
+func (*kernelProbeBackend) RuntimeDescription() platform.BackendDescription {
+	return platform.BackendDescription{Name: "linux-kernel", WireGuardEngine: "kernel", STUNSocket: "ephemeral-port-probe"}
 }
 
 func TestEndpointRecoverySerializesAgainstConfigChanges(t *testing.T) {

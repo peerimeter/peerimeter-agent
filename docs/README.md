@@ -652,12 +652,14 @@ A changed primary interface or address set, a public-IP change, startup, or a
 `degraded` path can trigger an endpoint refresh. A low-impact STUN check on an
 ephemeral port runs about every five minutes, with jitter, to detect public-IP
 changes. For a refreshed candidate, userspace mode probes through the active
-WireGuard UDP socket. Kernel mode briefly closes the managed session, binds
-STUN to the configured WireGuard listen port, then restarts the tunnel before
-registration. That restart interrupts traffic. Both modes register the
-measured endpoint as the WireGuard endpoint; the existing advertised endpoint
-remains available as fallback. The daemon refreshes the listen-port mapping at
-startup and at least every ten minutes while recovery remains active. After
+WireGuard UDP socket. Kernel mode never closes or restarts the WireGuard
+interface; instead it uses an ephemeral-port STUN probe and registers the
+discovered public address with the configured WireGuard listen port (or prior
+public endpoint port). Non-kernel listen-port probing also skips tunnel restart
+and falls back to ephemeral-port STUN whenever any peer has an active
+handshake. The existing advertised endpoint remains available as fallback. The
+daemon refreshes the candidate at startup and at least every ten minutes while
+recovery remains active. After
 three failed refresh attempts it waits ten minutes before trying again, and
 waits at least two minutes, plus jitter, between attempts. STUN does not
 guarantee that destination-dependent NATs will use the same mapping for a peer.
@@ -667,9 +669,9 @@ up to 35 seconds if it joins the window in time. Offers with time remaining
 are grouped when possible. During an attempt
 the agent sends small UDP packets to the peer's tunnel address over the
 existing WireGuard interface. A new authenticated WireGuard handshake
-verifies the path. Fresh same-endpoint offers for peers that are already
-`healthy` locally are skipped so one degraded peer does not re-probe healthy
-peers; a degraded peer behind an expired asymmetric NAT mapping without
+verifies the path. Fresh offers for peers that are already `healthy` locally
+are skipped so one degraded peer does not re-probe healthy peers; a degraded
+peer behind an expired asymmetric NAT mapping without
 keepalive may remain degraded until traffic resumes or the local verification
 window expires. The agent restores the earlier endpoint after an unverified
 attempt. A verified endpoint stays active in memory while the corresponding

@@ -21,24 +21,51 @@ import (
 func TestKernelProbeUnavailableUsesListenPortFallback(t *testing.T) {
 	want := netip.MustParseAddrPort("198.51.100.10:64001")
 	runner := &endpointProbeRuntimeStub{mappedErr: platform.ErrMappedEndpointProbeUnavailable}
-	got, activeSocket, err := probeWireGuardMapping(context.Background(), runner, func(_ context.Context, port int) (netip.AddrPort, error) {
+	got, err := probeWireGuardMapping(context.Background(), runner, func(_ context.Context, port int) (netip.AddrPort, error) {
 		if port != 51820 {
 			t.Fatalf("listen-port fallback received port %d, want configured port 51820", port)
 		}
+		return want, nil
+	}, func(context.Context) (netip.AddrPort, error) {
+		t.Fatal("ephemeral fallback should not run when listen-port probe succeeds")
+		return netip.AddrPort{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.endpoint != want || got.activeSocket || got.ephemeral || runner.listenPortCalls != 1 || runner.activeCalls != 1 {
+		t.Fatalf("fallback result=%+v listenPortCalls=%d activeCalls=%d", got, runner.listenPortCalls, runner.activeCalls)
+	}
+}
+
+func TestDisallowedListenPortProbeFallsBackToEphemeralSTUN(t *testing.T) {
+	want := netip.MustParseAddrPort("198.51.100.10:54321")
+	runner := &endpointProbeRuntimeStub{
+		mappedErr:     platform.ErrMappedEndpointProbeUnavailable,
+		listenPortErr: agent.ErrListenPortProbeDisallowed,
+	}
+	ephemeralCalls := 0
+	got, err := probeWireGuardMapping(context.Background(), runner, func(context.Context, int) (netip.AddrPort, error) {
+		t.Fatal("listen-port probe callback should not run when disallowed")
+		return netip.AddrPort{}, nil
+	}, func(context.Context) (netip.AddrPort, error) {
+		ephemeralCalls++
 		return want, nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != want || activeSocket || runner.listenPortCalls != 1 || runner.activeCalls != 1 {
-		t.Fatalf("fallback result=%s activeSocket=%v listenPortCalls=%d activeCalls=%d", got, activeSocket, runner.listenPortCalls, runner.activeCalls)
+	if got.endpoint != want || got.activeSocket || !got.ephemeral || ephemeralCalls != 1 || runner.listenPortCalls != 1 {
+		t.Fatalf("ephemeral fallback result=%+v ephemeralCalls=%d listenPortCalls=%d", got, ephemeralCalls, runner.listenPortCalls)
 	}
 }
 
 type endpointProbeRuntimeStub struct {
 	mappedErr       error
+	listenPortErr   error
 	activeCalls     int
 	listenPortCalls int
+	cfg             config.Config
 }
 
 func (runner *endpointProbeRuntimeStub) SetHealthGrace(time.Duration) {}
@@ -51,21 +78,27 @@ func (runner *endpointProbeRuntimeStub) ProbeMappedAddress(context.Context, stri
 }
 func (runner *endpointProbeRuntimeStub) ProbeListenPort(ctx context.Context, probe func(context.Context, int) (netip.AddrPort, error)) (netip.AddrPort, error) {
 	runner.listenPortCalls++
+	if runner.listenPortErr != nil {
+		return netip.AddrPort{}, runner.listenPortErr
+	}
 	return probe(ctx, 51820)
 }
-func (*endpointProbeRuntimeStub) Config() config.Config { return config.Config{} }
+func (runner *endpointProbeRuntimeStub) Config() config.Config { return runner.cfg }
 func (*endpointProbeRuntimeStub) Recover(context.Context, []agent.RecoveryPeer) (map[string]platform.PeerRecovery, error) {
 	return nil, nil
 }
 
 func TestActiveSocketProbeDoesNotUseKernelFallbackForSTUNFailure(t *testing.T) {
 	runner := &endpointProbeRuntimeStub{mappedErr: errors.New("STUN server timed out")}
-	_, activeSocket, err := probeWireGuardMapping(context.Background(), runner, func(context.Context, int) (netip.AddrPort, error) {
+	got, err := probeWireGuardMapping(context.Background(), runner, func(context.Context, int) (netip.AddrPort, error) {
 		t.Fatal("kernel fallback was used after a real active-socket probe failure")
 		return netip.AddrPort{}, nil
+	}, func(context.Context) (netip.AddrPort, error) {
+		t.Fatal("ephemeral fallback was used after a real active-socket probe failure")
+		return netip.AddrPort{}, nil
 	})
-	if err == nil || activeSocket || runner.listenPortCalls != 0 || runner.activeCalls != len(stunprobe.DefaultServers) {
-		t.Fatalf("probe result activeSocket=%v error=%v listenPortCalls=%d activeCalls=%d", activeSocket, err, runner.listenPortCalls, runner.activeCalls)
+	if err == nil || got.activeSocket || runner.listenPortCalls != 0 || runner.activeCalls != len(stunprobe.DefaultServers) {
+		t.Fatalf("probe result=%+v error=%v listenPortCalls=%d activeCalls=%d", got, err, runner.listenPortCalls, runner.activeCalls)
 	}
 }
 
@@ -423,11 +456,14 @@ func TestRunOffersSkipsHealthyPeersOnFreshOffers(t *testing.T) {
 	}
 	runtime.recoverPeers = nil
 	loop.nextAttempt = time.Time{}
-	if !loop.runOffers(context.Background(), serviceapi.RecoveryPlan{ServerTime: now, Offers: []serviceapi.RecoveryOffer{roamedOffer}}, "node-public-key") {
-		t.Fatal("healthy peer offer with changed endpoint was not processed")
+	if loop.runOffers(context.Background(), serviceapi.RecoveryPlan{ServerTime: now, Offers: []serviceapi.RecoveryOffer{roamedOffer}}, "node-public-key") {
+		t.Fatal("healthy peer offer with different advertised endpoint should still be skipped")
 	}
-	if len(runtime.recoverPeers) != 1 || runtime.recoverPeers[0] != "healthy-peer" {
-		t.Fatalf("Recover for roamed endpoint called with peers %v, want [healthy-peer]", runtime.recoverPeers)
+	if len(runtime.recoverPeers) != 0 {
+		t.Fatalf("Recover called for healthy peer with peers %v, want none", runtime.recoverPeers)
+	}
+	if _, recorded := loop.attempts["cccccccccccccccccccccccccccccccc"]; !recorded {
+		t.Fatal("skipped healthy peer offer with changed endpoint was not recorded in attempts")
 	}
 }
 
@@ -485,5 +521,113 @@ func TestAuditBatchRetriesOnlyUnsentSlices(t *testing.T) {
 	}
 	if len(received) != len(events) {
 		t.Fatalf("server received %d events, want %d (no resent slices)", len(received), len(events))
+	}
+}
+
+func TestEphemeralRefreshRetainsProbeIntentAfterTransientRegistrationFailure(t *testing.T) {
+	key := make([]byte, 32)
+	key[0] = 7
+	pubKey := base64.StdEncoding.EncodeToString(key)
+
+	var registerAttempts int
+	var registeredCandidates []serviceapi.EndpointCandidate
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/networks/network/peers":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"version":    1,
+				"network_id": "network",
+				"peers": map[string]any{
+					"node": map[string]any{
+						"version":         1,
+						"node_id":         "node",
+						"public_key":      pubKey,
+						"tunnel_address":  "10.216.254.1",
+						"public_endpoint": "198.51.100.10:51820",
+					},
+				},
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/networks/network/nodes/node/registration":
+			var body serviceapi.NodeRegistration
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode registration: %v", err)
+			}
+			registerAttempts++
+			if body.EndpointCandidate != nil {
+				registeredCandidates = append(registeredCandidates, *body.EndpointCandidate)
+			}
+			if registerAttempts == 1 {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"version":            1,
+				"node_id":            "node",
+				"tunnel_address":     "10.216.254.1",
+				"endpoint_candidate": body.EndpointCandidate,
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/networks/network/nodes/node/audit-events":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	runner := &endpointProbeRuntimeStub{
+		mappedErr:     platform.ErrMappedEndpointProbeUnavailable,
+		listenPortErr: agent.ErrListenPortProbeDisallowed,
+		cfg: config.Config{
+			Interface: config.Interface{ListenPort: 51820},
+		},
+	}
+	now := time.Now().UTC()
+	loop := daemonRecovery{
+		runner:                 runner,
+		client:                 serviceapi.New(serviceapi.JoinBundle{APIURL: server.URL, EnrollmentToken: "test-token"}),
+		networkID:              "network",
+		nodeID:                 "node",
+		lastWireGuardEndpoint:  "198.51.100.10:51820",
+		lastPublicIP:           netip.MustParseAddr("198.51.100.10"),
+		lastListenPortProbe:    now.Add(-time.Minute),
+		pendingEndpointRefresh: true,
+		forceListenPortProbe:   true,
+	}
+	ephemeralCalls := 0
+	ephemeralProbe := func(context.Context) (netip.AddrPort, error) {
+		ephemeralCalls++
+		return netip.MustParseAddrPort("203.0.113.55:54321"), nil
+	}
+	snapshot := platform.Snapshot{State: "running", PublicKey: pubKey}
+
+	// First attempt: ephemeral probe succeeds with new IP, registration fails.
+	loop.refreshCandidateWith(context.Background(), snapshot, now, nil, ephemeralProbe)
+	if !loop.pendingEndpointRefresh || !loop.forceListenPortProbe {
+		t.Fatalf("transient registration failure cleared refresh intent: pending=%t force=%t",
+			loop.pendingEndpointRefresh, loop.forceListenPortProbe)
+	}
+	if loop.lastWireGuardEndpoint != "198.51.100.10:51820" {
+		t.Fatalf("failed registration overwrote cached endpoint: %q", loop.lastWireGuardEndpoint)
+	}
+
+	// Retry within 10 minutes: must re-probe and register the new IP, not the old cached IP.
+	loop.nextRefresh = time.Time{}
+	loop.refreshCandidateWith(context.Background(), snapshot, now.Add(3*time.Minute), nil, ephemeralProbe)
+	if ephemeralCalls != 2 {
+		t.Fatalf("ephemeral probe calls = %d, want 2 across retry", ephemeralCalls)
+	}
+	if loop.pendingEndpointRefresh || loop.forceListenPortProbe {
+		t.Fatalf("successful retry did not clear refresh intent: pending=%t force=%t",
+			loop.pendingEndpointRefresh, loop.forceListenPortProbe)
+	}
+	if loop.lastWireGuardEndpoint != "203.0.113.55:51820" {
+		t.Fatalf("lastWireGuardEndpoint = %q, want 203.0.113.55:51820", loop.lastWireGuardEndpoint)
+	}
+	if len(registeredCandidates) < 2 {
+		t.Fatalf("registeredCandidates = %+v, want at least 2 attempts", registeredCandidates)
+	}
+	last := registeredCandidates[len(registeredCandidates)-1]
+	if last.Endpoint != "203.0.113.55:51820" || last.WireGuardEndpoint != "203.0.113.55:51820" {
+		t.Fatalf("retried candidate = %+v, want 203.0.113.55:51820 for both Endpoint and WireGuardEndpoint", last)
 	}
 }
