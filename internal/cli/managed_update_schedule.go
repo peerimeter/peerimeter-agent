@@ -317,6 +317,10 @@ func verifyMainHandshakeAndTeardownMaintenance(ctx context.Context, receiptPath,
 		if err := maintenance.NewTunnelManager().Stop(ctx, cfg); err != nil {
 			return errors.New("maintenance_teardown_failed")
 		}
+		if loaded, ok, err := maintStore.Load(); err == nil && ok {
+			loaded.Phase = maintenance.PhaseCompleted
+			_ = maintStore.Save(loaded)
+		}
 		return nil
 	}
 	_ = reportManagedUpdateProgress(ctx, receiptPath, helperID, "awaiting_main_handshake")
