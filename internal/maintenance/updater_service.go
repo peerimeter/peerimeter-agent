@@ -113,7 +113,11 @@ func (u *OSDetachedUpdater) Launch(ctx context.Context, opts LaunchOptions) erro
 		return nil
 
 	case "windows":
-		command := fmt.Sprintf(`"%s" maintenance run-pending --state-dir "%s"`, opts.Executable, opts.StateDir)
+		runnerExe := opts.Executable
+		if staged, stageErr := stageWindowsRunner(opts.Executable, opts.StateDir); stageErr == nil {
+			runnerExe = staged
+		}
+		command := fmt.Sprintf(`"%s" maintenance run-pending --state-dir "%s"`, runnerExe, opts.StateDir)
 		createArgs := []string{
 			"/Create",
 			"/F",
@@ -134,6 +138,21 @@ func (u *OSDetachedUpdater) Launch(ctx context.Context, opts LaunchOptions) erro
 	default:
 		return fmt.Errorf("unsupported OS %s", target)
 	}
+}
+
+func stageWindowsRunner(executable, stateDir string) (string, error) {
+	data, err := os.ReadFile(executable)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		return "", err
+	}
+	dst := filepath.Join(stateDir, "maint-runner.exe")
+	if err := os.WriteFile(dst, data, 0700); err != nil {
+		return "", err
+	}
+	return dst, nil
 }
 
 func buildDarwinUpdaterPlist(executable, stateDir string) string {

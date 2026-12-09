@@ -56,7 +56,7 @@ func newMaintenanceOrchestrator(app *application, stateDir string) *maintenance.
 		Store:   maintenance.NewStateStore(stateDir),
 		Tunnels: maintenance.NewTunnelManager(),
 		Updater: maintenance.NewDetachedUpdater(),
-		SelfUpdate: func(ctx context.Context, targetVersion, expectedSHA256 string) error {
+		SelfUpdateWithInstallDir: func(ctx context.Context, installDir, targetVersion, expectedSHA256 string) error {
 			var resultBuf bytes.Buffer
 			if err := selfUpdate(selfUpdateCommandOptions{
 				ctx:            ctx,
@@ -65,6 +65,7 @@ func newMaintenanceOrchestrator(app *application, stateDir string) *maintenance.
 				in:             app.in,
 				jsonOutput:     true,
 				yes:            true,
+				installDir:     installDir,
 				targetVersion:  targetVersion,
 				expectedDigest: expectedSHA256,
 				colorMode:      app.color,
@@ -359,6 +360,7 @@ func newMaintenanceUpdateCommand(app *application) *cobra.Command {
 				ValidationOptions: valOpts,
 				TargetVersion:     targetVersion,
 				ExpectedSHA256:    expectedSHA256,
+				InstallDir:        filepath.Dir(exe),
 				MainMeshIP:        mainMeshIP,
 				Executable:        exe,
 				SSHConnectionEnv:  os.Getenv("SSH_CONNECTION"),

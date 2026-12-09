@@ -139,6 +139,7 @@ type selfUpdateCommandOptions struct {
 	in             io.Reader
 	jsonOutput     bool
 	yes            bool
+	installDir     string
 	targetVersion  string
 	expectedDigest string
 	colorMode      string
@@ -146,11 +147,15 @@ type selfUpdateCommandOptions struct {
 
 func selfUpdate(options selfUpdateCommandOptions) error {
 	ctx, out, promptOut, in, jsonOutput, yes, targetVersion, expectedDigest, colorMode := options.ctx, options.out, options.promptOut, options.in, options.jsonOutput, options.yes, options.targetVersion, options.expectedDigest, options.colorMode
-	exe, err := os.Executable()
-	if err != nil {
-		return err
+	dir := options.installDir
+	if dir == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		dir = filepath.Dir(exe)
 	}
-	installDir, err := installstate.Canonical(filepath.Dir(exe))
+	installDir, err := installstate.Canonical(dir)
 	if err != nil {
 		return err
 	}

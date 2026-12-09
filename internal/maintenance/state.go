@@ -45,6 +45,7 @@ type PendingUpdate struct {
 	ExpectedSHA256            string     `json:"expected_sha256,omitempty"`
 	MaintenanceConfigPath     string     `json:"maintenance_config_path"`
 	InterfaceName             string     `json:"interface_name"`
+	InstallDir                string     `json:"install_dir,omitempty"`
 	MaintenanceIP             string     `json:"maintenance_ip"`
 	MainMeshIP                string     `json:"main_mesh_ip,omitempty"`
 	MaintenanceSSHConfirmedAt *time.Time `json:"maintenance_ssh_confirmed_at,omitempty"`
