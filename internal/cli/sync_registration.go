@@ -16,6 +16,7 @@ import (
 	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"github.com/peerimeter/peerimeter-agent/internal/discovery"
+	"github.com/peerimeter/peerimeter-agent/internal/local"
 	"github.com/peerimeter/peerimeter-agent/internal/maintenance"
 	"github.com/peerimeter/peerimeter-agent/internal/platform"
 	"github.com/peerimeter/peerimeter-agent/internal/revocation"
@@ -176,9 +177,18 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 			maintEndpoint = resolveMaintenanceEndpoint(ctx, maintListenPort, maintActive, candidate, previous)
 		}
 	}
+	interfaceName := desired.Interface.Name
+	if interfaceName == "" && options.revocationKeyFile != "" {
+		stateDir := filepath.Dir(filepath.Dir(options.revocationKeyFile))
+		if chosenName, chosen, choiceErr := local.ReadInterfaceChoice(stateDir, networkID); choiceErr == nil && chosen && chosenName != "" {
+			interfaceName = chosenName
+		} else if snap, snapErr := readNetworkSnapshot(ctx, filepath.Join(stateDir, "runtime", "networks", networkID)); snapErr == nil && snap.InterfaceName != "" {
+			interfaceName = snap.InterfaceName
+		}
+	}
 	registrationPayload := serviceapi.NodeRegistration{
 		Version: 1, AgentCLIVersion: Version, PublicKey: publicKey, RevocationKey: revocationKey, ListenPort: desired.Interface.ListenPort,
-		PrimaryInterface: underlay.Name, InterfaceName: desired.Interface.Name, LocalAddresses: underlay.Addresses,
+		PrimaryInterface: underlay.Name, InterfaceName: interfaceName, LocalAddresses: underlay.Addresses,
 		PublicEndpoint: previous.PublicEndpoint, EndpointCandidate: candidate,
 		OS:                       runtime.GOOS,
 		Arch:                     runtime.GOARCH,
