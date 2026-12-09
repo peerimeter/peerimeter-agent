@@ -3,7 +3,7 @@ package helperprocess
 
 import (
 	"encoding/json"
-	"os"
+	"io"
 	"os/exec"
 	"time"
 )
@@ -24,7 +24,14 @@ func WaitUntilReady(cmd *exec.Cmd, resultPath string) bool {
 	deadline := time.Now().Add(readinessTimeout)
 	for time.Now().Before(deadline) {
 		var response result
-		data, err := os.ReadFile(resultPath)
+		file, err := openResultFile(resultPath)
+		var data []byte
+		if err == nil {
+			data, err = io.ReadAll(file)
+			if closeErr := file.Close(); err == nil {
+				err = closeErr
+			}
+		}
 		if err == nil && json.Unmarshal(data, &response) == nil {
 			if response.HelperReady {
 				return true
