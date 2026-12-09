@@ -1,0 +1,371 @@
+// Package maintenance implements Phase 7.b remote-safe update orchestration
+// using an independent OS-managed maintenance WireGuard tunnel and detached
+// updater service.
+package maintenance
+
+import (
+	"bufio"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
+)
+
+const (
+	// DefaultConfigFileName is the default maintenance WireGuard config name.
+	DefaultConfigFileName = "wg-maint.conf"
+	maxConfigFileSize     = 64 * 1024
+)
+
+// PeerConfig describes one authorized administrator peer in the maintenance tunnel.
+type PeerConfig struct {
+	PublicKey           string
+	AllowedIPs          []netip.Prefix
+	Endpoint            string
+	PersistentKeepalive int
+}
+
+// Config represents an independent maintenance WireGuard configuration.
+type Config struct {
+	Path          string
+	InterfaceName string
+	PrivateKey    string
+	Addresses     []netip.Prefix
+	ListenPort    uint16
+	MTU           int
+	Peers         []PeerConfig
+}
+
+// ValidationOptions supplies optional main-agent settings to verify independence.
+type ValidationOptions struct {
+	TargetOS           string
+	TermuxPackage      string
+	MainAgentCIDRs     []netip.Prefix
+	MainAgentPublicKey string
+}
+
+// DefaultConfigPath returns the platform-default independent maintenance config path.
+func DefaultConfigPath() string {
+	return DefaultConfigPathForOS(runtime.GOOS)
+}
+
+// DefaultConfigPathForOS returns the default maintenance config path for targetOS.
+func DefaultConfigPathForOS(targetOS string) string {
+	switch targetOS {
+	case "windows":
+		base := os.Getenv("ProgramData")
+		if base == "" {
+			base = `C:\ProgramData`
+		}
+		return filepath.Join(base, "PeerimeterMaintenance", DefaultConfigFileName)
+	default:
+		return filepath.Join("/etc/peerimeter-maintenance", DefaultConfigFileName)
+	}
+}
+
+// DefaultStateDir returns the platform-default independent maintenance state directory.
+func DefaultStateDir() string {
+	return DefaultStateDirForOS(runtime.GOOS)
+}
+
+// DefaultStateDirForOS returns the default maintenance state directory for targetOS.
+func DefaultStateDirForOS(targetOS string) string {
+	switch targetOS {
+	case "windows":
+		base := os.Getenv("ProgramData")
+		if base == "" {
+			base = `C:\ProgramData`
+		}
+		return filepath.Join(base, "PeerimeterMaintenance")
+	default:
+		return "/var/lib/peerimeter-maintenance"
+	}
+}
+
+// CheckPlatformSupport verifies that the host OS supports an independent maintenance tunnel.
+func CheckPlatformSupport(targetOS, termuxPackage string) error {
+	if targetOS == "" {
+		targetOS = runtime.GOOS
+	}
+	if targetOS == "android" || strings.TrimSpace(termuxPackage) != "" {
+		return errors.New("maintenance WireGuard tunnel is unsupported on Android/Nix-on-Droid because VpnService allows only one active VPN; use independently verified LAN SSH or console access")
+	}
+	switch targetOS {
+	case "linux", "darwin", "windows":
+		return nil
+	default:
+		return fmt.Errorf("maintenance WireGuard tunnel is unsupported on %s", targetOS)
+	}
+}
+
+// LoadConfig reads and parses a standard WireGuard INI configuration file.
+func LoadConfig(path string) (Config, error) {
+	if strings.TrimSpace(path) == "" {
+		return Config{}, errors.New("maintenance config path is required")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return Config{}, fmt.Errorf("stat maintenance config %s: %w", path, err)
+	}
+	if info.Size() > maxConfigFileSize {
+		return Config{}, fmt.Errorf("maintenance config %s exceeds maximum size (%d bytes)", path, maxConfigFileSize)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, fmt.Errorf("read maintenance config %s: %w", path, err)
+	}
+	return ParseConfig(path, string(data))
+}
+
+// ParseConfig parses a WireGuard INI configuration string for the given file path.
+func ParseConfig(path, content string) (Config, error) {
+	ifaceName := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	cfg := Config{
+		Path:          path,
+		InterfaceName: ifaceName,
+	}
+	var section string
+	var currentPeer *PeerConfig
+
+	scanner := bufio.NewScanner(strings.NewReader(content))
+	lineNo := 0
+	for scanner.Scan() {
+		lineNo++
+		line := strings.TrimSpace(scanner.Text())
+		if idx := strings.IndexAny(line, "#;"); idx >= 0 {
+			line = strings.TrimSpace(line[:idx])
+		}
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			if currentPeer != nil {
+				cfg.Peers = append(cfg.Peers, *currentPeer)
+				currentPeer = nil
+			}
+			section = strings.ToLower(strings.TrimSpace(line[1 : len(line)-1]))
+			switch section {
+			case "interface":
+			case "peer":
+				currentPeer = &PeerConfig{}
+			default:
+				return Config{}, fmt.Errorf("line %d: unsupported WireGuard section [%s]", lineNo, section)
+			}
+			continue
+		}
+		key, val, ok := strings.Cut(line, "=")
+		if !ok {
+			return Config{}, fmt.Errorf("line %d: expected key = value", lineNo)
+		}
+		key = strings.ToLower(strings.TrimSpace(key))
+		val = strings.TrimSpace(val)
+		switch section {
+		case "interface":
+			if err := applyInterfaceField(&cfg, key, val, lineNo); err != nil {
+				return Config{}, err
+			}
+		case "peer":
+			if err := applyPeerField(currentPeer, key, val, lineNo); err != nil {
+				return Config{}, err
+			}
+		default:
+			return Config{}, fmt.Errorf("line %d: key %q outside [Interface] or [Peer]", lineNo, key)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return Config{}, err
+	}
+	if currentPeer != nil {
+		cfg.Peers = append(cfg.Peers, *currentPeer)
+	}
+	return cfg, nil
+}
+
+func applyInterfaceField(cfg *Config, key, val string, lineNo int) error {
+	switch key {
+	case "privatekey":
+		cfg.PrivateKey = val
+	case "address":
+		prefixes, err := parsePrefixList(val)
+		if err != nil {
+			return fmt.Errorf("line %d: invalid Address: %w", lineNo, err)
+		}
+		cfg.Addresses = append(cfg.Addresses, prefixes...)
+	case "listenport":
+		port, err := strconv.ParseUint(val, 10, 16)
+		if err != nil || port == 0 {
+			return fmt.Errorf("line %d: invalid ListenPort %q", lineNo, val)
+		}
+		cfg.ListenPort = uint16(port)
+	case "mtu":
+		mtu, err := strconv.Atoi(val)
+		if err != nil || mtu < 576 || mtu > 65535 {
+			return fmt.Errorf("line %d: invalid MTU %q", lineNo, val)
+		}
+		cfg.MTU = mtu
+	}
+	return nil
+}
+
+func applyPeerField(peer *PeerConfig, key, val string, lineNo int) error {
+	switch key {
+	case "publickey":
+		peer.PublicKey = val
+	case "allowedips":
+		prefixes, err := parsePrefixList(val)
+		if err != nil {
+			return fmt.Errorf("line %d: invalid AllowedIPs: %w", lineNo, err)
+		}
+		peer.AllowedIPs = append(peer.AllowedIPs, prefixes...)
+	case "endpoint":
+		peer.Endpoint = val
+	case "persistentkeepalive":
+		keepalive, err := strconv.Atoi(val)
+		if err != nil || keepalive < 0 {
+			return fmt.Errorf("line %d: invalid PersistentKeepalive %q", lineNo, val)
+		}
+		peer.PersistentKeepalive = keepalive
+	}
+	return nil
+}
+
+func parsePrefixList(val string) ([]netip.Prefix, error) {
+	parts := strings.Split(val, ",")
+	out := make([]netip.Prefix, 0, len(parts))
+	for _, part := range parts {
+		trimmed := strings.TrimSpace(part)
+		if trimmed == "" {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(trimmed)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, prefix)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("empty prefix list")
+	}
+	return out, nil
+}
+
+// ValidateConfig validates that the maintenance tunnel configuration is safe,
+// narrow, and independent of the main Peerimeter agent.
+func ValidateConfig(cfg Config, opts ValidationOptions) error {
+	if err := CheckPlatformSupport(opts.TargetOS, opts.TermuxPackage); err != nil {
+		return err
+	}
+	if err := validateInterfaceName(cfg.InterfaceName); err != nil {
+		return err
+	}
+	ifaceKey, err := wgtypes.ParseKey(strings.TrimSpace(cfg.PrivateKey))
+	if err != nil {
+		return errors.New("maintenance [Interface] PrivateKey must be a valid 32-byte base64 WireGuard key")
+	}
+	if opts.MainAgentPublicKey != "" && ifaceKey.PublicKey().String() == opts.MainAgentPublicKey {
+		return errors.New("maintenance [Interface] key must be independent of main agent key")
+	}
+	if len(cfg.Addresses) == 0 {
+		return errors.New("maintenance [Interface] must define at least one Address")
+	}
+	for _, addr := range cfg.Addresses {
+		if !addr.IsValid() || addr.Addr().IsUnspecified() {
+			return fmt.Errorf("invalid maintenance interface address %q", addr)
+		}
+		for _, mainCIDR := range opts.MainAgentCIDRs {
+			if addr.Overlaps(mainCIDR) {
+				return fmt.Errorf("maintenance address %s overlaps with main agent CIDR %s", addr, mainCIDR)
+			}
+		}
+	}
+	if len(cfg.Peers) == 0 {
+		return errors.New("maintenance config must define at least one [Peer]")
+	}
+	for i, peer := range cfg.Peers {
+		if !isValidWGKey(peer.PublicKey) {
+			return fmt.Errorf("maintenance [Peer] #%d PublicKey must be a valid 32-byte base64 WireGuard key", i+1)
+		}
+		if opts.MainAgentPublicKey != "" && peer.PublicKey == opts.MainAgentPublicKey {
+			return fmt.Errorf("maintenance [Peer] #%d PublicKey must be independent of main agent key", i+1)
+		}
+		if err := validateEndpoint(peer.Endpoint); err != nil {
+			return fmt.Errorf("maintenance [Peer] #%d Endpoint: %w", i+1, err)
+		}
+		epHost, _, _ := net.SplitHostPort(peer.Endpoint)
+		epAddr, epIsIP := netip.ParseAddr(epHost)
+		if len(peer.AllowedIPs) == 0 {
+			return fmt.Errorf("maintenance [Peer] #%d must define narrow AllowedIPs", i+1)
+		}
+		for _, allowed := range peer.AllowedIPs {
+			if allowed.Bits() <= 1 {
+				return fmt.Errorf("maintenance [Peer] #%d AllowedIPs %s is too broad; default and split-default routes are forbidden", i+1, allowed)
+			}
+			if epIsIP == nil && allowed.Contains(epAddr) {
+				return fmt.Errorf("maintenance [Peer] #%d AllowedIPs %s must not capture endpoint %s", i+1, allowed, epAddr)
+			}
+			for _, mainCIDR := range opts.MainAgentCIDRs {
+				if allowed.Overlaps(mainCIDR) {
+					return fmt.Errorf("maintenance [Peer] #%d AllowedIPs %s overlaps with main agent CIDR %s", i+1, allowed, mainCIDR)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// PrimaryIP returns the first configured maintenance tunnel IP address as a string.
+func (c Config) PrimaryIP() string {
+	if len(c.Addresses) == 0 {
+		return ""
+	}
+	return c.Addresses[0].Addr().String()
+}
+
+func validateInterfaceName(name string) error {
+	if name == "" || len(name) > 15 {
+		return fmt.Errorf("maintenance interface name %q must be 1..15 characters", name)
+	}
+	for _, r := range name {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
+			return fmt.Errorf("maintenance interface name %q contains invalid character %q", name, r)
+		}
+	}
+	return nil
+}
+
+func isValidWGKey(k string) bool {
+	if strings.TrimSpace(k) == "" {
+		return false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(k))
+	return err == nil && len(decoded) == 32
+}
+
+func validateEndpoint(ep string) error {
+	if strings.TrimSpace(ep) == "" {
+		return errors.New("a reachable UDP endpoint on the underlay is required")
+	}
+	host, portStr, err := net.SplitHostPort(ep)
+	if err != nil {
+		return fmt.Errorf("invalid host:port %q: %w", ep, err)
+	}
+	if strings.TrimSpace(host) == "" {
+		return errors.New("endpoint host cannot be empty")
+	}
+	if addr, err := netip.ParseAddr(host); err == nil && addr.IsUnspecified() {
+		return errors.New("endpoint host cannot be unspecified")
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 || port > 65535 {
+		return fmt.Errorf("invalid UDP port %q", portStr)
+	}
+	return nil
+}

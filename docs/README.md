@@ -262,6 +262,14 @@ Recovery is operator-triggered rather than an automatic boot action.
 
 ### Managed remote updates
 
+### Maintenance-protected remote updates (Phase 7.b)
+
+`peerimeter-agent maintenance` manages an independent OS-managed WireGuard maintenance tunnel (`wg-maint.conf`) so administrators retain SSH access while `self-update` stops and restarts the main agent:
+
+- `peerimeter-agent maintenance preflight` — verifies independent keys, non-overlapping addresses, narrow `AllowedIPs`, endpoint `host:port` syntax, and desktop OS support (Android/Nix-on-Droid uses LAN SSH or console access instead because `VpnService` allows one active VPN per user/profile).
+- `peerimeter-agent maintenance update --yes` — runs preflight, starts the maintenance tunnel, requires a fresh authenticated SSH session over the maintenance IP (`confirm-ssh --channel maintenance`), and launches the update under an OS-managed service (`systemd-run` on Linux, `launchd` on macOS, `schtasks.exe` on Windows) independent of the initiating SSH session.
+- After the updated agent is locally ready, `confirm-ssh --channel main` verifies a fresh SSH login over the main network before tearing down the maintenance tunnel. If the update or reachability check fails, maintenance access is retained through rollback and can be restored after reboot with `peerimeter-agent maintenance recover`.
+
 The service can queue an exact stable release update for a managed node. Only
 an eligible native service installed with `service install` on supported Linux,
 macOS, or Windows architectures advertises this capability. Static/offline
