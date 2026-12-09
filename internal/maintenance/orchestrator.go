@@ -317,7 +317,13 @@ func (o *Orchestrator) waitForSSHConfirmation(ctx context.Context, expectedID st
 	defer ticker.Stop()
 
 	for {
-		state, ok, err := o.Store.Load()
+		var state PendingUpdate
+		var ok bool
+		err := o.Store.WithLock(func() error {
+			var loadErr error
+			state, ok, loadErr = o.Store.Load()
+			return loadErr
+		})
 		if err != nil {
 			return PendingUpdate{}, err
 		}
