@@ -19,7 +19,9 @@ import (
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
+	"github.com/peerimeter/peerimeter-agent/internal/ifname"
 	"github.com/peerimeter/peerimeter-agent/internal/installstate"
+	"github.com/peerimeter/peerimeter-agent/internal/maintenance"
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
 	"github.com/peerimeter/peerimeter-agent/internal/revocation"
 	"github.com/peerimeter/peerimeter-agent/internal/serviceapi"
@@ -46,6 +48,17 @@ func newManagedUpdateRunnerID() (string, error) {
 	return hex.EncodeToString(id[:]), nil
 }
 
+type managedUpdateMaintenance struct {
+	ConfigPath               string     `json:"config_path"`
+	InterfaceName            string     `json:"interface_name"`
+	BastionNodeID            string     `json:"bastion_node_id"`
+	BastionMaintPublicKey    string     `json:"bastion_maint_public_key"`
+	BastionMainPublicKey     string     `json:"bastion_main_public_key"`
+	MainInterfaceName        string     `json:"main_interface_name"`
+	MaintenanceLastHandshake *time.Time `json:"maintenance_last_handshake_at,omitempty"`
+	MainLastHandshake        *time.Time `json:"main_last_handshake_at,omitempty"`
+}
+
 type managedUpdateReceipt struct {
 	Version        int                       `json:"version"`
 	Job            serviceapi.AgentUpdateJob `json:"job"`
@@ -55,6 +68,7 @@ type managedUpdateReceipt struct {
 	HelperError    string                    `json:"helper_error,omitempty"`
 	HelperID       string                    `json:"helper_id,omitempty"`
 	ReservationID  string                    `json:"reservation_id,omitempty"`
+	Maintenance    *managedUpdateMaintenance `json:"maintenance,omitempty"`
 }
 
 type managedUpdateReservation struct {
@@ -211,6 +225,13 @@ func (w *managedUpdateWorker) poll(ctx context.Context) error {
 		return err
 	}
 	keepReservation = true
+	if job.ProtectionMode == "maintenance_tunnel" {
+		if err := w.prepareMaintenanceTunnel(ctx, client, key, &receipt); err != nil {
+			keepReservation = false
+			_ = w.releaseInstallationReservation(receipt)
+			return err
+		}
+	}
 	if err := w.publishManagedUpdateReceipt(ownerID, receipt); err != nil {
 		receipt.HelperFinished = true
 		receipt.HelperError = "update_handoff_failed"
@@ -739,6 +760,12 @@ func (w *managedUpdateWorker) recoverReceipt(ctx context.Context) error {
 		return w.finishOrAbandonExpiredReceipt(ctx, path, &receipt, "failed", safeError, "")
 	case "rolled_back":
 		return w.finishOrAbandonExpiredReceipt(ctx, path, &receipt, "rolled_back", "", "")
+	case "maintenance_retained":
+		safeError := receipt.HelperError
+		if !managedUpdateSafeError.MatchString(safeError) {
+			safeError = ""
+		}
+		return w.finishOrAbandonExpiredReceipt(ctx, path, &receipt, "maintenance_retained", safeError, "")
 	}
 	if Version == receipt.Job.ReleaseTag && receipt.HelperFinished && receipt.HelperError == "" {
 		return w.finishOrAbandonExpiredReceipt(ctx, path, &receipt, "succeeded", "", Version)
@@ -777,12 +804,15 @@ func (w *managedUpdateWorker) recoverReceipt(ctx context.Context) error {
 }
 
 func managedUpdateHelperFailure(receipt managedUpdateReceipt) (string, string) {
-	if receipt.HelperError == "rolled_back" {
-		return "rolled_back", ""
-	}
 	safeError := receipt.HelperError
 	if !managedUpdateSafeError.MatchString(safeError) || safeError == "" {
 		safeError = "update_failed"
+	}
+	if receipt.Maintenance != nil {
+		return "maintenance_retained", safeError
+	}
+	if receipt.HelperError == "rolled_back" {
+		return "rolled_back", ""
 	}
 	return "failed", safeError
 }
@@ -824,7 +854,7 @@ func (w *managedUpdateWorker) advanceReceiptStatus(ctx context.Context, receipt 
 }
 
 func advanceManagedUpdateStatus(ctx context.Context, receipt *managedUpdateReceipt, targetState, safeError, resultVersion string, report func(context.Context, string, string, string) error, persist func(managedUpdateReceipt) error) error {
-	if targetState == "failed" {
+	if targetState == "failed" || targetState == "maintenance_retained" {
 		if err := report(ctx, targetState, safeError, ""); err != nil {
 			return err
 		}
@@ -842,6 +872,12 @@ func advanceManagedUpdateStatus(ctx context.Context, receipt *managedUpdateRecei
 		return persist(*receipt)
 	}
 	sequence := []string{"downloading", "verifying", "installing", "restarting", "succeeded"}
+	if receipt.Maintenance != nil {
+		sequence = []string{
+			"downloading", "maintenance_starting", "awaiting_maintenance_handshake",
+			"verifying", "installing", "restarting", "awaiting_main_handshake", "succeeded",
+		}
+	}
 	current := -1
 	for i, state := range sequence {
 		if state == receipt.State {
@@ -890,10 +926,15 @@ func reportManagedUpdateProgress(ctx context.Context, receiptPath, helperID, tar
 		if err != nil {
 			return err
 		}
-		return client.ReportAgentUpdate(reportCtx, receipt.Job.NetworkID, receipt.Job.NodeID, serviceapi.AgentUpdateReport{
+		rep := serviceapi.AgentUpdateReport{
 			JobID: receipt.Job.ID, Attempt: receipt.Job.Attempt, ReleaseTag: receipt.Job.ReleaseTag,
 			State: state, SafeError: safeError, ResultVersion: resultVersion,
-		}, key)
+		}
+		if receipt.Maintenance != nil {
+			rep.MaintenanceLastHandshake = receipt.Maintenance.MaintenanceLastHandshake
+			rep.MainLastHandshake = receipt.Maintenance.MainLastHandshake
+		}
+		return client.ReportAgentUpdate(reportCtx, receipt.Job.NetworkID, receipt.Job.NodeID, rep, key)
 	}
 	persist := func(updated managedUpdateReceipt) error {
 		data, err := json.Marshal(updated)
@@ -953,10 +994,113 @@ func (w *managedUpdateWorker) report(ctx context.Context, receipt managedUpdateR
 	if client == nil {
 		return errors.New("managed update service client is unavailable")
 	}
-	return client.ReportAgentUpdate(ctx, w.networkID, w.nodeID, serviceapi.AgentUpdateReport{
+	rep := serviceapi.AgentUpdateReport{
 		JobID: receipt.Job.ID, Attempt: receipt.Job.Attempt, ReleaseTag: receipt.Job.ReleaseTag, State: state,
 		SafeError: safeError, ResultVersion: resultVersion,
+	}
+	if receipt.Maintenance != nil {
+		rep.MaintenanceLastHandshake = receipt.Maintenance.MaintenanceLastHandshake
+		rep.MainLastHandshake = receipt.Maintenance.MainLastHandshake
+	}
+	return client.ReportAgentUpdate(ctx, w.networkID, w.nodeID, rep, key)
+}
+
+func (w *managedUpdateWorker) prepareMaintenanceTunnel(ctx context.Context, client managedUpdateAPI, key ed25519.PrivateKey, receipt *managedUpdateReceipt) error {
+	reportFail := func(code string) {
+		reportCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		_ = client.ReportAgentUpdate(reportCtx, w.networkID, w.nodeID, serviceapi.AgentUpdateReport{
+			JobID: receipt.Job.ID, Attempt: receipt.Job.Attempt, ReleaseTag: receipt.Job.ReleaseTag,
+			State: "failed", SafeError: code,
+		}, key)
+	}
+
+	_ = client.ReportAgentUpdate(ctx, w.networkID, w.nodeID, serviceapi.AgentUpdateReport{
+		JobID: receipt.Job.ID, Attempt: receipt.Job.Attempt, ReleaseTag: receipt.Job.ReleaseTag,
+		State: "maintenance_starting",
 	}, key)
+	receipt.State = "maintenance_starting"
+
+	maintConfigPath := filepath.Join(filepath.Dir(w.keyPath), "maintenance", w.networkID, "wg-maint.conf")
+	cfg, err := maintenance.LoadConfig(maintConfigPath)
+	if err != nil {
+		reportFail("maintenance_preflight_failed")
+		return fmt.Errorf("load maintenance config: %w", err)
+	}
+	if err := maintenance.ValidateConfig(cfg, maintenance.ValidationOptions{
+		TargetOS:      runtime.GOOS,
+		TermuxPackage: os.Getenv("TERMUX_APP__PACKAGE_NAME"),
+	}); err != nil {
+		reportFail("maintenance_preflight_failed")
+		return fmt.Errorf("validate maintenance config: %w", err)
+	}
+
+	bastionMaintPubKey := ""
+	if len(cfg.Peers) > 0 {
+		bastionMaintPubKey = cfg.Peers[0].PublicKey
+	}
+	bastionMainPubKey := ""
+	mainIface, _ := ifname.Resolve(w.networkID, "", "")
+	if fullClient, ok := client.(*serviceapi.Client); ok {
+		if mCfg, mErr := fullClient.GetMaintenanceConfig(ctx, w.networkID, w.nodeID); mErr == nil {
+			for _, p := range mCfg.Peers {
+				if p.NodeID == receipt.Job.BastionNodeID || (receipt.Job.BastionNodeID == "" && p.Bastion) {
+					bastionMaintPubKey = p.PublicKey
+					break
+				}
+			}
+		}
+		if peersResp, pErr := fullClient.PullNetworkPeers(ctx, w.networkID); pErr == nil {
+			if raw, exists := peersResp.Peers[receipt.Job.BastionNodeID]; exists {
+				var peerDoc struct {
+					PublicKey string `json:"public_key"`
+				}
+				if json.Unmarshal(raw, &peerDoc) == nil {
+					bastionMainPubKey = peerDoc.PublicKey
+				}
+			}
+		}
+	}
+	if bastionMaintPubKey == "" || mainIface == "" || bastionMainPubKey == "" {
+		reportFail("maintenance_preflight_failed")
+		return errors.New("maintenance bastion peer public key or main interface is unavailable")
+	}
+
+	tunnels := maintenance.NewTunnelManager()
+	t0 := time.Now().UTC()
+	if status, statusErr := tunnels.Status(ctx, cfg); statusErr != nil || !status.Active {
+		if err := tunnels.Start(ctx, cfg); err != nil {
+			reportFail("maintenance_start_failed")
+			return fmt.Errorf("start maintenance tunnel: %w", err)
+		}
+	}
+
+	_ = client.ReportAgentUpdate(ctx, w.networkID, w.nodeID, serviceapi.AgentUpdateReport{
+		JobID: receipt.Job.ID, Attempt: receipt.Job.Attempt, ReleaseTag: receipt.Job.ReleaseTag,
+		State: "awaiting_maintenance_handshake",
+	}, key)
+	receipt.State = "awaiting_maintenance_handshake"
+
+	hs, err := maintenance.WaitForFreshHandshake(ctx, maintenance.WgctrlHandshakeInspector{}, cfg.InterfaceName, bastionMaintPubKey, t0, true, 45*time.Second, 500*time.Millisecond)
+	if err != nil {
+		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		_ = tunnels.Stop(stopCtx, cfg)
+		cancel()
+		reportFail("maintenance_handshake_timeout")
+		return fmt.Errorf("maintenance handshake failed (main agent left running): %w", err)
+	}
+
+	hsTime := hs.LastHandshakeTime
+	receipt.Maintenance = &managedUpdateMaintenance{
+		ConfigPath:               maintConfigPath,
+		InterfaceName:            cfg.InterfaceName,
+		BastionNodeID:            receipt.Job.BastionNodeID,
+		BastionMaintPublicKey:    bastionMaintPubKey,
+		BastionMainPublicKey:     bastionMainPubKey,
+		MainInterfaceName:        mainIface,
+		MaintenanceLastHandshake: &hsTime,
+	}
+	return nil
 }
 
 func (w *managedUpdateWorker) receiptPath() string {

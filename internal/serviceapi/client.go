@@ -80,10 +80,12 @@ type NodeRegistration struct {
 	WireGuardBackend     string             `json:"wireguard_backend,omitempty"`
 	STUNSocket           string             `json:"stun_socket,omitempty"`
 	TermuxAppVersion     string             `json:"termux_app_version,omitempty"`
-	MTU                  int                `json:"mtu,omitempty"`
-	KeepAlive            *int               `json:"keepalive,omitempty"`
-	IPv6                 *NodeIPv6Status    `json:"ipv6,omitempty"`
-	HostsFileManaged     *bool              `json:"hosts_file_managed,omitempty"`
+	MTU                   int                `json:"mtu,omitempty"`
+	KeepAlive             *int               `json:"keepalive,omitempty"`
+	IPv6                  *NodeIPv6Status    `json:"ipv6,omitempty"`
+	HostsFileManaged      *bool              `json:"hosts_file_managed,omitempty"`
+	MaintenancePublicKey  string             `json:"maintenance_public_key,omitempty"`
+	MaintenanceListenPort int                `json:"maintenance_listen_port,omitempty"`
 }
 
 type NodeConfig struct {
