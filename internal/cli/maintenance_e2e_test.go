@@ -197,7 +197,14 @@ func TestMaintenanceBinaryEndToEnd(t *testing.T) {
 		st, ok, err := store.Load()
 		if err != nil || !ok || st.Phase != maintenance.PhaseAwaitingMainSSH {
 			runLog, _ := os.ReadFile(filepath.Join(markerDir, "run-pending.log"))
-			t.Fatalf("expected phase awaiting_main_ssh, got %+v ok=%v err=%v\nrun-pending.log:\n%s", st, ok, err, runLog)
+			var resultDump strings.Builder
+			if matches, _ := filepath.Glob(filepath.Join(install.lockDir, "*.result.json")); len(matches) > 0 {
+				for _, m := range matches {
+					b, _ := os.ReadFile(m)
+					resultDump.WriteString(m + ": " + string(b) + "\n")
+				}
+			}
+			t.Fatalf("expected phase awaiting_main_ssh, got %+v ok=%v err=%v\nrun-pending.log:\n%s\nresults:\n%s", st, ok, err, runLog, resultDump.String())
 		}
 		if _, err := os.Stat(tunnelUpMarker); err != nil {
 			t.Fatalf("expected maintenance tunnel to remain active before main SSH login: %v", err)

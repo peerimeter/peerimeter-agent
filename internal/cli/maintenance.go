@@ -91,9 +91,13 @@ func newMaintenanceOrchestrator(app *application, stateDir string) *maintenance.
 func waitForWindowsSelfUpdateCompletion(ctx context.Context, resultPath string) error {
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
+	var lastErr error
+	var errSince time.Time
 	for {
 		result, err := readWindowsUpdateResult(resultPath)
 		if err == nil {
+			lastErr = nil
+			errSince = time.Time{}
 			switch result.State {
 			case "updated":
 				return nil
@@ -104,6 +108,13 @@ func waitForWindowsSelfUpdateCompletion(ctx context.Context, resultPath string) 
 					return errors.New(result.Message)
 				}
 				return errors.New("Windows update helper failed")
+			}
+		} else {
+			lastErr = err
+			if errSince.IsZero() {
+				errSince = time.Now()
+			} else if time.Since(errSince) > 15*time.Second {
+				return fmt.Errorf("read Windows update result %s: %w", resultPath, lastErr)
 			}
 		}
 		select {
