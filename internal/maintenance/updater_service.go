@@ -92,6 +92,9 @@ func (u *OSDetachedUpdater) Launch(ctx context.Context, opts LaunchOptions) erro
 	case "darwin":
 		plistDir := u.PlistDir
 		if plistDir == "" {
+			plistDir = os.Getenv("PEERIMETER_MAINT_LAUNCHD_DIR")
+		}
+		if plistDir == "" {
 			plistDir = "/Library/LaunchDaemons"
 		}
 		if err := os.MkdirAll(plistDir, 0755); err != nil {
