@@ -1059,6 +1059,7 @@ func (w *managedUpdateWorker) prepareMaintenanceTunnel(ctx context.Context, clie
 		bastionMaintPubKey = cfg.Peers[0].PublicKey
 	}
 	bastionMainPubKey := ""
+	mainMeshIP := ""
 	mainIface, chosen, choiceErr := local.ReadInterfaceChoice(w.stateDir, w.networkID)
 	if choiceErr != nil || !chosen || mainIface == "" {
 		mainIface, _ = ifname.Resolve(w.networkID, "", "")
@@ -1081,9 +1082,21 @@ func (w *managedUpdateWorker) prepareMaintenanceTunnel(ctx context.Context, clie
 					bastionMainPubKey = peerDoc.PublicKey
 				}
 			}
+			if selfRaw, exists := peersResp.Peers[w.nodeID]; exists {
+				var selfDoc struct {
+					TunnelAddress string `json:"tunnel_address"`
+				}
+				if json.Unmarshal(selfRaw, &selfDoc) == nil {
+					mainMeshIP = strings.TrimSpace(strings.Split(selfDoc.TunnelAddress, "/")[0])
+				}
+			}
 		}
 	}
 	isSSHMode := receipt.Job.ProtectionMode == "maintenance_ssh"
+	if isSSHMode && mainMeshIP == "" {
+		reportFail("maintenance_preflight_failed")
+		return errors.New("main mesh IP is unavailable for maintenance SSH confirmation")
+	}
 	if !isSSHMode && (bastionMaintPubKey == "" || mainIface == "" || bastionMainPubKey == "") {
 		reportFail("maintenance_preflight_failed")
 		return errors.New("maintenance bastion peer public key or main interface is unavailable")
@@ -1119,6 +1132,7 @@ func (w *managedUpdateWorker) prepareMaintenanceTunnel(ctx context.Context, clie
 			InterfaceName:         cfg.InterfaceName,
 			InstallDir:            w.installDir,
 			MaintenanceIP:         cfg.PrimaryIP(),
+			MainMeshIP:            mainMeshIP,
 		}
 		if err := maintStore.Save(pending); err != nil {
 			reportFail("maintenance_preflight_failed")
@@ -1133,8 +1147,13 @@ func (w *managedUpdateWorker) prepareMaintenanceTunnel(ctx context.Context, clie
 		if err := waitForSSHGate(ctx, maintStore, pending.ID, maintenance.SSHChannelMaintenance, 10*time.Minute, 500*time.Millisecond); err != nil {
 			if startedHere {
 				stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-				_ = tunnels.Stop(stopCtx, cfg)
+				stopErr := tunnels.Stop(stopCtx, cfg)
 				cancel()
+				if stopErr == nil {
+					pending.Phase = maintenance.PhaseFailed
+					pending.Error = "maintenance_ssh_timeout"
+					_ = maintStore.Save(pending)
+				}
 			}
 			reportFail("maintenance_ssh_timeout")
 			return fmt.Errorf("maintenance SSH confirmation failed (main agent left running): %w", err)
@@ -1144,6 +1163,7 @@ func (w *managedUpdateWorker) prepareMaintenanceTunnel(ctx context.Context, clie
 			ConfigPath:        maintConfigPath,
 			InterfaceName:     cfg.InterfaceName,
 			MaintenanceIP:     cfg.PrimaryIP(),
+			MainMeshIP:        mainMeshIP,
 			MainInterfaceName: mainIface,
 			RetainOnSuccess:   receipt.Job.RetainMaintenanceOnSuccess,
 		}
