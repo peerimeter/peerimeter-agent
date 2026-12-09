@@ -16,6 +16,7 @@ type StartOptions struct {
 	ValidationOptions ValidationOptions
 	TargetVersion     string
 	ExpectedSHA256    string
+	InstallDir        string
 	MainMeshIP        string
 	Executable        string
 	SSHConnectionEnv  string
@@ -29,12 +30,13 @@ type SelfUpdateFunc func(ctx context.Context, targetVersion, expectedSHA256 stri
 // Orchestrator coordinates the Phase 7.b maintenance tunnel, SSH verification,
 // detached updater service, rollback retention, and recovery.
 type Orchestrator struct {
-	Store           *StateStore
-	Tunnels         TunnelManager
-	Updater         DetachedUpdater
-	SelfUpdate      SelfUpdateFunc
-	SSHPollInterval time.Duration
-	SSHWaitTimeout  time.Duration
+	Store                    *StateStore
+	Tunnels                  TunnelManager
+	Updater                  DetachedUpdater
+	SelfUpdate               SelfUpdateFunc
+	SelfUpdateWithInstallDir func(ctx context.Context, installDir, targetVersion, expectedSHA256 string) error
+	SSHPollInterval          time.Duration
+	SSHWaitTimeout           time.Duration
 }
 
 // Preflight validates maintenance configuration and platform support without
@@ -71,6 +73,7 @@ func (o *Orchestrator) StartUpdate(ctx context.Context, opts StartOptions) (Pend
 		ExpectedSHA256:        opts.ExpectedSHA256,
 		MaintenanceConfigPath: opts.Config.Path,
 		InterfaceName:         opts.Config.InterfaceName,
+		InstallDir:            opts.InstallDir,
 		MaintenanceIP:         opts.Config.PrimaryIP(),
 		MainMeshIP:            opts.MainMeshIP,
 	}
@@ -123,7 +126,7 @@ func (o *Orchestrator) StartUpdate(ctx context.Context, opts StartOptions) (Pend
 // updater service, retaining maintenance access on failure/rollback and
 // cleaning up only after fresh main-network SSH verification.
 func (o *Orchestrator) RunPending(ctx context.Context) (PendingUpdate, error) {
-	if o.Store == nil || o.Tunnels == nil || o.SelfUpdate == nil {
+	if o.Store == nil || o.Tunnels == nil || (o.SelfUpdate == nil && o.SelfUpdateWithInstallDir == nil) {
 		return PendingUpdate{}, errors.New("maintenance orchestrator is not fully initialized")
 	}
 	state, ok, err := o.Store.Load()
@@ -172,7 +175,13 @@ func (o *Orchestrator) RunPending(ctx context.Context) (PendingUpdate, error) {
 			})
 			return state, err
 		}
-		if updateErr := o.SelfUpdate(ctx, state.TargetVersion, state.ExpectedSHA256); updateErr != nil {
+		var updateErr error
+		if o.SelfUpdateWithInstallDir != nil {
+			updateErr = o.SelfUpdateWithInstallDir(ctx, state.InstallDir, state.TargetVersion, state.ExpectedSHA256)
+		} else {
+			updateErr = o.SelfUpdate(ctx, state.TargetVersion, state.ExpectedSHA256)
+		}
+		if updateErr != nil {
 			if lockErr := o.Store.WithLock(func() error {
 				cur, ok, loadErr := o.Store.Load()
 				if loadErr != nil {
