@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/peerimeter/peerimeter-agent/internal/installstate"
+	"github.com/peerimeter/peerimeter-agent/internal/selfupdate"
 )
 
 func TestWindowsUpdateResultState(t *testing.T) {
@@ -19,8 +20,10 @@ func TestWindowsUpdateResultState(t *testing.T) {
 		{name: "updated", want: "updated"},
 		{name: "failed", err: errors.New("replacement failed"), want: "failed"},
 		{name: "successful rollback", err: &selfUpdateRolledBackError{cause: errors.New("replacement failed")}, want: "rolled_back"},
+		{name: "replacement retry ended after transaction rollback", err: fmt.Errorf("%w: %w", errWindowsHelperReplacementFailed, &selfupdate.RollbackCompleteError{Cause: errors.New("replacement failed")}), want: "rolled_back"},
 		{name: "checksum recording failed after successful rollback", err: classifyUpdateRollback(errors.New("record updated program hashes failed"), nil), want: "rolled_back"},
 		{name: "recovery pending", err: fmt.Errorf("preserve details: %w", windowsHelperRecoveryPending(errors.New("restore failed"))), want: "pending"},
+		{name: "transaction rollback with recovery pending", err: windowsHelperRecoveryPending(&selfupdate.RollbackCompleteError{Cause: errors.New("replacement failed")}), want: "pending"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

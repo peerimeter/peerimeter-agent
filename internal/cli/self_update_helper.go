@@ -493,12 +493,13 @@ func windowsHelperRecoveryPending(cause error) error {
 
 func windowsUpdateResultState(err error) string {
 	var rolledBack *selfUpdateRolledBackError
+	var transactionRolledBack *selfupdate.RollbackCompleteError
 	switch {
 	case err == nil:
 		return "updated"
 	case errors.Is(err, errWindowsHelperRecoveryPending):
 		return "pending"
-	case errors.As(err, &rolledBack):
+	case errors.As(err, &rolledBack), errors.As(err, &transactionRolledBack):
 		return "rolled_back"
 	default:
 		return "failed"
