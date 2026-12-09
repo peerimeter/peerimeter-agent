@@ -36,7 +36,7 @@ func TestWaitForFreshHandshakeRequiresFreshTimestampAndRx(t *testing.T) {
 		},
 	}
 
-	hs, err := WaitForFreshHandshake(context.Background(), inspector, "wg-maint", "pub", t0, true, time.Second, 5*time.Millisecond)
+	hs, err := WaitForFreshHandshake(context.Background(), inspector, "pm-support", "pub", t0, true, time.Second, 5*time.Millisecond)
 	if err != nil {
 		t.Fatalf("WaitForFreshHandshake() error = %v", err)
 	}
@@ -56,7 +56,7 @@ func TestWaitForFreshHandshakeTimesOut(t *testing.T) {
 		},
 	}
 
-	_, err := WaitForFreshHandshake(context.Background(), inspector, "wg-maint", "pub", t0, true, 30*time.Millisecond, 5*time.Millisecond)
+	_, err := WaitForFreshHandshake(context.Background(), inspector, "pm-support", "pub", t0, true, 30*time.Millisecond, 5*time.Millisecond)
 	if err == nil {
 		t.Fatal("expected timeout error when no fresh handshake arrives")
 	}
@@ -77,7 +77,7 @@ func TestEnsureLocalKeypairAndWriteWGQuickConfig(t *testing.T) {
 		t.Fatalf("keypair was not persisted consistently")
 	}
 
-	confPath := filepath.Join(dir, "wg-maint.conf")
+	confPath := filepath.Join(dir, "pm-support.conf")
 	err = WriteWGQuickConfig(confPath, priv1, "10.250.0.2", 51821, []WGQuickPeer{
 		{PublicKey: pub1, AllowedIPs: []string{"10.250.0.1/32"}, Endpoint: "203.0.113.10:51821", PersistentKeepalive: 25},
 	}, ValidationOptions{TargetOS: "linux"})
@@ -89,7 +89,7 @@ func TestEnsureLocalKeypairAndWriteWGQuickConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(raw), "PersistentKeepalive = 25") || !strings.Contains(string(raw), "AllowedIPs = 10.250.0.1/32") {
-		t.Fatalf("unexpected wg-maint.conf content:\n%s", string(raw))
+		t.Fatalf("unexpected pm-support.conf content:\n%s", string(raw))
 	}
 
 	// Reject default route in AllowedIPs.

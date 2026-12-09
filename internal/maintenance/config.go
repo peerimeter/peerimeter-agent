@@ -20,8 +20,8 @@ import (
 )
 
 const (
-	// DefaultConfigFileName is the default maintenance WireGuard config name.
-	DefaultConfigFileName = "wg-maint.conf"
+	// DefaultConfigFileName is the default support WireGuard config name.
+	DefaultConfigFileName = "pm-support.conf"
 	maxConfigFileSize     = 64 * 1024
 )
 

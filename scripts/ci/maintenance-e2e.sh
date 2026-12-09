@@ -4,7 +4,7 @@ set -euo pipefail
 AGENT=${1:?usage: maintenance-e2e.sh AGENT_BINARY}
 OS=$(uname -s)
 TMP=$(mktemp -d)
-CFG="$TMP/wg-maint.conf"
+CFG="$TMP/pm-support.conf"
 STATE_DIR="$TMP/state"
 trap 'sudo "$AGENT" maintenance stop --config "$CFG" --state-dir "$STATE_DIR" --force >/dev/null 2>&1 || true; rm -rf "$TMP"' EXIT
 
@@ -52,11 +52,11 @@ if [ "$OS" = "Linux" ]; then
 
   echo "Testing real Linux kernel maintenance WireGuard tunnel lifecycle..."
   sudo "$AGENT" maintenance start --config "$CFG" --state-dir "$STATE_DIR" --json
-  sudo wg show wg-maint >/dev/null
+  sudo wg show pm-support >/dev/null
   STATUS_JSON=$(sudo "$AGENT" maintenance status --config "$CFG" --state-dir "$STATE_DIR" --json)
   python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["tunnel"]["active"] is True' "$STATUS_JSON"
 
-  # Seed a retained rollback state, simulate reboot (wg-quick down), and verify recover restores wg-maint.
+  # Seed a retained rollback state, simulate reboot (wg-quick down), and verify recover restores pm-support.
   mkdir -p "$STATE_DIR"
   chmod 0700 "$STATE_DIR"
   cat > "$STATE_DIR/pending-update.json" <<EOF
@@ -65,7 +65,7 @@ if [ "$OS" = "Linux" ]; then
   "id": "cie2e001",
   "phase": "rollback_retained",
   "maintenance_config_path": "$CFG",
-  "interface_name": "wg-maint",
+  "interface_name": "pm-support",
   "maintenance_ip": "10.251.0.2",
   "main_mesh_ip": "10.100.0.5"
 }
@@ -73,11 +73,11 @@ EOF
   chmod 0600 "$STATE_DIR/pending-update.json"
   sudo wg-quick down "$CFG" >/dev/null
   sudo "$AGENT" maintenance recover --state-dir "$STATE_DIR" --json
-  sudo wg show wg-maint >/dev/null
+  sudo wg show pm-support >/dev/null
 
   sudo "$AGENT" maintenance stop --config "$CFG" --state-dir "$STATE_DIR" --force --json
-  if sudo wg show wg-maint >/dev/null 2>&1; then
-    echo "expected wg-maint to be stopped" >&2
+  if sudo wg show pm-support >/dev/null 2>&1; then
+    echo "expected pm-support to be stopped" >&2
     exit 1
   fi
 fi

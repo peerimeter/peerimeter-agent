@@ -35,7 +35,7 @@ func TestMaintenanceCLIHelpAndSubcommands(t *testing.T) {
 
 func TestMaintenanceCLIPreflightStatusAndConfirmSSH(t *testing.T) {
 	tmp := t.TempDir()
-	cfgPath := filepath.Join(tmp, "wg-maint.conf")
+	cfgPath := filepath.Join(tmp, "pm-support.conf")
 	stateDir := filepath.Join(tmp, "state")
 	cfgContent := "[Interface]\n" +
 		"PrivateKey = " + testMaintenanceKey(t) + "\n" +
@@ -59,7 +59,7 @@ func TestMaintenanceCLIPreflightStatusAndConfirmSSH(t *testing.T) {
 		if err := json.Unmarshal([]byte(out), &payload); err != nil {
 			t.Fatalf("unmarshal preflight json: %v", err)
 		}
-		if payload["state"] != "ok" || payload["interface"] != "wg-maint" {
+		if payload["state"] != "ok" || payload["interface"] != "pm-support" {
 			t.Fatalf("unexpected preflight payload: %+v", payload)
 		}
 	}
@@ -71,7 +71,7 @@ func TestMaintenanceCLIPreflightStatusAndConfirmSSH(t *testing.T) {
 		ID:                    "testrun1",
 		Phase:                 maintenance.PhaseAwaitingMaintenanceSSH,
 		MaintenanceConfigPath: cfgPath,
-		InterfaceName:         "wg-maint",
+		InterfaceName:         "pm-support",
 		MaintenanceIP:         "10.250.0.2",
 	}); err != nil {
 		t.Fatal(err)

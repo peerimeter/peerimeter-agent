@@ -15,6 +15,7 @@ import (
 
 var environmentRows = [][]string{
 	{"PEERIMETER_LOG_FORMAT", "Log format: console (default), text, or json (fallback: LOG_FORMAT)"},
+	{"PEERIMETER_LOG_LEVEL", "Log level: debug, info (default), warn, or error (fallback: LOG_LEVEL)"},
 	{"PEERIMETER_ALLOW_INSECURE_DIRS", "Set to 1 or true to disable strict directory permission and ACL checks"},
 	{"NO_COLOR", "Disable ANSI colors when set"},
 	{"TERM", "Set to dumb to disable ANSI colors"},

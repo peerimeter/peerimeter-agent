@@ -336,21 +336,34 @@ func (loop *daemonRecovery) reportHealth(ctx context.Context, snapshot platform.
 		return
 	}
 
-	report := serviceapi.PeerHealthReport{Version: 1, PublicKey: snapshot.PublicKey, ObservedAt: now.UTC(), Paths: []serviceapi.PeerPathReport{}}
+	const peerHealthVerificationWindow = 3 * time.Minute
+	observedAt := now.UTC()
+	report := serviceapi.PeerHealthReport{Version: 1, PublicKey: snapshot.PublicKey, ObservedAt: observedAt, Paths: []serviceapi.PeerPathReport{}}
 	var events []serviceapi.AuditEvent
 	states := make(map[string]string)
 	for _, peer := range snapshot.Peers {
 		if health := peer.PathHealth; health != nil && config.ValidIdentifier(peer.Name) && peer.Name != loop.nodeID {
+			state, evidence := health.State, health.Evidence
+			lastVerified := health.LastVerifiedHandshake
+			endpoint := observedEndpoint(peer, health)
+			if lastVerified.After(observedAt) {
+				lastVerified = observedAt
+			}
+			if state == "healthy" && (lastVerified.IsZero() || observedAt.Sub(lastVerified) > peerHealthVerificationWindow) {
+				state, evidence = "unknown", "insufficient_evidence"
+				lastVerified = time.Time{}
+				endpoint = ""
+			}
 			report.Paths = append(report.Paths, serviceapi.PeerPathReport{
-				PeerID: peer.Name, PublicKey: peer.PublicKey, State: health.State, Evidence: health.Evidence,
-				LastVerifiedHandshake: health.LastVerifiedHandshake, ObservedEndpoint: observedEndpoint(peer, health),
+				PeerID: peer.Name, PublicKey: peer.PublicKey, State: state, Evidence: evidence,
+				LastVerifiedHandshake: lastVerified, ObservedEndpoint: endpoint,
 			})
-			states[peer.Name] = health.State
-			if previous := loop.lastHealth[peer.Name]; previous != health.State {
+			states[peer.Name] = state
+			if previous := loop.lastHealth[peer.Name]; previous != state {
 				events = append(events, serviceapi.AuditEvent{
 					EventID: serviceapi.NewEventID(), Kind: "peer_health_changed", PeerID: peer.Name,
-					OccurredAt: now.UTC(), State: health.State, PreviousState: previous, Evidence: health.Evidence,
-					Handshake: health.LastVerifiedHandshake,
+					OccurredAt: observedAt, State: state, PreviousState: previous, Evidence: evidence,
+					Handshake: lastVerified,
 				})
 			}
 		}

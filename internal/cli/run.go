@@ -18,7 +18,11 @@ func withJSONStderrLogger(enabled bool) (func(), error) {
 	if !enabled {
 		return func() {}, nil
 	}
-	handler, err := logging.NewHandler("json", os.Stderr)
+	settings, err := config.LoadEnvironment()
+	if err != nil {
+		return nil, err
+	}
+	handler, err := logging.NewHandlerWithLevel("json", settings.LogLevel, os.Stderr)
 	if err != nil {
 		return nil, err
 	}
@@ -28,6 +32,10 @@ func withJSONStderrLogger(enabled bool) (func(), error) {
 }
 
 func withDaemonLogger(jsonOutput bool, out io.Writer) (func(), error) {
+	return withDaemonLoggerLevel(jsonOutput, false, out)
+}
+
+func withDaemonLoggerLevel(jsonOutput, debug bool, out io.Writer) (func(), error) {
 	settings, err := config.LoadEnvironment()
 	if err != nil {
 		return nil, err
@@ -36,7 +44,11 @@ func withDaemonLogger(jsonOutput bool, out io.Writer) (func(), error) {
 	if jsonOutput {
 		format = "json"
 	}
-	handler, err := logging.NewDaemonHandler(format, out)
+	level := settings.LogLevel
+	if debug {
+		level = "debug"
+	}
+	handler, err := logging.NewDaemonHandlerWithLevel(format, level, out)
 	if err != nil {
 		return nil, err
 	}

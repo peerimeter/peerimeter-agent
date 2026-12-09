@@ -210,7 +210,7 @@ func TestOrchestratorPreflightFailureLeavesMainServiceUntouched(t *testing.T) {
 
 func TestOrchestratorEndToEndSuccessAndCleanupAfterMainSSH(t *testing.T) {
 	tmp := t.TempDir()
-	cfgPath := filepath.Join(tmp, "wg-maint.conf")
+	cfgPath := filepath.Join(tmp, "pm-support.conf")
 	priv := testWGKey(t)
 	pub := testWGKey(t)
 	raw := "[Interface]\nPrivateKey = " + priv + "\nAddress = 10.250.0.2/24\n[Peer]\nPublicKey = " + pub + "\nAllowedIPs = 10.250.0.1/32\nEndpoint = 203.0.113.10:51829\nPersistentKeepalive = 25\n"
@@ -288,7 +288,7 @@ func TestOrchestratorEndToEndSuccessAndCleanupAfterMainSSH(t *testing.T) {
 
 func TestOrchestratorRetainsMaintenanceOnRollbackAndRestoresOnReboot(t *testing.T) {
 	tmp := t.TempDir()
-	cfgPath := filepath.Join(tmp, "wg-maint.conf")
+	cfgPath := filepath.Join(tmp, "pm-support.conf")
 	priv := testWGKey(t)
 	pub := testWGKey(t)
 	raw := "[Interface]\nPrivateKey = " + priv + "\nAddress = 10.250.0.2/24\n[Peer]\nPublicKey = " + pub + "\nAllowedIPs = 10.250.0.1/32\nEndpoint = 203.0.113.10:51829\n"
@@ -344,8 +344,8 @@ func TestConfirmSSHRequiresKnownMainMeshIP(t *testing.T) {
 		Version:               StateSchemaVersion,
 		ID:                    "run-no-main-ip",
 		Phase:                 PhaseAwaitingMainSSH,
-		MaintenanceConfigPath: "/etc/peerimeter-maintenance/wg-maint.conf",
-		InterfaceName:         "wg-maint",
+		MaintenanceConfigPath: "/etc/peerimeter-maintenance/pm-support.conf",
+		InterfaceName:         "pm-support",
 		MaintenanceIP:         "10.250.0.2",
 	}); err != nil {
 		t.Fatal(err)

@@ -8,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 $tmp = Join-Path $env:RUNNER_TEMP ("maint-e2e-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 try {
-    $cfg = Join-Path $tmp 'wg-maint.conf'
+    $cfg = Join-Path $tmp 'pm-support.conf'
     $badCfg = Join-Path $tmp 'wg-bad.conf'
     $stateDir = Join-Path $tmp 'state'
 
@@ -39,7 +39,7 @@ PersistentKeepalive = 25
     }
 
     $preflightJson = & $Agent maintenance preflight --config $cfg --state-dir $stateDir --json | ConvertFrom-Json
-    if ($preflightJson.state -ne 'ok' -or $preflightJson.interface -ne 'wg-maint') {
+    if ($preflightJson.state -ne 'ok' -or $preflightJson.interface -ne 'pm-support') {
         throw "Unexpected Windows preflight JSON: $($preflightJson | ConvertTo-Json -Compress)"
     }
 

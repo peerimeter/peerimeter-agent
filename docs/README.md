@@ -264,7 +264,7 @@ Recovery is operator-triggered rather than an automatic boot action.
 
 ### Maintenance-protected remote updates (Phase 7.b)
 
-`peerimeter-agent maintenance` manages an independent OS-managed WireGuard maintenance tunnel (`wg-maint.conf`) so administrators retain SSH access while `self-update` stops and restarts the main agent.
+`peerimeter-agent maintenance` manages an independent OS-managed WireGuard maintenance tunnel (`pm-support.conf`) so administrators retain SSH access while `self-update` stops and restarts the main agent.
 
 Prerequisites (separate from the main agent's embedded WireGuard runtime):
 - Linux / macOS: external `wg-quick` and `wg` tools (`wireguard-tools`, plus `wireguard-go` on macOS) and `root` privileges (plus `systemd` for `systemd-run` on Linux or `launchd` on macOS).

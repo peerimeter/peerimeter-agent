@@ -13,7 +13,7 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
-// WGQuickPeer describes a single peer rendered into wg-maint.conf.
+// WGQuickPeer describes a single peer rendered into pm-support.conf.
 type WGQuickPeer struct {
 	PublicKey           string
 	AllowedIPs          []string
@@ -60,7 +60,7 @@ func EnsureLocalKeypair(keyPath string) (string, string, error) {
 	return key.String(), key.PublicKey().String(), nil
 }
 
-// WriteWGQuickConfig renders and validates an independent wg-maint.conf file
+// WriteWGQuickConfig renders and validates an independent pm-support.conf file
 // outside the main agent runtime directory.
 func WriteWGQuickConfig(path, privateKey, address string, listenPort int, peers []WGQuickPeer, opts ValidationOptions) error {
 	addr, err := netip.ParseAddr(strings.TrimSpace(address))

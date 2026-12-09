@@ -32,7 +32,7 @@ func validTestConfig(t *testing.T) Config {
 		"AllowedIPs = 10.250.0.1/32\n" +
 		"Endpoint = 203.0.113.10:51829\n" +
 		"PersistentKeepalive = 25\n"
-	cfg, err := ParseConfig("/etc/peerimeter-maintenance/wg-maint.conf", raw)
+	cfg, err := ParseConfig("/etc/peerimeter-maintenance/pm-support.conf", raw)
 	if err != nil {
 		t.Fatalf("ParseConfig: %v", err)
 	}
