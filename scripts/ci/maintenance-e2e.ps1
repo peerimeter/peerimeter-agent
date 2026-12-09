@@ -50,6 +50,7 @@ PersistentKeepalive = 25
     & schtasks.exe /Query /TN $taskName | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'schtasks /Query failed' }
     & schtasks.exe /Delete /F /TN $taskName | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'schtasks /Delete failed' }
 
     Write-Output 'Maintenance native CI check passed on Windows.'
 } finally {
