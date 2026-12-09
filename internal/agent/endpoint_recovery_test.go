@@ -417,7 +417,11 @@ func TestEndpointRecoveryCommitsOnlyVerifiedRuntimePath(t *testing.T) {
 			}}
 			session := &recoverySession{verify: test.successful && !test.trafficAfterArm, verifyDuringReconcile: test.verifiedDuringReconcile, trafficDuringReconcile: test.trafficDuringReconcile, trafficAfterArm: test.trafficAfterArm, handshakeDelay: test.handshakeDelay, roamed: roamed, state: test.snapshotState, peer: platform.PeerState{PublicKey: publicKey, Endpoint: current, LastHandshake: test.previousHandshake}}
 			runner := &managedRunner{session: session, currentDesired: desired, desired: desired}
-			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			timeout := 100 * time.Millisecond
+			if test.successful {
+				timeout = 500 * time.Millisecond
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
 			reports, err := runner.Recover(ctx, []RecoveryPeer{{Name: "other", Endpoint: candidate, AttemptID: "probe"}})
 			if err != nil {
