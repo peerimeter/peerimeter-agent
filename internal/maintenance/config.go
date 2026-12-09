@@ -59,16 +59,25 @@ func DefaultConfigPath() string {
 
 // DefaultConfigPathForOS returns the default maintenance config path for targetOS.
 func DefaultConfigPathForOS(targetOS string) string {
+	var dir string
 	switch targetOS {
 	case "windows":
 		base := os.Getenv("ProgramData")
 		if base == "" {
 			base = `C:\ProgramData`
 		}
-		return filepath.Join(base, "PeerimeterMaintenance", DefaultConfigFileName)
+		dir = filepath.Join(base, "PeerimeterMaintenance")
 	default:
-		return filepath.Join("/etc/peerimeter-maintenance", DefaultConfigFileName)
+		dir = "/etc/peerimeter-maintenance"
 	}
+	primary := filepath.Join(dir, DefaultConfigFileName)
+	if _, err := os.Stat(primary); os.IsNotExist(err) {
+		legacy := filepath.Join(dir, "wg-maint.conf")
+		if _, lErr := os.Stat(legacy); lErr == nil {
+			return legacy
+		}
+	}
+	return primary
 }
 
 // DefaultStateDir returns the platform-default independent maintenance state directory.

@@ -139,7 +139,14 @@ func readSupportSnapshots(ctx context.Context, layout paths.Layout, requestedID 
 	var snapshots []platform.Snapshot
 	seenInterfaces := make(map[string]struct{})
 	for _, runtime := range runtimes {
-		confPath := filepath.Join(runtime.layout.StateDir, "maintenance", runtime.networkID, maintenance.DefaultConfigFileName)
+		maintDir := filepath.Join(runtime.layout.StateDir, "managed", "maintenance", runtime.networkID)
+		confPath := filepath.Join(maintDir, maintenance.DefaultConfigFileName)
+		if _, statErr := os.Stat(confPath); os.IsNotExist(statErr) {
+			legacyPath := filepath.Join(maintDir, "wg-maint.conf")
+			if _, lErr := os.Stat(legacyPath); lErr == nil {
+				confPath = legacyPath
+			}
+		}
 		cfg, cfgErr := maintenance.LoadConfig(confPath)
 		if cfgErr != nil || cfg.InterfaceName == "" {
 			continue
