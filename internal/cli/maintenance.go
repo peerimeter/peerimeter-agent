@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
+	"github.com/peerimeter/peerimeter-agent/internal/installstate"
 	"github.com/peerimeter/peerimeter-agent/internal/maintenance"
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
 	"github.com/peerimeter/peerimeter-agent/internal/secret"
@@ -88,13 +89,28 @@ func newMaintenanceOrchestrator(app *application, stateDir string) *maintenance.
 	}
 }
 
+func readWindowsUpdateCompletionResult(path string) (windowsUpdateResult, error) {
+	if err := installstate.CheckPrivateFile(path); err != nil {
+		return windowsUpdateResult{}, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return windowsUpdateResult{}, err
+	}
+	var result windowsUpdateResult
+	if err := json.Unmarshal(data, &result); err != nil {
+		return windowsUpdateResult{}, err
+	}
+	return result, nil
+}
+
 func waitForWindowsSelfUpdateCompletion(ctx context.Context, resultPath string) error {
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	var lastErr error
 	var errSince time.Time
 	for {
-		result, err := readWindowsUpdateResult(resultPath)
+		result, err := readWindowsUpdateCompletionResult(resultPath)
 		if err == nil {
 			lastErr = nil
 			errSince = time.Time{}
