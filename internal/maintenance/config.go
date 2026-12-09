@@ -111,6 +111,9 @@ func LoadConfig(path string) (Config, error) {
 	if strings.TrimSpace(path) == "" {
 		return Config{}, errors.New("maintenance config path is required")
 	}
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return Config{}, fmt.Errorf("stat maintenance config %s: %w", path, err)
@@ -289,6 +292,16 @@ func ValidateConfig(cfg Config, opts ValidationOptions) error {
 	if len(cfg.Peers) == 0 {
 		return errors.New("maintenance config must define at least one [Peer]")
 	}
+	var allEndpointIPs []netip.Addr
+	for i, peer := range cfg.Peers {
+		if err := validateEndpoint(peer.Endpoint); err != nil {
+			return fmt.Errorf("maintenance [Peer] #%d Endpoint: %w", i+1, err)
+		}
+		epHost, _, _ := net.SplitHostPort(peer.Endpoint)
+		if epAddr, err := netip.ParseAddr(epHost); err == nil {
+			allEndpointIPs = append(allEndpointIPs, epAddr)
+		}
+	}
 	for i, peer := range cfg.Peers {
 		if !isValidWGKey(peer.PublicKey) {
 			return fmt.Errorf("maintenance [Peer] #%d PublicKey must be a valid 32-byte base64 WireGuard key", i+1)
@@ -296,11 +309,6 @@ func ValidateConfig(cfg Config, opts ValidationOptions) error {
 		if opts.MainAgentPublicKey != "" && peer.PublicKey == opts.MainAgentPublicKey {
 			return fmt.Errorf("maintenance [Peer] #%d PublicKey must be independent of main agent key", i+1)
 		}
-		if err := validateEndpoint(peer.Endpoint); err != nil {
-			return fmt.Errorf("maintenance [Peer] #%d Endpoint: %w", i+1, err)
-		}
-		epHost, _, _ := net.SplitHostPort(peer.Endpoint)
-		epAddr, epIsIP := netip.ParseAddr(epHost)
 		if len(peer.AllowedIPs) == 0 {
 			return fmt.Errorf("maintenance [Peer] #%d must define narrow AllowedIPs", i+1)
 		}
@@ -308,8 +316,10 @@ func ValidateConfig(cfg Config, opts ValidationOptions) error {
 			if allowed.Bits() <= 1 {
 				return fmt.Errorf("maintenance [Peer] #%d AllowedIPs %s is too broad; default and split-default routes are forbidden", i+1, allowed)
 			}
-			if epIsIP == nil && allowed.Contains(epAddr) {
-				return fmt.Errorf("maintenance [Peer] #%d AllowedIPs %s must not capture endpoint %s", i+1, allowed, epAddr)
+			for _, epAddr := range allEndpointIPs {
+				if allowed.Contains(epAddr) {
+					return fmt.Errorf("maintenance [Peer] #%d AllowedIPs %s must not capture endpoint %s", i+1, allowed, epAddr)
+				}
 			}
 			for _, mainCIDR := range opts.MainAgentCIDRs {
 				if allowed.Overlaps(mainCIDR) {

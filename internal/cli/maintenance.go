@@ -72,8 +72,15 @@ func newMaintenanceOrchestrator(app *application, stateDir string) *maintenance.
 				return err
 			}
 			var res selfUpdateResult
-			if json.Unmarshal(resultBuf.Bytes(), &res) == nil && res.State == "scheduled" && res.ResultFile != "" {
-				return waitForWindowsSelfUpdateCompletion(ctx, res.ResultFile)
+			if json.Unmarshal(resultBuf.Bytes(), &res) == nil {
+				switch res.State {
+				case "scheduled":
+					if res.ResultFile != "" {
+						return waitForWindowsSelfUpdateCompletion(ctx, res.ResultFile)
+					}
+				case "recovered", "recovery_scheduled":
+					return fmt.Errorf("previous update was recovered (%s); requested update was not applied yet", res.State)
+				}
 			}
 			return nil
 		},
@@ -117,9 +124,8 @@ func currentValidationOptions() (maintenance.ValidationOptions, string) {
 		return opts, ""
 	}
 	var candidates []string
-	serviceCfg := filepath.Join(layout.ConfigDir, "service.yaml")
-	if _, statErr := os.Stat(serviceCfg); statErr == nil {
-		candidates = append(candidates, serviceCfg)
+	if matches, globErr := filepath.Glob(filepath.Join(layout.ConfigDir, "*.yaml")); globErr == nil {
+		candidates = append(candidates, matches...)
 	}
 	if matches, globErr := filepath.Glob(filepath.Join(layout.ConfigDir, "networks", "*.yaml")); globErr == nil {
 		candidates = append(candidates, matches...)
@@ -240,7 +246,9 @@ func newMaintenanceStopCommand(app *application) *cobra.Command {
 				return err
 			}
 			if hasState && force {
-				_ = store.Clear()
+				if clearErr := store.Clear(); clearErr != nil {
+					return clearErr
+				}
 			}
 			return writeMaintenanceOutput(app.out, app.jsonOutput, map[string]any{
 				"state":     "stopped",

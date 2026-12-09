@@ -72,6 +72,9 @@ func ConfirmSSH(store *StateStore, channel SSHChannel, sshConnectionEnv string, 
 				if strings.TrimSpace(state.MainMeshIP) == "" {
 					return errors.New("main-network mesh IP is unknown; specify --main-ip when starting the update so main-network SSH can be verified")
 				}
+				if state.MainMeshIP == state.MaintenanceIP {
+					return errors.New("main-network mesh IP cannot match maintenance tunnel IP")
+				}
 				if err := verifySSHLocalIP(sshConnectionEnv, state.MainMeshIP, "main"); err != nil {
 					return err
 				}
@@ -95,11 +98,12 @@ func verifySSHLocalIP(sshConnectionEnv, expectedIP, label string) error {
 	if !ok {
 		return fmt.Errorf("SSH_CONNECTION is not set or invalid; run confirmation from a fresh authenticated SSH session over the %s IP (%s)", label, expectedIP)
 	}
-	if expectedIP != "" {
-		want, err := netip.ParseAddr(expectedIP)
-		if err == nil && localIP != want {
-			return fmt.Errorf("SSH_CONNECTION local IP %s does not match %s IP %s", localIP, label, want)
-		}
+	want, err := netip.ParseAddr(strings.TrimSpace(expectedIP))
+	if err != nil || !want.IsValid() {
+		return fmt.Errorf("expected %s IP %q is invalid", label, expectedIP)
+	}
+	if localIP != want {
+		return fmt.Errorf("SSH_CONNECTION local IP %s does not match %s IP %s", localIP, label, want)
 	}
 	return nil
 }
