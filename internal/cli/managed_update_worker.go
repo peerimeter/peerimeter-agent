@@ -21,6 +21,7 @@ import (
 	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"github.com/peerimeter/peerimeter-agent/internal/ifname"
 	"github.com/peerimeter/peerimeter-agent/internal/installstate"
+	"github.com/peerimeter/peerimeter-agent/internal/local"
 	"github.com/peerimeter/peerimeter-agent/internal/maintenance"
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
 	"github.com/peerimeter/peerimeter-agent/internal/revocation"
@@ -1009,10 +1010,14 @@ func (w *managedUpdateWorker) prepareMaintenanceTunnel(ctx context.Context, clie
 	reportFail := func(code string) {
 		reportCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		_ = client.ReportAgentUpdate(reportCtx, w.networkID, w.nodeID, serviceapi.AgentUpdateReport{
+		if repErr := client.ReportAgentUpdate(reportCtx, w.networkID, w.nodeID, serviceapi.AgentUpdateReport{
 			JobID: receipt.Job.ID, Attempt: receipt.Job.Attempt, ReleaseTag: receipt.Job.ReleaseTag,
 			State: "failed", SafeError: code,
-		}, key)
+		}, key); repErr != nil {
+			receipt.HelperFinished = true
+			receipt.HelperError = code
+			_ = w.writeReceipt(*receipt)
+		}
 	}
 
 	_ = client.ReportAgentUpdate(ctx, w.networkID, w.nodeID, serviceapi.AgentUpdateReport{
@@ -1040,7 +1045,10 @@ func (w *managedUpdateWorker) prepareMaintenanceTunnel(ctx context.Context, clie
 		bastionMaintPubKey = cfg.Peers[0].PublicKey
 	}
 	bastionMainPubKey := ""
-	mainIface, _ := ifname.Resolve(w.networkID, "", "")
+	mainIface, chosen, choiceErr := local.ReadInterfaceChoice(w.stateDir, w.networkID)
+	if choiceErr != nil || !chosen || mainIface == "" {
+		mainIface, _ = ifname.Resolve(w.networkID, "", "")
+	}
 	if fullClient, ok := client.(*serviceapi.Client); ok {
 		if mCfg, mErr := fullClient.GetMaintenanceConfig(ctx, w.networkID, w.nodeID); mErr == nil {
 			for _, p := range mCfg.Peers {
@@ -1068,11 +1076,19 @@ func (w *managedUpdateWorker) prepareMaintenanceTunnel(ctx context.Context, clie
 
 	tunnels := maintenance.NewTunnelManager()
 	t0 := time.Now().UTC()
-	if status, statusErr := tunnels.Status(ctx, cfg); statusErr != nil || !status.Active {
+	startedHere := false
+	status, statusErr := tunnels.Status(ctx, cfg)
+	if statusErr != nil || !status.Active {
 		if err := tunnels.Start(ctx, cfg); err != nil {
 			reportFail("maintenance_start_failed")
 			return fmt.Errorf("start maintenance tunnel: %w", err)
 		}
+		startedHere = true
+		status, _ = tunnels.Status(ctx, cfg)
+	}
+	runtimeMaintIface := cfg.InterfaceName
+	if status.Interface != "" {
+		runtimeMaintIface = status.Interface
 	}
 
 	_ = client.ReportAgentUpdate(ctx, w.networkID, w.nodeID, serviceapi.AgentUpdateReport{
@@ -1081,11 +1097,13 @@ func (w *managedUpdateWorker) prepareMaintenanceTunnel(ctx context.Context, clie
 	}, key)
 	receipt.State = "awaiting_maintenance_handshake"
 
-	hs, err := maintenance.WaitForFreshHandshake(ctx, maintenance.WgctrlHandshakeInspector{}, cfg.InterfaceName, bastionMaintPubKey, t0, true, 45*time.Second, 500*time.Millisecond)
+	hs, err := maintenance.WaitForFreshHandshake(ctx, maintenance.WgctrlHandshakeInspector{}, runtimeMaintIface, bastionMaintPubKey, t0, true, 45*time.Second, 500*time.Millisecond)
 	if err != nil {
-		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-		_ = tunnels.Stop(stopCtx, cfg)
-		cancel()
+		if startedHere {
+			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			_ = tunnels.Stop(stopCtx, cfg)
+			cancel()
+		}
 		reportFail("maintenance_handshake_timeout")
 		return fmt.Errorf("maintenance handshake failed (main agent left running): %w", err)
 	}
