@@ -293,6 +293,32 @@ func verifyMainHandshakeAndTeardownMaintenance(ctx context.Context, receiptPath,
 	if maint == nil {
 		return nil
 	}
+	if maint.Mode == "ssh" {
+		_ = reportManagedUpdateProgress(ctx, receiptPath, helperID, "awaiting_main_ssh")
+		maintStore := maintenance.NewStateStore(filepath.Dir(maint.ConfigPath))
+		if loaded, ok, err := maintStore.Load(); err == nil && ok {
+			loaded.Phase = maintenance.PhaseAwaitingMainSSH
+			_ = maintStore.Save(loaded)
+		}
+		if err := waitForSSHGate(ctx, maintStore, "", maintenance.SSHChannelMain, 10*time.Minute, 500*time.Millisecond); err != nil {
+			// Also check matching job ID if set.
+			return errors.New("main_ssh_timeout")
+		}
+		if maint.RetainOnSuccess {
+			return errors.New("maintenance_retained_on_success")
+		}
+		if maint.ConfigPath == "" {
+			return errors.New("maintenance_teardown_failed")
+		}
+		cfg, err := maintenance.LoadConfig(maint.ConfigPath)
+		if err != nil {
+			return errors.New("maintenance_teardown_failed")
+		}
+		if err := maintenance.NewTunnelManager().Stop(ctx, cfg); err != nil {
+			return errors.New("maintenance_teardown_failed")
+		}
+		return nil
+	}
 	_ = reportManagedUpdateProgress(ctx, receiptPath, helperID, "awaiting_main_handshake")
 	if maint.MainInterfaceName == "" || maint.BastionMainPublicKey == "" {
 		return errors.New("main_handshake_timeout")
@@ -441,7 +467,7 @@ func finishManagedUpdateReceipt(path, id string, runErr error) error {
 	receipt.HelperFinished = true
 	if runErr != nil {
 		receipt.HelperError = "update_failed"
-		if runErr.Error() == "main_handshake_timeout" || runErr.Error() == "maintenance_teardown_failed" || runErr.Error() == "maintenance_receipt_persist_failed" || runErr.Error() == "maintenance_retained_on_success" {
+		if runErr.Error() == "main_handshake_timeout" || runErr.Error() == "main_ssh_timeout" || runErr.Error() == "maintenance_teardown_failed" || runErr.Error() == "maintenance_receipt_persist_failed" || runErr.Error() == "maintenance_retained_on_success" {
 			receipt.HelperError = runErr.Error()
 		}
 		var rolledBack *selfUpdateRolledBackError

@@ -50,8 +50,11 @@ func newManagedUpdateRunnerID() (string, error) {
 }
 
 type managedUpdateMaintenance struct {
+	Mode                     string     `json:"mode,omitempty"`
 	ConfigPath               string     `json:"config_path"`
 	InterfaceName            string     `json:"interface_name"`
+	MaintenanceIP            string     `json:"maintenance_ip,omitempty"`
+	MainMeshIP               string     `json:"main_mesh_ip,omitempty"`
 	BastionNodeID            string     `json:"bastion_node_id"`
 	BastionMaintPublicKey    string     `json:"bastion_maint_public_key"`
 	BastionMainPublicKey     string     `json:"bastion_main_public_key"`
@@ -227,7 +230,7 @@ func (w *managedUpdateWorker) poll(ctx context.Context) error {
 		return err
 	}
 	keepReservation = true
-	if job.ProtectionMode == "maintenance_tunnel" {
+	if job.ProtectionMode == "maintenance_tunnel" || job.ProtectionMode == "maintenance_ssh" {
 		if err := w.prepareMaintenanceTunnel(ctx, client, key, &receipt); err != nil {
 			keepReservation = false
 			_ = w.releaseInstallationReservation(receipt)
@@ -878,9 +881,16 @@ func advanceManagedUpdateStatus(ctx context.Context, receipt *managedUpdateRecei
 	}
 	sequence := []string{"downloading", "verifying", "installing", "restarting", "succeeded"}
 	if receipt.Maintenance != nil {
-		sequence = []string{
-			"downloading", "maintenance_starting", "awaiting_maintenance_handshake",
-			"verifying", "installing", "restarting", "awaiting_main_handshake", "succeeded",
+		if receipt.Maintenance.Mode == "ssh" {
+			sequence = []string{
+				"downloading", "maintenance_starting", "awaiting_maintenance_ssh",
+				"verifying", "installing", "restarting", "awaiting_main_ssh", "succeeded",
+			}
+		} else {
+			sequence = []string{
+				"downloading", "maintenance_starting", "awaiting_maintenance_handshake",
+				"verifying", "installing", "restarting", "awaiting_main_handshake", "succeeded",
+			}
 		}
 	}
 	current := -1
@@ -1073,7 +1083,8 @@ func (w *managedUpdateWorker) prepareMaintenanceTunnel(ctx context.Context, clie
 			}
 		}
 	}
-	if bastionMaintPubKey == "" || mainIface == "" || bastionMainPubKey == "" {
+	isSSHMode := receipt.Job.ProtectionMode == "maintenance_ssh"
+	if !isSSHMode && (bastionMaintPubKey == "" || mainIface == "" || bastionMainPubKey == "") {
 		reportFail("maintenance_preflight_failed")
 		return errors.New("maintenance bastion peer public key or main interface is unavailable")
 	}
@@ -1095,6 +1106,50 @@ func (w *managedUpdateWorker) prepareMaintenanceTunnel(ctx context.Context, clie
 		runtimeMaintIface = status.Interface
 	}
 
+	if isSSHMode {
+		maintStateDir := filepath.Dir(maintConfigPath)
+		maintStore := maintenance.NewStateStore(maintStateDir)
+		pending := maintenance.PendingUpdate{
+			Version:               maintenance.StateSchemaVersion,
+			ID:                    receipt.Job.ID,
+			Phase:                 maintenance.PhaseAwaitingMaintenanceSSH,
+			TargetVersion:         receipt.Job.ReleaseTag,
+			ExpectedSHA256:        receipt.Job.ArtifactSHA256,
+			MaintenanceConfigPath: maintConfigPath,
+			InterfaceName:         cfg.InterfaceName,
+			InstallDir:            w.installDir,
+			MaintenanceIP:         cfg.PrimaryIP(),
+		}
+		if err := maintStore.Save(pending); err != nil {
+			reportFail("maintenance_preflight_failed")
+			return fmt.Errorf("save maintenance SSH gate state: %w", err)
+		}
+		_ = client.ReportAgentUpdate(ctx, w.networkID, w.nodeID, serviceapi.AgentUpdateReport{
+			JobID: receipt.Job.ID, Attempt: receipt.Job.Attempt, ReleaseTag: receipt.Job.ReleaseTag,
+			State: "awaiting_maintenance_ssh",
+		}, key)
+		receipt.State = "awaiting_maintenance_ssh"
+
+		if err := waitForSSHGate(ctx, maintStore, pending.ID, maintenance.SSHChannelMaintenance, 10*time.Minute, 500*time.Millisecond); err != nil {
+			if startedHere {
+				stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+				_ = tunnels.Stop(stopCtx, cfg)
+				cancel()
+			}
+			reportFail("maintenance_ssh_timeout")
+			return fmt.Errorf("maintenance SSH confirmation failed (main agent left running): %w", err)
+		}
+		receipt.Maintenance = &managedUpdateMaintenance{
+			Mode:              "ssh",
+			ConfigPath:        maintConfigPath,
+			InterfaceName:     cfg.InterfaceName,
+			MaintenanceIP:     cfg.PrimaryIP(),
+			MainInterfaceName: mainIface,
+			RetainOnSuccess:   receipt.Job.RetainMaintenanceOnSuccess,
+		}
+		return nil
+	}
+
 	_ = client.ReportAgentUpdate(ctx, w.networkID, w.nodeID, serviceapi.AgentUpdateReport{
 		JobID: receipt.Job.ID, Attempt: receipt.Job.Attempt, ReleaseTag: receipt.Job.ReleaseTag,
 		State: "awaiting_maintenance_handshake",
@@ -1114,6 +1169,7 @@ func (w *managedUpdateWorker) prepareMaintenanceTunnel(ctx context.Context, clie
 
 	hsTime := hs.LastHandshakeTime
 	receipt.Maintenance = &managedUpdateMaintenance{
+		Mode:                     "handshake",
 		ConfigPath:               maintConfigPath,
 		InterfaceName:            cfg.InterfaceName,
 		BastionNodeID:            receipt.Job.BastionNodeID,
@@ -1124,6 +1180,29 @@ func (w *managedUpdateWorker) prepareMaintenanceTunnel(ctx context.Context, clie
 		MaintenanceLastHandshake: &hsTime,
 	}
 	return nil
+}
+
+func waitForSSHGate(ctx context.Context, store *maintenance.StateStore, updateID string, channel maintenance.SSHChannel, timeout, pollInterval time.Duration) error {
+	deadlineCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+	for {
+		st, ok, err := store.Load()
+		if err == nil && ok && (updateID == "" || st.ID == updateID) {
+			if channel == maintenance.SSHChannelMaintenance && st.MaintenanceSSHConfirmedAt != nil {
+				return nil
+			}
+			if channel == maintenance.SSHChannelMain && st.MainSSHConfirmedAt != nil {
+				return nil
+			}
+		}
+		select {
+		case <-deadlineCtx.Done():
+			return deadlineCtx.Err()
+		case <-ticker.C:
+		}
+	}
 }
 
 func (w *managedUpdateWorker) receiptPath() string {

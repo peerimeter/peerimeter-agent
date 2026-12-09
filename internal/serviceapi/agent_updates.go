@@ -192,9 +192,9 @@ func validAgentUpdateJob(job AgentUpdateJob, networkID, nodeID, osName, arch str
 
 func validAgentUpdateState(state string) bool {
 	switch state {
-	case "maintenance_starting", "awaiting_maintenance_handshake",
+	case "maintenance_starting", "awaiting_maintenance_handshake", "awaiting_maintenance_ssh",
 		"downloading", "verifying", "installing", "restarting",
-		"awaiting_main_handshake", "maintenance_retained", "released",
+		"awaiting_main_handshake", "awaiting_main_ssh", "maintenance_retained", "released",
 		"succeeded", "failed", "rolled_back":
 		return true
 	default:
