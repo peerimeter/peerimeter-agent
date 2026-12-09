@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/peerimeter/peerimeter-agent/internal/installstate"
+	"github.com/peerimeter/peerimeter-agent/internal/secret"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
@@ -21,8 +22,17 @@ type WGQuickPeer struct {
 }
 
 // EnsureLocalKeypair loads an existing Curve25519 private key from keyPath or
-// generates and persists a new independent maintenance keypair with 0600 perms.
+// generates and persists a new independent maintenance keypair with protected ACLs.
 func EnsureLocalKeypair(keyPath string) (string, string, error) {
+	if err := os.MkdirAll(filepath.Dir(keyPath), 0o700); err != nil {
+		return "", "", fmt.Errorf("create maintenance key directory: %w", err)
+	}
+	lock, err := installstate.LockNamed(filepath.Dir(keyPath), ".maintenance-key.lock", true)
+	if err != nil {
+		return "", "", fmt.Errorf("lock maintenance key: %w", err)
+	}
+	defer lock.Close()
+
 	if _, statErr := os.Lstat(keyPath); statErr == nil {
 		if err := installstate.CheckPrivateFile(keyPath); err != nil {
 			return "", "", fmt.Errorf("existing maintenance key %s is unsafe: %w", keyPath, err)
@@ -44,16 +54,8 @@ func EnsureLocalKeypair(keyPath string) (string, string, error) {
 	if err != nil {
 		return "", "", fmt.Errorf("generate maintenance WireGuard key: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(keyPath), 0o700); err != nil {
-		return "", "", fmt.Errorf("create maintenance key directory: %w", err)
-	}
-	tmp := keyPath + ".tmp"
-	if err := os.WriteFile(tmp, []byte(key.String()+"\n"), 0o600); err != nil {
+	if err := secret.ReplaceProtectedText(keyPath, key.String()+"\n"); err != nil {
 		return "", "", fmt.Errorf("write maintenance key: %w", err)
-	}
-	if err := os.Rename(tmp, keyPath); err != nil {
-		_ = os.Remove(tmp)
-		return "", "", fmt.Errorf("commit maintenance key: %w", err)
 	}
 	return key.String(), key.PublicKey().String(), nil
 }
@@ -73,6 +75,15 @@ func WriteWGQuickConfig(path, privateKey, address string, listenPort int, peers 
 		b.WriteString("ListenPort = " + strconv.Itoa(listenPort) + "\n")
 	}
 	for _, peer := range peers {
+		if len(peer.AllowedIPs) == 0 {
+			return fmt.Errorf("maintenance peer %s has no AllowedIPs", peer.PublicKey)
+		}
+		for _, rawPrefix := range peer.AllowedIPs {
+			prefix, pErr := netip.ParsePrefix(strings.TrimSpace(rawPrefix))
+			if pErr != nil || !prefix.IsValid() || !prefix.Addr().Is4() || prefix.Bits() != 32 {
+				return fmt.Errorf("maintenance peer %s AllowedIPs %q must be an IPv4 /32 host route", peer.PublicKey, rawPrefix)
+			}
+		}
 		b.WriteString("\n[Peer]\n")
 		b.WriteString("PublicKey = " + strings.TrimSpace(peer.PublicKey) + "\n")
 		b.WriteString("AllowedIPs = " + strings.Join(peer.AllowedIPs, ", ") + "\n")
@@ -96,13 +107,8 @@ func WriteWGQuickConfig(path, privateKey, address string, listenPort int, peers 
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create maintenance config directory: %w", err)
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(b.String()), 0o600); err != nil {
+	if err := secret.ReplaceProtectedText(path, b.String()); err != nil {
 		return fmt.Errorf("write maintenance config: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("commit maintenance config: %w", err)
 	}
 	return nil
 }

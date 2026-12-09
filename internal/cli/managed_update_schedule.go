@@ -17,7 +17,9 @@ import (
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/installstate"
+	"github.com/peerimeter/peerimeter-agent/internal/local"
 	"github.com/peerimeter/peerimeter-agent/internal/maintenance"
+	"github.com/peerimeter/peerimeter-agent/internal/platform"
 	"github.com/peerimeter/peerimeter-agent/internal/selfupdate"
 	"github.com/peerimeter/peerimeter-agent/internal/service"
 	"github.com/peerimeter/peerimeter-agent/internal/serviceapi"
@@ -262,6 +264,31 @@ func runManagedUpdateRunner(ctx context.Context, args []string) (runErr error) {
 	return runErr
 }
 
+type localOrWgctrlHandshakeInspector struct {
+	runtimeDir string
+}
+
+func (i localOrWgctrlHandshakeInspector) InspectPeer(ctx context.Context, iface, peerPublicKey string) (maintenance.PeerHandshake, error) {
+	if i.runtimeDir != "" {
+		var buf bytes.Buffer
+		if err := local.Request(ctx, i.runtimeDir, "status", &buf); err == nil {
+			var snap platform.Snapshot
+			if json.Unmarshal(buf.Bytes(), &snap) == nil {
+				for _, peer := range snap.Peers {
+					if peer.PublicKey == peerPublicKey {
+						return maintenance.PeerHandshake{
+							PublicKey:         peerPublicKey,
+							LastHandshakeTime: peer.LastHandshake.UTC(),
+							ReceiveBytes:      int64(peer.ReceivedBytes),
+						}, nil
+					}
+				}
+			}
+		}
+	}
+	return (maintenance.WgctrlHandshakeInspector{}).InspectPeer(ctx, iface, peerPublicKey)
+}
+
 func verifyMainHandshakeAndTeardownMaintenance(ctx context.Context, receiptPath, helperID string, maint *managedUpdateMaintenance, since time.Time) error {
 	if maint == nil {
 		return nil
@@ -270,17 +297,24 @@ func verifyMainHandshakeAndTeardownMaintenance(ctx context.Context, receiptPath,
 	if maint.MainInterfaceName == "" || maint.BastionMainPublicKey == "" {
 		return errors.New("main_handshake_timeout")
 	}
-	hs, err := maintenance.WaitForFreshHandshake(ctx, maintenance.WgctrlHandshakeInspector{}, maint.MainInterfaceName, maint.BastionMainPublicKey, since, false, 45*time.Second, 500*time.Millisecond)
+	inspector := localOrWgctrlHandshakeInspector{runtimeDir: local.DefaultDirectory()}
+	hs, err := maintenance.WaitForFreshHandshake(ctx, inspector, maint.MainInterfaceName, maint.BastionMainPublicKey, since, false, 45*time.Second, 500*time.Millisecond)
 	if err != nil {
 		// Retain maintenance tunnel when main-network handshake fails or times out.
 		return errors.New("main_handshake_timeout")
 	}
-	if loaded, loadErr := loadManagedUpdateReceipt(receiptPath, helperID, "", ""); loadErr == nil && loaded.Maintenance != nil {
-		hsTime := hs.LastHandshakeTime
-		loaded.Maintenance.MainLastHandshake = &hsTime
-		if encoded, mErr := json.Marshal(loaded); mErr == nil {
-			_ = writeManagedUpdateReceipt(receiptPath, loaded.Job.ID, append(encoded, '\n'))
-		}
+	loaded, loadErr := loadManagedUpdateReceipt(receiptPath, helperID, "", "")
+	if loadErr != nil || loaded.Maintenance == nil {
+		return errors.New("maintenance_receipt_persist_failed")
+	}
+	hsTime := hs.LastHandshakeTime
+	loaded.Maintenance.MainLastHandshake = &hsTime
+	encoded, mErr := json.Marshal(loaded)
+	if mErr != nil {
+		return errors.New("maintenance_receipt_persist_failed")
+	}
+	if writeErr := writeManagedUpdateReceipt(receiptPath, loaded.Job.ID, append(encoded, '\n')); writeErr != nil {
+		return errors.New("maintenance_receipt_persist_failed")
 	}
 	if maint.ConfigPath == "" {
 		return errors.New("maintenance_teardown_failed")
@@ -404,7 +438,7 @@ func finishManagedUpdateReceipt(path, id string, runErr error) error {
 	receipt.HelperFinished = true
 	if runErr != nil {
 		receipt.HelperError = "update_failed"
-		if runErr.Error() == "main_handshake_timeout" || runErr.Error() == "maintenance_teardown_failed" {
+		if runErr.Error() == "main_handshake_timeout" || runErr.Error() == "maintenance_teardown_failed" || runErr.Error() == "maintenance_receipt_persist_failed" {
 			receipt.HelperError = runErr.Error()
 		}
 		var rolledBack *selfUpdateRolledBackError

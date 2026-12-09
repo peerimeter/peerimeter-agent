@@ -174,7 +174,9 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 		return serviceapi.RegisteredNode{}, fmt.Errorf("cannot refresh node registration: %w", err)
 	}
 	if maintPrivKey != "" && maintPubKey != "" {
-		syncMaintenanceWGConfig(ctx, client, networkID, nodeID, filepath.Join(filepath.Dir(options.revocationKeyFile), "maintenance", networkID), maintPrivKey, maintListenPort, desired.Interface.Address)
+		if syncErr := syncMaintenanceWGConfig(ctx, client, networkID, nodeID, filepath.Join(filepath.Dir(options.revocationKeyFile), "maintenance", networkID), maintPrivKey, maintListenPort, desired.Interface.Address); syncErr != nil {
+			return serviceapi.RegisteredNode{}, fmt.Errorf("cannot write maintenance configuration: %w", syncErr)
+		}
 	}
 	if candidate != nil {
 		if updated.EndpointCandidate == nil {
@@ -187,10 +189,10 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 	return updated, nil
 }
 
-func syncMaintenanceWGConfig(ctx context.Context, client *serviceapi.Client, networkID, nodeID, configDir, privKey string, listenPort int, mainAddresses []string) {
+func syncMaintenanceWGConfig(ctx context.Context, client *serviceapi.Client, networkID, nodeID, configDir, privKey string, listenPort int, mainAddresses []string) error {
 	maintCfg, err := client.GetMaintenanceConfig(ctx, networkID, nodeID)
 	if err != nil || len(maintCfg.Peers) == 0 {
-		return
+		return nil
 	}
 	peers := make([]maintenance.WGQuickPeer, 0, len(maintCfg.Peers))
 	for _, p := range maintCfg.Peers {
@@ -209,7 +211,7 @@ func syncMaintenanceWGConfig(ctx context.Context, client *serviceapi.Client, net
 			mainCIDRs = append(mainCIDRs, netip.PrefixFrom(a, 24))
 		}
 	}
-	_ = maintenance.WriteWGQuickConfig(
+	return maintenance.WriteWGQuickConfig(
 		filepath.Join(configDir, "wg-maint.conf"),
 		privKey,
 		maintCfg.TunnelAddress,
