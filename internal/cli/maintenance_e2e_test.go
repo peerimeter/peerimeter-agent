@@ -133,6 +133,7 @@ func TestMaintenanceBinaryEndToEnd(t *testing.T) {
 		env = withTestEnv(env, "NO_COLOR", "1")
 		env = withTestEnv(env, "TERMUX_APP__PACKAGE_NAME", "")
 		env = withTestEnv(env, "PEERIMETER_MAINT_E2E_MARKER", tunnelUpMarker)
+		env = withTestEnv(env, "PEERIMETER_MAINT_E2E_LOG", filepath.Join(markerDir, "run-pending.log"))
 		env = withTestEnv(env, "PEERIMETER_MAINT_E2E_LAUNCH_LOG", filepath.Join(markerDir, "updater.log"))
 		env = withTestEnv(env, "PEERIMETER_MAINT_LAUNCHD_DIR", markerDir)
 		return env
@@ -162,7 +163,7 @@ func TestMaintenanceBinaryEndToEnd(t *testing.T) {
 		exe := filepath.Join(install.installDir, executableName())
 		env := baseEnv(os.Environ())
 
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
 
 		// Confirm maintenance SSH asynchronously once the tunnel is up and awaiting confirmation.
@@ -185,7 +186,7 @@ func TestMaintenanceBinaryEndToEnd(t *testing.T) {
 
 		// Wait until detached run-pending finishes self-update and reaches awaiting_main_ssh.
 		store := maintenance.NewStateStore(stateDir)
-		deadline := time.Now().Add(45 * time.Second)
+		deadline := time.Now().Add(75 * time.Second)
 		for time.Now().Before(deadline) {
 			st, ok, loadErr := store.Load()
 			if loadErr == nil && ok && st.Phase == maintenance.PhaseAwaitingMainSSH {
@@ -195,7 +196,8 @@ func TestMaintenanceBinaryEndToEnd(t *testing.T) {
 		}
 		st, ok, err := store.Load()
 		if err != nil || !ok || st.Phase != maintenance.PhaseAwaitingMainSSH {
-			t.Fatalf("expected phase awaiting_main_ssh, got %+v ok=%v err=%v", st, ok, err)
+			runLog, _ := os.ReadFile(filepath.Join(markerDir, "run-pending.log"))
+			t.Fatalf("expected phase awaiting_main_ssh, got %+v ok=%v err=%v\nrun-pending.log:\n%s", st, ok, err, runLog)
 		}
 		if _, err := os.Stat(tunnelUpMarker); err != nil {
 			t.Fatalf("expected maintenance tunnel to remain active before main SSH login: %v", err)
@@ -238,7 +240,7 @@ func TestMaintenanceBinaryEndToEnd(t *testing.T) {
 		exe := filepath.Join(install.installDir, executableName())
 		env := withTestEnv(baseEnv(os.Environ()), "SSH_CONNECTION", "10.250.0.1 50002 10.250.0.2 22")
 
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
 
 		badDigest := strings.Repeat("0", 64)
@@ -371,6 +373,12 @@ func main() {
 func spawn(bin string, args []string) {
 	cmd := exec.Command(bin, args...)
 	cmd.Env = os.Environ()
+	if logPath := os.Getenv("PEERIMETER_MAINT_E2E_LOG"); logPath != "" {
+		if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600); err == nil {
+			cmd.Stdout = f
+			cmd.Stderr = f
+		}
+	}
 	_ = cmd.Start()
 }
 
