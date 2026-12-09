@@ -304,7 +304,8 @@ function Verify-HistoricalRuntimeReuse {
             $binary = Join-Path $prefix 'peerimeter-agent.exe'
             $ownState = Join-Path $reuseRoot "state $index"
             $ready = $false
-            for ($startAttempt=1; $startAttempt -le 2 -and -not $ready; $startAttempt++) {
+            $maxStartAttempts = 4
+            for ($startAttempt=1; $startAttempt -le $maxStartAttempts -and -not $ready; $startAttempt++) {
                 # Start-Process joins ArgumentList entries into one command line;
                 # preserve quotes around every path, including those with spaces.
                 $arguments = @('run','--config',('"{0}"' -f $reuseConfig),'--state-dir',('"{0}"' -f $ownState),'--runtime-dir',('"{0}"' -f $sharedRuntime))
@@ -319,8 +320,8 @@ function Verify-HistoricalRuntimeReuse {
                     if ($process.HasExited) {
                         $stdout = if (Test-Path -LiteralPath $stdoutPath) { (Get-Content -LiteralPath $stdoutPath -Tail 20) -join "`n" } else { '<no stdout>' }
                         $stderr = if (Test-Path -LiteralPath $stderrPath) { (Get-Content -LiteralPath $stderrPath -Tail 20) -join "`n" } else { '<no stderr>' }
-                        if ($startAttempt -eq 1 -and (Test-WireGuardAdapterAccessDenied $stderr)) {
-                            Write-Output 'WireGuardNT adapter start was denied once; retrying the historical-runtime scenario after driver cleanup'
+                        if ($startAttempt -lt $maxStartAttempts -and (Test-WireGuardAdapterAccessDenied $stderr)) {
+                            Write-Output "WireGuardNT adapter start was denied (attempt $startAttempt/$maxStartAttempts); retrying the historical-runtime scenario after driver cleanup"
                             $retryDriverStart = $true
                             break
                         }
@@ -330,7 +331,7 @@ function Verify-HistoricalRuntimeReuse {
                 }
                 if ($ready) { break }
                 if (-not $retryDriverStart) { throw 'Historical-reuse native agent did not become ready' }
-                Start-Sleep -Seconds 2
+                Start-Sleep -Seconds (5 * $startAttempt)
             }
             if (-not $ready) { throw 'Historical-reuse native agent did not become ready' }
             $ownerProcesses[$index] = $process
