@@ -22,6 +22,12 @@ func TestManagedUpdateHelperFailureRetainsMaintenance(t *testing.T) {
 	if state != "maintenance_retained" || safeErr != "rolled_back" {
 		t.Fatalf("managedUpdateHelperFailure = (%q, %q), want (maintenance_retained, rolled_back)", state, safeErr)
 	}
+
+	receipt.HelperError = "maintenance_retained_on_success"
+	state, safeErr = managedUpdateHelperFailure(receipt)
+	if state != "maintenance_retained" || safeErr != "" {
+		t.Fatalf("managedUpdateHelperFailure(retain_on_success) = (%q, %q), want (maintenance_retained, \"\")", state, safeErr)
+	}
 }
 
 func TestAdvanceManagedUpdateStatusWithMaintenanceSequence(t *testing.T) {

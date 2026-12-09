@@ -26,26 +26,27 @@ var stableAgentReleaseTag = regexp.MustCompile(`^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][
 var safeAgentUpdateError = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
 type AgentUpdateJob struct {
-	ID                       string     `json:"id"`
-	Version                  int        `json:"version"`
-	Attempt                  int        `json:"attempt"`
-	NetworkID                string     `json:"network_id"`
-	NodeID                   string     `json:"node_id"`
-	ReleaseTag               string     `json:"release_tag"`
-	OS                       string     `json:"os"`
-	Arch                     string     `json:"arch"`
-	ArtifactSHA256           string     `json:"artifact_sha256"`
-	State                    string     `json:"state"`
-	ProtectionMode           string     `json:"protection_mode,omitempty"`
-	BastionNodeID            string     `json:"bastion_node_id,omitempty"`
-	ExpiresAt                time.Time  `json:"expires_at"`
-	QueuedAt                 time.Time  `json:"queued_at"`
-	ClaimedAt                time.Time  `json:"claimed_at"`
-	UpdatedAt                time.Time  `json:"updated_at"`
-	MaintenanceLastHandshake *time.Time `json:"maintenance_last_handshake_at,omitempty"`
-	MainLastHandshake        *time.Time `json:"main_last_handshake_at,omitempty"`
-	ResultVersion            string     `json:"result_version,omitempty"`
-	RequestedBy              string     `json:"requested_by,omitempty"`
+	ID                         string     `json:"id"`
+	Version                    int        `json:"version"`
+	Attempt                    int        `json:"attempt"`
+	NetworkID                  string     `json:"network_id"`
+	NodeID                     string     `json:"node_id"`
+	ReleaseTag                 string     `json:"release_tag"`
+	OS                         string     `json:"os"`
+	Arch                       string     `json:"arch"`
+	ArtifactSHA256             string     `json:"artifact_sha256"`
+	State                      string     `json:"state"`
+	ProtectionMode             string     `json:"protection_mode,omitempty"`
+	RetainMaintenanceOnSuccess bool       `json:"retain_maintenance_on_success,omitempty"`
+	BastionNodeID              string     `json:"bastion_node_id,omitempty"`
+	ExpiresAt                  time.Time  `json:"expires_at"`
+	QueuedAt                   time.Time  `json:"queued_at"`
+	ClaimedAt                  time.Time  `json:"claimed_at"`
+	UpdatedAt                  time.Time  `json:"updated_at"`
+	MaintenanceLastHandshake   *time.Time `json:"maintenance_last_handshake_at,omitempty"`
+	MainLastHandshake          *time.Time `json:"main_last_handshake_at,omitempty"`
+	ResultVersion              string     `json:"result_version,omitempty"`
+	RequestedBy                string     `json:"requested_by,omitempty"`
 }
 
 type AgentUpdateReport struct {
@@ -223,6 +224,7 @@ type MaintenanceConfig struct {
 	TunnelAddress        string                  `json:"tunnel_address"`
 	ListenPort           int                     `json:"listen_port,omitempty"`
 	Bastion              bool                    `json:"bastion,omitempty"`
+	DesiredState         string                  `json:"desired_state,omitempty"`
 	Peers                []MaintenancePeerConfig `json:"peers"`
 }
 

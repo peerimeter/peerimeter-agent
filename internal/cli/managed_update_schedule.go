@@ -316,6 +316,9 @@ func verifyMainHandshakeAndTeardownMaintenance(ctx context.Context, receiptPath,
 	if writeErr := writeManagedUpdateReceipt(receiptPath, loaded.Job.ID, append(encoded, '\n')); writeErr != nil {
 		return errors.New("maintenance_receipt_persist_failed")
 	}
+	if maint.RetainOnSuccess {
+		return errors.New("maintenance_retained_on_success")
+	}
 	if maint.ConfigPath == "" {
 		return errors.New("maintenance_teardown_failed")
 	}
@@ -438,7 +441,7 @@ func finishManagedUpdateReceipt(path, id string, runErr error) error {
 	receipt.HelperFinished = true
 	if runErr != nil {
 		receipt.HelperError = "update_failed"
-		if runErr.Error() == "main_handshake_timeout" || runErr.Error() == "maintenance_teardown_failed" || runErr.Error() == "maintenance_receipt_persist_failed" {
+		if runErr.Error() == "main_handshake_timeout" || runErr.Error() == "maintenance_teardown_failed" || runErr.Error() == "maintenance_receipt_persist_failed" || runErr.Error() == "maintenance_retained_on_success" {
 			receipt.HelperError = runErr.Error()
 		}
 		var rolledBack *selfUpdateRolledBackError
