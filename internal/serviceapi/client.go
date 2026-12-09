@@ -62,29 +62,29 @@ type NodeIPv6Status struct {
 }
 
 type NodeRegistration struct {
-	Version               int                `json:"version"`
-	AgentCLIVersion       string             `json:"agent_cli_version,omitempty"`
-	PublicKey             string             `json:"public_key"`
-	RevocationKey         string             `json:"revocation_key,omitempty"`
-	ListenPort            int                `json:"listen_port"`
+	Version                  int                `json:"version"`
+	AgentCLIVersion          string             `json:"agent_cli_version,omitempty"`
+	PublicKey                string             `json:"public_key"`
+	RevocationKey            string             `json:"revocation_key,omitempty"`
+	ListenPort               int                `json:"listen_port"`
 	PrimaryInterface         string             `json:"primary_interface"`
 	InterfaceName            string             `json:"interface_name,omitempty"`
 	LocalAddresses           []string           `json:"local_addresses"`
-	PublicEndpoint        string             `json:"public_endpoint,omitempty"`
-	EndpointCandidate     *EndpointCandidate `json:"endpoint_candidate,omitempty"`
-	OS                    string             `json:"os,omitempty"`
-	Arch                  string             `json:"arch,omitempty"`
-	AuthType              string             `json:"auth_type,omitempty"`
-	CLIDeviceID           string             `json:"cli_device_id,omitempty"`
-	AgentUpdateSupported  bool               `json:"agent_update_supported"`
-	WireGuardEngine       string             `json:"wireguard_engine,omitempty"`
-	WireGuardBackend      string             `json:"wireguard_backend,omitempty"`
-	STUNSocket            string             `json:"stun_socket,omitempty"`
-	TermuxAppVersion      string             `json:"termux_app_version,omitempty"`
-	MTU                   int                `json:"mtu,omitempty"`
-	KeepAlive             *int               `json:"keepalive,omitempty"`
-	IPv6                  *NodeIPv6Status    `json:"ipv6,omitempty"`
-	HostsFileManaged      *bool              `json:"hosts_file_managed,omitempty"`
+	PublicEndpoint           string             `json:"public_endpoint,omitempty"`
+	EndpointCandidate        *EndpointCandidate `json:"endpoint_candidate,omitempty"`
+	OS                       string             `json:"os,omitempty"`
+	Arch                     string             `json:"arch,omitempty"`
+	AuthType                 string             `json:"auth_type,omitempty"`
+	CLIDeviceID              string             `json:"cli_device_id,omitempty"`
+	AgentUpdateSupported     bool               `json:"agent_update_supported"`
+	WireGuardEngine          string             `json:"wireguard_engine,omitempty"`
+	WireGuardBackend         string             `json:"wireguard_backend,omitempty"`
+	STUNSocket               string             `json:"stun_socket,omitempty"`
+	TermuxAppVersion         string             `json:"termux_app_version,omitempty"`
+	MTU                      int                `json:"mtu,omitempty"`
+	KeepAlive                *int               `json:"keepalive,omitempty"`
+	IPv6                     *NodeIPv6Status    `json:"ipv6,omitempty"`
+	HostsFileManaged         *bool              `json:"hosts_file_managed,omitempty"`
 	MaintenancePublicKey     string             `json:"maintenance_public_key,omitempty"`
 	MaintenanceInterfaceName string             `json:"maintenance_interface_name,omitempty"`
 	MaintenanceListenPort    int                `json:"maintenance_listen_port,omitempty"`
