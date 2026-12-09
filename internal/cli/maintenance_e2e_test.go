@@ -78,6 +78,7 @@ func TestMaintenanceBinaryEndToEnd(t *testing.T) {
 	notices := []byte("maintenance E2E notices")
 	assetName := "peerimeter-agent-" + runtime.GOOS + "-" + e2eReleaseArch(runtime.GOARCH)
 	assetBytes := newBytes
+	serverMu.Lock()
 	releaseFiles = map[string][]byte{}
 	if runtime.GOOS == "windows" {
 		assetName += ".zip"
@@ -96,6 +97,7 @@ func TestMaintenanceBinaryEndToEnd(t *testing.T) {
 	}
 	releaseFiles["SHA256SUMS"] = []byte(manifest)
 	releaseFiles[assetName] = assetBytes
+	serverMu.Unlock()
 
 	shimBinDir := filepath.Join(temp, "shims")
 	if err := os.MkdirAll(shimBinDir, 0700); err != nil {
@@ -127,11 +129,17 @@ func TestMaintenanceBinaryEndToEnd(t *testing.T) {
 		return cfgPath
 	}
 
+	isolatedHome := filepath.Join(temp, "isolated-home")
+	_ = os.MkdirAll(isolatedHome, 0700)
 	baseEnv := func(env []string) []string {
 		env = withTestEnv(env, "PATH", shimBinDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 		env = withTestEnv(env, "SSL_CERT_FILE", caPath)
 		env = withTestEnv(env, "NO_COLOR", "1")
 		env = withTestEnv(env, "TERMUX_APP__PACKAGE_NAME", "")
+		env = withTestEnv(env, "HOME", isolatedHome)
+		env = withTestEnv(env, "XDG_CONFIG_HOME", filepath.Join(isolatedHome, "config"))
+		env = withTestEnv(env, "XDG_STATE_HOME", filepath.Join(isolatedHome, "state"))
+		env = withTestEnv(env, "XDG_RUNTIME_DIR", filepath.Join(isolatedHome, "run"))
 		env = withTestEnv(env, "PEERIMETER_MAINT_E2E_MARKER", tunnelUpMarker)
 		env = withTestEnv(env, "PEERIMETER_MAINT_E2E_LOG", filepath.Join(markerDir, "run-pending.log"))
 		env = withTestEnv(env, "PEERIMETER_MAINT_E2E_LAUNCH_LOG", filepath.Join(markerDir, "updater.log"))
@@ -147,8 +155,8 @@ func TestMaintenanceBinaryEndToEnd(t *testing.T) {
 		cmd := exec.Command(exe, "maintenance", "update", "--yes", "--config", badCfg, "--state-dir", stateDir, "--main-ip", "10.100.0.5")
 		cmd.Env = baseEnv(os.Environ())
 		out, runErr := cmd.CombinedOutput()
-		if runErr == nil {
-			t.Fatalf("expected preflight failure, got success: %s", out)
+		if runErr == nil || !strings.Contains(string(out), "split-default") {
+			t.Fatalf("expected broad-route preflight failure, got err=%v out=%s", runErr, out)
 		}
 		if _, err := os.Stat(tunnelUpMarker); !os.IsNotExist(err) {
 			t.Fatalf("expected tunnel not to be started on preflight failure")
@@ -304,6 +312,7 @@ func buildMaintenanceShims(t *testing.T, dir string) {
 	src := `package main
 
 import (
+	"encoding/xml"
 	"fmt"
 	"os"
 	"os/exec"
@@ -311,10 +320,17 @@ import (
 	"strings"
 )
 
+type plistDoc struct {
+	Dict struct {
+		Strings []string ` + "`xml:\"array>string\"`" + `
+	} ` + "`xml:\"dict\"`" + `
+}
+
 func main() {
 	name := strings.ToLower(filepath.Base(os.Args[0]))
 	name = strings.TrimSuffix(name, ".exe")
 	marker := os.Getenv("PEERIMETER_MAINT_E2E_MARKER")
+	taskCmdFile := os.Getenv("PEERIMETER_MAINT_E2E_LAUNCH_LOG") + ".task"
 	switch name {
 	case "wg-quick":
 		if len(os.Args) >= 2 && os.Args[1] == "up" {
@@ -351,27 +367,31 @@ func main() {
 			if err != nil {
 				os.Exit(1)
 			}
-			var args []string
-			for _, line := range strings.Split(string(data), "\n") {
-				line = strings.TrimSpace(line)
-				if strings.HasPrefix(line, "<string>") && strings.HasSuffix(line, "</string>") && !strings.Contains(line, "com.peerimeter.") {
-					val := strings.TrimSuffix(strings.TrimPrefix(line, "<string>"), "</string>")
-					args = append(args, val)
-				}
+			var doc plistDoc
+			if err := xml.Unmarshal(data, &doc); err != nil {
+				os.Exit(1)
 			}
-			if len(args) > 0 {
-				spawn(args[0], args[1:])
+			if len(doc.Dict.Strings) > 0 {
+				spawn(doc.Dict.Strings[0], doc.Dict.Strings[1:])
 			}
 		}
 	case "schtasks":
-		for i, a := range os.Args {
-			if a == "/TR" && i+1 < len(os.Args) {
-				parts := splitQuoted(os.Args[i+1])
-				if len(parts) > 0 {
-					_ = os.WriteFile(os.Getenv("PEERIMETER_MAINT_E2E_LAUNCH_LOG"), []byte(strings.Join(parts, " ")+"\n"), 0600)
-					spawn(parts[0], parts[1:])
+		if len(os.Args) >= 2 && os.Args[1] == "/Create" {
+			for i, a := range os.Args {
+				if a == "/TR" && i+1 < len(os.Args) {
+					_ = os.WriteFile(taskCmdFile, []byte(os.Args[i+1]), 0600)
+					return
 				}
-				return
+			}
+		} else if len(os.Args) >= 2 && os.Args[1] == "/Run" {
+			raw, err := os.ReadFile(taskCmdFile)
+			if err != nil {
+				os.Exit(1)
+			}
+			parts := splitQuoted(string(raw))
+			if len(parts) > 0 {
+				_ = os.WriteFile(os.Getenv("PEERIMETER_MAINT_E2E_LAUNCH_LOG"), []byte(strings.Join(parts, " ")+"\n"), 0600)
+				spawn(parts[0], parts[1:])
 			}
 		}
 	}

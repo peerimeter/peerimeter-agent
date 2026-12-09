@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/peerimeter/peerimeter-agent/internal/installstate"
 )
 
 const (
@@ -149,7 +151,10 @@ func stageWindowsRunner(executable, stateDir string) (string, error) {
 		return "", err
 	}
 	dst := filepath.Join(stateDir, "maint-runner.exe")
-	if err := os.WriteFile(dst, data, 0700); err != nil {
+	if err := installstate.WritePrivate(dst, data); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(dst, 0700); err != nil {
 		return "", err
 	}
 	return dst, nil
