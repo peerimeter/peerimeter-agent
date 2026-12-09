@@ -26,42 +26,50 @@ var stableAgentReleaseTag = regexp.MustCompile(`^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][
 var safeAgentUpdateError = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
 type AgentUpdateJob struct {
-	ID             string    `json:"id"`
-	Version        int       `json:"version"`
-	Attempt        int       `json:"attempt"`
-	NetworkID      string    `json:"network_id"`
-	NodeID         string    `json:"node_id"`
-	ReleaseTag     string    `json:"release_tag"`
-	OS             string    `json:"os"`
-	Arch           string    `json:"arch"`
-	ArtifactSHA256 string    `json:"artifact_sha256"`
-	State          string    `json:"state"`
-	ExpiresAt      time.Time `json:"expires_at"`
-	QueuedAt       time.Time `json:"queued_at"`
-	ClaimedAt      time.Time `json:"claimed_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
-	ResultVersion  string    `json:"result_version,omitempty"`
-	RequestedBy    string    `json:"requested_by,omitempty"`
+	ID                       string     `json:"id"`
+	Version                  int        `json:"version"`
+	Attempt                  int        `json:"attempt"`
+	NetworkID                string     `json:"network_id"`
+	NodeID                   string     `json:"node_id"`
+	ReleaseTag               string     `json:"release_tag"`
+	OS                       string     `json:"os"`
+	Arch                     string     `json:"arch"`
+	ArtifactSHA256           string     `json:"artifact_sha256"`
+	State                    string     `json:"state"`
+	ProtectionMode           string     `json:"protection_mode,omitempty"`
+	BastionNodeID            string     `json:"bastion_node_id,omitempty"`
+	ExpiresAt                time.Time  `json:"expires_at"`
+	QueuedAt                 time.Time  `json:"queued_at"`
+	ClaimedAt                time.Time  `json:"claimed_at"`
+	UpdatedAt                time.Time  `json:"updated_at"`
+	MaintenanceLastHandshake *time.Time `json:"maintenance_last_handshake_at,omitempty"`
+	MainLastHandshake        *time.Time `json:"main_last_handshake_at,omitempty"`
+	ResultVersion            string     `json:"result_version,omitempty"`
+	RequestedBy              string     `json:"requested_by,omitempty"`
 }
 
 type AgentUpdateReport struct {
-	JobID         string
-	Attempt       int
-	ReleaseTag    string
-	State         string
-	SafeError     string
-	ResultVersion string
+	JobID                    string
+	Attempt                  int
+	ReleaseTag               string
+	State                    string
+	SafeError                string
+	ResultVersion            string
+	MaintenanceLastHandshake *time.Time
+	MainLastHandshake        *time.Time
 }
 
 type agentUpdateProof struct {
-	Version       int       `json:"version"`
-	Attempt       int       `json:"attempt"`
-	OccurredAt    time.Time `json:"occurred_at"`
-	Nonce         string    `json:"nonce"`
-	Signature     string    `json:"signature"`
-	State         string    `json:"state,omitempty"`
-	SafeError     string    `json:"error,omitempty"`
-	ResultVersion string    `json:"result_version,omitempty"`
+	Version                  int        `json:"version"`
+	Attempt                  int        `json:"attempt"`
+	OccurredAt               time.Time  `json:"occurred_at"`
+	Nonce                    string     `json:"nonce"`
+	Signature                string     `json:"signature"`
+	State                    string     `json:"state,omitempty"`
+	SafeError                string     `json:"error,omitempty"`
+	ResultVersion            string     `json:"result_version,omitempty"`
+	MaintenanceLastHandshake *time.Time `json:"maintenance_last_handshake_at,omitempty"`
+	MainLastHandshake        *time.Time `json:"main_last_handshake_at,omitempty"`
 }
 
 func (c *Client) ClaimAgentUpdate(ctx context.Context, networkID, nodeID, osName, arch string, privateKey ed25519.PrivateKey) (*AgentUpdateJob, error) {
@@ -71,7 +79,7 @@ func (c *Client) ClaimAgentUpdate(ctx context.Context, networkID, nodeID, osName
 	if !SupportsRemoteAgentUpdate(osName, arch) {
 		return nil, errors.New("remote agent updates are unsupported on this platform")
 	}
-	proof, _, err := makeAgentUpdateProof("claim", http.MethodPost, networkID, nodeID, "", 0, "", "", "", privateKey)
+	proof, _, err := makeAgentUpdateProof("claim", http.MethodPost, networkID, nodeID, "", 0, "", "", "", nil, nil, privateKey)
 	if err != nil {
 		return nil, err
 	}
@@ -116,13 +124,15 @@ func (c *Client) ReportAgentUpdate(ctx context.Context, networkID, nodeID string
 	if !config.ValidIdentifier(networkID) || !config.ValidIdentifier(nodeID) || validateAgentUpdateReport(report) != nil || len(privateKey) != ed25519.PrivateKeySize {
 		return errors.New("agent update status report is invalid")
 	}
-	proof, _, err := makeAgentUpdateProof("report", http.MethodPut, networkID, nodeID, report.JobID, report.Attempt, report.State, report.SafeError, report.ResultVersion, privateKey)
+	proof, _, err := makeAgentUpdateProof("report", http.MethodPut, networkID, nodeID, report.JobID, report.Attempt, report.State, report.SafeError, report.ResultVersion, report.MaintenanceLastHandshake, report.MainLastHandshake, privateKey)
 	if err != nil {
 		return err
 	}
 	proof.State = report.State
 	proof.SafeError = report.SafeError
 	proof.ResultVersion = report.ResultVersion
+	proof.MaintenanceLastHandshake = report.MaintenanceLastHandshake
+	proof.MainLastHandshake = report.MainLastHandshake
 	body, err := json.Marshal(proof)
 	if err != nil {
 		return errors.New("could not encode agent update status proof")
@@ -143,17 +153,28 @@ func validateAgentUpdateReport(report AgentUpdateReport) error {
 	return nil
 }
 
-func makeAgentUpdateProof(operation, method, networkID, nodeID, jobID string, attempt int, state, safeError, resultVersion string, privateKey ed25519.PrivateKey) (agentUpdateProof, []byte, error) {
+func makeAgentUpdateProof(operation, method, networkID, nodeID, jobID string, attempt int, state, safeError, resultVersion string, maintHS, mainHS *time.Time, privateKey ed25519.PrivateKey) (agentUpdateProof, []byte, error) {
 	var nonceBytes [16]byte
 	if _, err := rand.Read(nonceBytes[:]); err != nil {
 		return agentUpdateProof{}, nil, errors.New("could not generate agent update proof nonce")
 	}
 	occurredAt := time.Now().UTC()
 	nonce := base64.RawURLEncoding.EncodeToString(nonceBytes[:])
-	message := []byte(strings.Join([]string{
+	fields := []string{
 		agentUpdateProofDomain, operation, method, networkID, nodeID, jobID, strconv.Itoa(attempt),
 		state, safeError, resultVersion, occurredAt.Format(time.RFC3339Nano), nonce,
-	}, "\n"))
+	}
+	if maintHS != nil || mainHS != nil {
+		maintTS, mainTS := "", ""
+		if maintHS != nil {
+			maintTS = maintHS.UTC().Format(time.RFC3339Nano)
+		}
+		if mainHS != nil {
+			mainTS = mainHS.UTC().Format(time.RFC3339Nano)
+		}
+		fields = append(fields, maintTS, mainTS)
+	}
+	message := []byte(strings.Join(fields, "\n"))
 	proof := agentUpdateProof{
 		Version: 1, Attempt: attempt, OccurredAt: occurredAt, Nonce: nonce,
 		Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(privateKey, message)),
@@ -170,11 +191,56 @@ func validAgentUpdateJob(job AgentUpdateJob, networkID, nodeID, osName, arch str
 
 func validAgentUpdateState(state string) bool {
 	switch state {
-	case "downloading", "verifying", "installing", "restarting", "succeeded", "failed", "rolled_back":
+	case "maintenance_starting", "awaiting_maintenance_handshake",
+		"downloading", "verifying", "installing", "restarting",
+		"awaiting_main_handshake", "maintenance_retained", "released",
+		"succeeded", "failed", "rolled_back":
 		return true
 	default:
 		return false
 	}
+}
+
+// MaintenancePeerConfig describes a peer in the companion maintenance network.
+type MaintenancePeerConfig struct {
+	NodeID              string   `json:"node_id"`
+	PublicKey           string   `json:"public_key"`
+	TunnelAddress       string   `json:"tunnel_address"`
+	AllowedIPs          []string `json:"allowed_ips"`
+	Endpoint            string   `json:"endpoint,omitempty"`
+	LocalAddresses      []string `json:"local_addresses,omitempty"`
+	PersistentKeepalive int      `json:"persistent_keepalive"`
+	Bastion             bool     `json:"bastion,omitempty"`
+}
+
+// MaintenanceConfig describes the node's companion maintenance network config.
+type MaintenanceConfig struct {
+	Version              int                     `json:"version"`
+	NetworkID            string                  `json:"network_id"`
+	MaintenanceNetworkID string                  `json:"maintenance_network_id"`
+	CIDR                 string                  `json:"cidr"`
+	NodeID               string                  `json:"node_id"`
+	TunnelAddress        string                  `json:"tunnel_address"`
+	ListenPort           int                     `json:"listen_port,omitempty"`
+	Bastion              bool                    `json:"bastion,omitempty"`
+	Peers                []MaintenancePeerConfig `json:"peers"`
+}
+
+// GetMaintenanceConfig fetches the service-provisioned maintenance config for nodeID.
+func (c *Client) GetMaintenanceConfig(ctx context.Context, networkID, nodeID string) (MaintenanceConfig, error) {
+	if !config.ValidIdentifier(networkID) || !config.ValidIdentifier(nodeID) {
+		return MaintenanceConfig{}, errors.New("networkID and nodeID are required")
+	}
+	path := "/api/v1/networks/" + url.PathEscape(networkID) + "/nodes/" + url.PathEscape(nodeID) + "/maintenance-config"
+	data, err := c.request(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return MaintenanceConfig{}, err
+	}
+	var cfg MaintenanceConfig
+	if err := json.Unmarshal(data, &cfg); err != nil || cfg.Version != 1 || cfg.TunnelAddress == "" {
+		return MaintenanceConfig{}, c.responseBodyError("service returned an invalid maintenance configuration", data)
+	}
+	return cfg, nil
 }
 
 func validSafeAgentUpdateError(value string) bool {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/installstate"
+	"github.com/peerimeter/peerimeter-agent/internal/maintenance"
 	"github.com/peerimeter/peerimeter-agent/internal/selfupdate"
 	"github.com/peerimeter/peerimeter-agent/internal/service"
 	"github.com/peerimeter/peerimeter-agent/internal/serviceapi"
@@ -223,6 +224,7 @@ func runManagedUpdateRunner(ctx context.Context, args []string) (runErr error) {
 	if err := validateManagedUpdateReservation(filepath.Dir(executable), receiptPath, receipt); err != nil {
 		return err
 	}
+	mainRestartAt := time.Now().UTC()
 	progress := newSelfUpdateProgress(io.Discard)
 	progress.onStage = func(message string) error {
 		switch message {
@@ -235,6 +237,7 @@ func runManagedUpdateRunner(ctx context.Context, args []string) (runErr error) {
 				return err
 			}
 		case "Starting the updated agent service":
+			mainRestartAt = time.Now().UTC()
 			if err := reportManagedUpdateProgress(ctx, receiptPath, id, "restarting"); err != nil {
 				return err
 			}
@@ -250,10 +253,46 @@ func runManagedUpdateRunner(ctx context.Context, args []string) (runErr error) {
 	}
 	updateErr := runManagedSelfUpdate(ctx, filepath.Dir(executable), tag, digest, progress, receiptPath, id)
 	runErr = updateErr
+	if runErr == nil && receipt.Maintenance != nil {
+		runErr = verifyMainHandshakeAndTeardownMaintenance(ctx, receiptPath, id, receipt.Maintenance, mainRestartAt)
+	}
 	if err := finishManagedUpdateReceipt(receiptPath, id, runErr); err != nil {
 		runErr = errors.Join(runErr, err)
 	}
 	return runErr
+}
+
+func verifyMainHandshakeAndTeardownMaintenance(ctx context.Context, receiptPath, helperID string, maint *managedUpdateMaintenance, since time.Time) error {
+	if maint == nil {
+		return nil
+	}
+	_ = reportManagedUpdateProgress(ctx, receiptPath, helperID, "awaiting_main_handshake")
+	if maint.MainInterfaceName == "" || maint.BastionMainPublicKey == "" {
+		return errors.New("main_handshake_timeout")
+	}
+	hs, err := maintenance.WaitForFreshHandshake(ctx, maintenance.WgctrlHandshakeInspector{}, maint.MainInterfaceName, maint.BastionMainPublicKey, since, false, 45*time.Second, 500*time.Millisecond)
+	if err != nil {
+		// Retain maintenance tunnel when main-network handshake fails or times out.
+		return errors.New("main_handshake_timeout")
+	}
+	if loaded, loadErr := loadManagedUpdateReceipt(receiptPath, helperID, "", ""); loadErr == nil && loaded.Maintenance != nil {
+		hsTime := hs.LastHandshakeTime
+		loaded.Maintenance.MainLastHandshake = &hsTime
+		if encoded, mErr := json.Marshal(loaded); mErr == nil {
+			_ = writeManagedUpdateReceipt(receiptPath, loaded.Job.ID, append(encoded, '\n'))
+		}
+	}
+	if maint.ConfigPath == "" {
+		return errors.New("maintenance_teardown_failed")
+	}
+	cfg, err := maintenance.LoadConfig(maint.ConfigPath)
+	if err != nil {
+		return errors.New("maintenance_teardown_failed")
+	}
+	if err := maintenance.NewTunnelManager().Stop(ctx, cfg); err != nil {
+		return errors.New("maintenance_teardown_failed")
+	}
+	return nil
 }
 
 func validateManagedUpdateReservation(installDir, receiptPath string, receipt managedUpdateReceipt) error {
@@ -365,6 +404,9 @@ func finishManagedUpdateReceipt(path, id string, runErr error) error {
 	receipt.HelperFinished = true
 	if runErr != nil {
 		receipt.HelperError = "update_failed"
+		if runErr.Error() == "main_handshake_timeout" || runErr.Error() == "maintenance_teardown_failed" {
+			receipt.HelperError = runErr.Error()
+		}
 		var rolledBack *selfUpdateRolledBackError
 		if errors.As(runErr, &rolledBack) {
 			receipt.HelperError = "rolled_back"

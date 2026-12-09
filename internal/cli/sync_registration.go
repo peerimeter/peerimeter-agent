@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"github.com/peerimeter/peerimeter-agent/internal/discovery"
+	"github.com/peerimeter/peerimeter-agent/internal/maintenance"
 	"github.com/peerimeter/peerimeter-agent/internal/platform"
 	"github.com/peerimeter/peerimeter-agent/internal/revocation"
 	"github.com/peerimeter/peerimeter-agent/internal/serviceapi"
@@ -136,6 +138,18 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 	if options.runtimeTelemetry != nil {
 		telemetry = *options.runtimeTelemetry
 	}
+	var maintPrivKey, maintPubKey string
+	var maintListenPort int
+	if maintenance.CheckPlatformSupport(runtime.GOOS, os.Getenv("TERMUX_APP__PACKAGE_NAME")) == nil && options.revocationKeyFile != "" {
+		maintDir := filepath.Join(filepath.Dir(options.revocationKeyFile), "maintenance", networkID)
+		if priv, pub, keyErr := maintenance.EnsureLocalKeypair(filepath.Join(maintDir, "maintenance.key")); keyErr == nil {
+			maintPrivKey, maintPubKey = priv, pub
+			maintListenPort = desired.Interface.ListenPort + 1
+			if maintListenPort <= 0 || maintListenPort > 65535 {
+				maintListenPort = 51821
+			}
+		}
+	}
 	updated, err := client.RegisterNode(ctx, networkID, nodeID, serviceapi.NodeRegistration{
 		Version: 1, AgentCLIVersion: Version, PublicKey: publicKey, RevocationKey: revocationKey, ListenPort: desired.Interface.ListenPort,
 		PrimaryInterface: underlay.Name, LocalAddresses: underlay.Addresses,
@@ -153,9 +167,14 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 		KeepAlive:            &keepAlive,
 		IPv6:                 &serviceapi.NodeIPv6Status{PrimaryInterface: ipv6Status.PrimaryInterface, Global: ipv6Status.Global},
 		HostsFileManaged:     options.hostsFileManaged,
+		MaintenancePublicKey: maintPubKey,
+		MaintenanceListenPort: maintListenPort,
 	})
 	if err != nil {
 		return serviceapi.RegisteredNode{}, fmt.Errorf("cannot refresh node registration: %w", err)
+	}
+	if maintPrivKey != "" && maintPubKey != "" {
+		syncMaintenanceWGConfig(ctx, client, networkID, nodeID, filepath.Join(filepath.Dir(options.revocationKeyFile), "maintenance", networkID), maintPrivKey, maintListenPort, desired.Interface.Address)
 	}
 	if candidate != nil {
 		if updated.EndpointCandidate == nil {
@@ -166,6 +185,42 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 		}
 	}
 	return updated, nil
+}
+
+func syncMaintenanceWGConfig(ctx context.Context, client *serviceapi.Client, networkID, nodeID, configDir, privKey string, listenPort int, mainAddresses []string) {
+	maintCfg, err := client.GetMaintenanceConfig(ctx, networkID, nodeID)
+	if err != nil || len(maintCfg.Peers) == 0 {
+		return
+	}
+	peers := make([]maintenance.WGQuickPeer, 0, len(maintCfg.Peers))
+	for _, p := range maintCfg.Peers {
+		peers = append(peers, maintenance.WGQuickPeer{
+			PublicKey:           p.PublicKey,
+			AllowedIPs:          p.AllowedIPs,
+			Endpoint:            p.Endpoint,
+			PersistentKeepalive: p.PersistentKeepalive,
+		})
+	}
+	var mainCIDRs []netip.Prefix
+	for _, mainAddress := range mainAddresses {
+		if p, err := netip.ParsePrefix(mainAddress); err == nil {
+			mainCIDRs = append(mainCIDRs, p)
+		} else if a, err := netip.ParseAddr(strings.Split(mainAddress, "/")[0]); err == nil {
+			mainCIDRs = append(mainCIDRs, netip.PrefixFrom(a, 24))
+		}
+	}
+	_ = maintenance.WriteWGQuickConfig(
+		filepath.Join(configDir, "wg-maint.conf"),
+		privKey,
+		maintCfg.TunnelAddress,
+		listenPort,
+		peers,
+		maintenance.ValidationOptions{
+			TargetOS:       runtime.GOOS,
+			TermuxPackage:  os.Getenv("TERMUX_APP__PACKAGE_NAME"),
+			MainAgentCIDRs: mainCIDRs,
+		},
+	)
 }
 
 var errServiceRetainedCandidate = errors.New("service retained an earlier endpoint candidate")
