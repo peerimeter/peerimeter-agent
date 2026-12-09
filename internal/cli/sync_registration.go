@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -138,52 +139,75 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 	if options.runtimeTelemetry != nil {
 		telemetry = *options.runtimeTelemetry
 	}
-	var maintPrivKey, maintPubKey string
+	var maintPrivKey, maintPubKey, maintInterfaceName string
 	var maintListenPort int
 	var maintActive *bool
 	if maintenance.CheckPlatformSupport(runtime.GOOS, os.Getenv("TERMUX_APP__PACKAGE_NAME")) == nil && options.revocationKeyFile != "" {
 		maintDir := filepath.Join(filepath.Dir(options.revocationKeyFile), "maintenance", networkID)
+		legacyConf := filepath.Join(maintDir, "wg-maint.conf")
+		if cfg, cfgErr := maintenance.LoadConfig(legacyConf); cfgErr == nil {
+			tunnels := maintenance.NewTunnelManager()
+			if status, stErr := tunnels.Status(ctx, cfg); stErr == nil && status.Active {
+				if stopErr := tunnels.Stop(ctx, cfg); stopErr != nil {
+					slog.Warn("legacy maintenance tunnel stop failed", "network_id", networkID, "interface", cfg.InterfaceName, "error", stopErr)
+				} else {
+					slog.Info("stopped legacy maintenance tunnel before rename", "network_id", networkID, "interface", cfg.InterfaceName)
+				}
+			}
+			_ = os.Remove(legacyConf)
+		}
 		if priv, pub, keyErr := maintenance.EnsureLocalKeypair(filepath.Join(maintDir, "maintenance.key")); keyErr == nil {
 			maintPrivKey, maintPubKey = priv, pub
+			maintInterfaceName = strings.TrimSuffix(maintenance.DefaultConfigFileName, filepath.Ext(maintenance.DefaultConfigFileName))
 			maintListenPort = desired.Interface.ListenPort + 1
 			if maintListenPort <= 0 || maintListenPort > 65535 {
 				maintListenPort = 51821
 			}
 		}
-		if cfg, cfgErr := maintenance.LoadConfig(filepath.Join(maintDir, "wg-maint.conf")); cfgErr == nil {
+		if cfg, cfgErr := maintenance.LoadConfig(filepath.Join(maintDir, maintenance.DefaultConfigFileName)); cfgErr == nil {
 			if status, stErr := maintenance.NewTunnelManager().Status(ctx, cfg); stErr == nil {
 				active := status.Active
 				maintActive = &active
 			}
 		}
 	}
-	updated, err := client.RegisterNode(ctx, networkID, nodeID, serviceapi.NodeRegistration{
+	registrationPayload := serviceapi.NodeRegistration{
 		Version: 1, AgentCLIVersion: Version, PublicKey: publicKey, RevocationKey: revocationKey, ListenPort: desired.Interface.ListenPort,
-		PrimaryInterface: underlay.Name, LocalAddresses: underlay.Addresses,
+		PrimaryInterface: underlay.Name, InterfaceName: desired.Interface.Name, LocalAddresses: underlay.Addresses,
 		PublicEndpoint: previous.PublicEndpoint, EndpointCandidate: candidate,
-		OS:                    runtime.GOOS,
-		Arch:                  runtime.GOARCH,
-		AuthType:              authType,
-		CLIDeviceID:           options.cliDeviceID,
-		AgentUpdateSupported:  options.agentUpdateSupported && managedAgentUpdateCapability(true),
-		WireGuardEngine:       telemetry.wireGuardEngine,
-		WireGuardBackend:      telemetry.wireGuardBackend,
-		STUNSocket:            telemetry.stunSocket,
-		TermuxAppVersion:      telemetry.termuxAppVersion,
-		MTU:                   platform.EffectiveMTU(desired.Interface.MTU),
-		KeepAlive:             &keepAlive,
-		IPv6:                  &serviceapi.NodeIPv6Status{PrimaryInterface: ipv6Status.PrimaryInterface, Global: ipv6Status.Global},
-		HostsFileManaged:      options.hostsFileManaged,
-		MaintenancePublicKey:  maintPubKey,
-		MaintenanceListenPort: maintListenPort,
-		MaintenanceActive:     maintActive,
-	})
+		OS:                       runtime.GOOS,
+		Arch:                     runtime.GOARCH,
+		AuthType:                 authType,
+		CLIDeviceID:              options.cliDeviceID,
+		AgentUpdateSupported:     options.agentUpdateSupported && managedAgentUpdateCapability(true),
+		WireGuardEngine:          telemetry.wireGuardEngine,
+		WireGuardBackend:         telemetry.wireGuardBackend,
+		STUNSocket:               telemetry.stunSocket,
+		TermuxAppVersion:         telemetry.termuxAppVersion,
+		MTU:                      platform.EffectiveMTU(desired.Interface.MTU),
+		KeepAlive:                &keepAlive,
+		IPv6:                     &serviceapi.NodeIPv6Status{PrimaryInterface: ipv6Status.PrimaryInterface, Global: ipv6Status.Global},
+		HostsFileManaged:         options.hostsFileManaged,
+		MaintenancePublicKey:     maintPubKey,
+		MaintenanceInterfaceName: maintInterfaceName,
+		MaintenanceListenPort:    maintListenPort,
+		MaintenanceActive:        maintActive,
+	}
+	updated, err := client.RegisterNode(ctx, networkID, nodeID, registrationPayload)
 	if err != nil {
 		return serviceapi.RegisteredNode{}, fmt.Errorf("cannot refresh node registration: %w", err)
 	}
 	if maintPrivKey != "" && maintPubKey != "" {
-		if syncErr := syncMaintenanceWGConfig(ctx, client, networkID, nodeID, filepath.Join(filepath.Dir(options.revocationKeyFile), "maintenance", networkID), maintPrivKey, maintListenPort, desired.Interface.Address); syncErr != nil {
+		maintDir := filepath.Join(filepath.Dir(options.revocationKeyFile), "maintenance", networkID)
+		newActive, syncErr := syncMaintenanceWGConfig(ctx, client, networkID, nodeID, maintDir, maintPrivKey, maintListenPort, desired.Interface.Address)
+		if syncErr != nil {
 			return serviceapi.RegisteredNode{}, fmt.Errorf("cannot write maintenance configuration: %w", syncErr)
+		}
+		if newActive != nil && (maintActive == nil || *newActive != *maintActive) {
+			registrationPayload.MaintenanceActive = newActive
+			if refreshed, refreshErr := client.RegisterNode(ctx, networkID, nodeID, registrationPayload); refreshErr == nil {
+				updated = refreshed
+			}
 		}
 	}
 	if candidate != nil {
@@ -197,10 +221,15 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 	return updated, nil
 }
 
-func syncMaintenanceWGConfig(ctx context.Context, client *serviceapi.Client, networkID, nodeID, configDir, privKey string, listenPort int, mainAddresses []string) error {
+func syncMaintenanceWGConfig(ctx context.Context, client *serviceapi.Client, networkID, nodeID, configDir, privKey string, listenPort int, mainAddresses []string) (*bool, error) {
 	maintCfg, err := client.GetMaintenanceConfig(ctx, networkID, nodeID)
-	if err != nil || len(maintCfg.Peers) == 0 {
-		return nil
+	if err != nil {
+		slog.Debug("support tunnel config fetch skipped", "network_id", networkID, "error", err)
+		return nil, nil
+	}
+	if len(maintCfg.Peers) == 0 {
+		slog.Debug("support tunnel has no peers configured", "network_id", networkID)
+		return nil, nil
 	}
 	peers := make([]maintenance.WGQuickPeer, 0, len(maintCfg.Peers))
 	for _, p := range maintCfg.Peers {
@@ -219,7 +248,7 @@ func syncMaintenanceWGConfig(ctx context.Context, client *serviceapi.Client, net
 			mainCIDRs = append(mainCIDRs, netip.PrefixFrom(a, 24))
 		}
 	}
-	confPath := filepath.Join(configDir, "wg-maint.conf")
+	confPath := filepath.Join(configDir, maintenance.DefaultConfigFileName)
 	if err := maintenance.WriteWGQuickConfig(
 		confPath,
 		privKey,
@@ -232,20 +261,37 @@ func syncMaintenanceWGConfig(ctx context.Context, client *serviceapi.Client, net
 			MainAgentCIDRs: mainCIDRs,
 		},
 	); err != nil {
-		return err
+		return nil, err
 	}
 	if maintCfg.DesiredState == "running" || maintCfg.DesiredState == "stopped" {
 		if cfg, loadErr := maintenance.LoadConfig(confPath); loadErr == nil {
 			tunnels := maintenance.NewTunnelManager()
 			status, stErr := tunnels.Status(ctx, cfg)
-			if maintCfg.DesiredState == "running" && (stErr != nil || !status.Active) {
-				_ = tunnels.Start(ctx, cfg)
-			} else if maintCfg.DesiredState == "stopped" && stErr == nil && status.Active {
-				_ = tunnels.Stop(ctx, cfg)
+			currentActive := stErr == nil && status.Active
+			if maintCfg.DesiredState == "running" && !currentActive {
+				slog.Info("starting support tunnel", "network_id", networkID, "interface", cfg.InterfaceName)
+				if startErr := tunnels.Start(ctx, cfg); startErr != nil {
+					slog.Warn("support tunnel start failed", "network_id", networkID, "interface", cfg.InterfaceName, "error", startErr)
+				} else {
+					slog.Info("support tunnel started", "network_id", networkID, "interface", cfg.InterfaceName)
+				}
+			} else if maintCfg.DesiredState == "stopped" && currentActive {
+				slog.Info("stopping support tunnel", "network_id", networkID, "interface", cfg.InterfaceName)
+				if stopErr := tunnels.Stop(ctx, cfg); stopErr != nil {
+					slog.Warn("support tunnel stop failed", "network_id", networkID, "interface", cfg.InterfaceName, "error", stopErr)
+				} else {
+					slog.Info("support tunnel stopped", "network_id", networkID, "interface", cfg.InterfaceName)
+				}
 			}
+			if afterStatus, afterErr := tunnels.Status(ctx, cfg); afterErr == nil {
+				active := afterStatus.Active
+				return &active, nil
+			}
+		} else {
+			slog.Warn("load support tunnel config failed", "network_id", networkID, "path", confPath, "error", loadErr)
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 var errServiceRetainedCandidate = errors.New("service retained an earlier endpoint candidate")

@@ -13,9 +13,12 @@ import (
 	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"github.com/peerimeter/peerimeter-agent/internal/local"
+	"github.com/peerimeter/peerimeter-agent/internal/maintenance"
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
 	"github.com/peerimeter/peerimeter-agent/internal/platform"
 	"github.com/peerimeter/peerimeter-agent/internal/service"
+	"golang.zx2c4.com/wireguard/wgctrl"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 type networkSnapshots struct {
@@ -120,6 +123,69 @@ func readNetworkSnapshots(ctx context.Context, layout paths.Layout, requestedID 
 		snapshots = append(snapshots, snapshot)
 	}
 	return snapshots, errors.Join(failures...)
+}
+
+func readSupportSnapshots(ctx context.Context, layout paths.Layout, requestedID string) []platform.Snapshot {
+	runtimes, err := networkRuntimeLayouts(ctx, layout, requestedID)
+	if err != nil || len(runtimes) == 0 {
+		return nil
+	}
+	client, err := wgctrl.New()
+	if err != nil {
+		return nil
+	}
+	defer client.Close()
+
+	var snapshots []platform.Snapshot
+	seenInterfaces := make(map[string]struct{})
+	for _, runtime := range runtimes {
+		confPath := filepath.Join(runtime.layout.StateDir, "maintenance", runtime.networkID, maintenance.DefaultConfigFileName)
+		cfg, cfgErr := maintenance.LoadConfig(confPath)
+		if cfgErr != nil || cfg.InterfaceName == "" {
+			continue
+		}
+		if _, seen := seenInterfaces[cfg.InterfaceName]; seen {
+			continue
+		}
+		dev, devErr := client.Device(cfg.InterfaceName)
+		if devErr != nil {
+			continue
+		}
+		seenInterfaces[cfg.InterfaceName] = struct{}{}
+		snapshots = append(snapshots, snapshotFromWGDevice(runtime.networkID, dev))
+	}
+	return snapshots
+}
+
+func snapshotFromWGDevice(networkID string, dev *wgtypes.Device) platform.Snapshot {
+	peers := make([]platform.PeerState, 0, len(dev.Peers))
+	for _, p := range dev.Peers {
+		endpoint := ""
+		if p.Endpoint != nil {
+			endpoint = p.Endpoint.String()
+		}
+		allowedIPs := make([]string, 0, len(p.AllowedIPs))
+		for _, ipNet := range p.AllowedIPs {
+			allowedIPs = append(allowedIPs, ipNet.String())
+		}
+		peers = append(peers, platform.PeerState{
+			PublicKey:                  p.PublicKey.String(),
+			Endpoint:                   endpoint,
+			AllowedIPs:                 allowedIPs,
+			LastHandshake:              p.LastHandshakeTime,
+			ReceivedBytes:              uint64(max(0, p.ReceiveBytes)),
+			SentBytes:                  uint64(max(0, p.TransmitBytes)),
+			PersistentKeepaliveSeconds: int(p.PersistentKeepaliveInterval.Seconds()),
+		})
+	}
+	return platform.Snapshot{
+		NetworkID:     networkID,
+		NetworkName:   "support",
+		InterfaceName: dev.Name,
+		PublicKey:     dev.PublicKey.String(),
+		ListenPort:    dev.ListenPort,
+		Peers:         peers,
+	}
 }
 
 func readNetworkSnapshot(ctx context.Context, runtimeDir string) (platform.Snapshot, error) {

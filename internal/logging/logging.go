@@ -14,21 +14,51 @@ import (
 )
 
 const FormatEnv = config.LogFormatEnv
+const LevelEnv = config.LogLevelEnv
+
+// ParseLevel parses a structured logging level name.
+func ParseLevel(raw string) (slog.Level, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "info":
+		return slog.LevelInfo, nil
+	case "debug":
+		return slog.LevelDebug, nil
+	case "warn", "warning":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return slog.LevelInfo, fmt.Errorf("%s must be debug, info, warn, or error", LevelEnv)
+	}
+}
 
 // NewHandler selects console, plain text, or JSON logging. Console output colors
 // log levels only when writing to a terminal and honors NO_COLOR.
 func NewHandler(format string, out io.Writer) (slog.Handler, error) {
+	return NewHandlerWithLevel(format, "", out)
+}
+
+// NewHandlerWithLevel selects console, plain text, or JSON logging at the given level.
+func NewHandlerWithLevel(format, level string, out io.Writer) (slog.Handler, error) {
+	parsedLevel, err := ParseLevel(level)
+	if err != nil {
+		return nil, err
+	}
 	switch strings.ToLower(strings.TrimSpace(format)) {
 	case "", "console":
 		var writer io.Writer = out
 		if terminalColorEnabled(out) {
 			writer = coloredLevels{out: out}
 		}
-		return newConsoleHandler(writer), nil
+		h := newConsoleHandler(writer)
+		h.level = parsedLevel
+		return h, nil
 	case "text":
-		return newConsoleHandler(out), nil
+		h := newConsoleHandler(out)
+		h.level = parsedLevel
+		return h, nil
 	case "json":
-		return slog.NewJSONHandler(out, nil), nil
+		return slog.NewJSONHandler(out, &slog.HandlerOptions{Level: parsedLevel}), nil
 	default:
 		return nil, fmt.Errorf("%s must be console, text, or json", FormatEnv)
 	}
@@ -36,14 +66,25 @@ func NewHandler(format string, out io.Writer) (slog.Handler, error) {
 
 // NewDaemonHandler formats daemon logs with timestamps and no ANSI colors.
 func NewDaemonHandler(format string, out io.Writer) (slog.Handler, error) {
+	return NewDaemonHandlerWithLevel(format, "", out)
+}
+
+// NewDaemonHandlerWithLevel formats daemon logs with timestamps, no ANSI colors, and the given level.
+func NewDaemonHandlerWithLevel(format, level string, out io.Writer) (slog.Handler, error) {
+	parsedLevel, err := ParseLevel(level)
+	if err != nil {
+		return nil, err
+	}
 	format = strings.ToLower(strings.TrimSpace(format))
 	if format == "json" {
-		return slog.NewJSONHandler(out, nil), nil
+		return slog.NewJSONHandler(out, &slog.HandlerOptions{Level: parsedLevel}), nil
 	}
 	if format != "" && format != "console" && format != "text" {
 		return nil, fmt.Errorf("%s must be console, text, or json", FormatEnv)
 	}
-	return newTimestampConsoleHandler(out), nil
+	h := newTimestampConsoleHandler(out)
+	h.level = parsedLevel
+	return h, nil
 }
 
 // NewWireGuardDriverWriter adapts WireGuardNT's standard-library logs to the

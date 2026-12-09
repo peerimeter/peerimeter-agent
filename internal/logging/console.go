@@ -20,19 +20,22 @@ type consoleHandler struct {
 	out        io.Writer
 	mu         *sync.Mutex
 	timestamps bool
+	level      slog.Level
 	attrs      []consoleAttr
 	groups     []string
 }
 
 func newConsoleHandler(out io.Writer) *consoleHandler {
-	return &consoleHandler{out: out, mu: &sync.Mutex{}}
+	return &consoleHandler{out: out, mu: &sync.Mutex{}, level: slog.LevelInfo}
 }
 
 func newTimestampConsoleHandler(out io.Writer) *consoleHandler {
-	return &consoleHandler{out: out, mu: &sync.Mutex{}, timestamps: true}
+	return &consoleHandler{out: out, mu: &sync.Mutex{}, timestamps: true, level: slog.LevelInfo}
 }
 
-func (h *consoleHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h *consoleHandler) Enabled(_ context.Context, level slog.Level) bool {
+	return level >= h.level
+}
 
 func (h *consoleHandler) Handle(_ context.Context, record slog.Record) error {
 	var line strings.Builder

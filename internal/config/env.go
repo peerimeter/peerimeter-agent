@@ -13,6 +13,12 @@ const LogFormatEnv = "PEERIMETER_LOG_FORMAT"
 // LogFormatAliasEnv is the unprefixed fallback for LogFormatEnv.
 const LogFormatAliasEnv = "LOG_FORMAT"
 
+// LogLevelEnv names the process variable that selects diagnostic log level.
+const LogLevelEnv = "PEERIMETER_LOG_LEVEL"
+
+// LogLevelAliasEnv is the unprefixed fallback for LogLevelEnv.
+const LogLevelAliasEnv = "LOG_LEVEL"
+
 // AllowInsecureDirsEnv names the process variable that disables strict
 // directory ownership, permission, and ACL checks on installation directories.
 const AllowInsecureDirsEnv = "PEERIMETER_ALLOW_INSECURE_DIRS"
@@ -20,6 +26,7 @@ const AllowInsecureDirsEnv = "PEERIMETER_ALLOW_INSECURE_DIRS"
 // Environment contains process-level settings read from environment variables.
 type Environment struct {
 	LogFormat         string `env:"PEERIMETER_LOG_FORMAT" envDefault:"console"`
+	LogLevel          string `env:"PEERIMETER_LOG_LEVEL" envDefault:"info"`
 	AllowInsecureDirs bool   `env:"PEERIMETER_ALLOW_INSECURE_DIRS" envDefault:"false"`
 }
 
@@ -35,6 +42,11 @@ func LoadEnvironment() (Environment, error) {
 	if strings.TrimSpace(values[LogFormatEnv]) == "" {
 		if fallback := strings.TrimSpace(values[LogFormatAliasEnv]); fallback != "" {
 			values[LogFormatEnv] = fallback
+		}
+	}
+	if strings.TrimSpace(values[LogLevelEnv]) == "" {
+		if fallback := strings.TrimSpace(values[LogLevelAliasEnv]); fallback != "" {
+			values[LogLevelEnv] = fallback
 		}
 	}
 	if value, ok := values[AllowInsecureDirsEnv]; ok {

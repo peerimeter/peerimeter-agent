@@ -44,6 +44,7 @@ func newPeerViewCommand(app *application) *cobra.Command {
 			return err
 		}
 		snapshots, readErr := readNetworkSnapshots(cmd.Context(), layout, networkID)
+		snapshots = append(snapshots, readSupportSnapshots(cmd.Context(), layout, networkID)...)
 		if len(snapshots) == 0 {
 			return readErr
 		}

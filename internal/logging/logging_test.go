@@ -117,3 +117,30 @@ func TestConsoleHandlerReturnsWriterError(t *testing.T) {
 		t.Fatalf("Handle error = %v, want %v", err, want)
 	}
 }
+
+func TestHandlerLogLevelFiltering(t *testing.T) {
+	var infoOut bytes.Buffer
+	infoHandler, err := NewHandlerWithLevel("text", "info", &infoOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slog.New(infoHandler).Debug("hidden")
+	slog.New(infoHandler).Info("visible")
+	if strings.Contains(infoOut.String(), "hidden") || !strings.Contains(infoOut.String(), "visible") {
+		t.Fatalf("info-level output = %q", infoOut.String())
+	}
+
+	var debugOut bytes.Buffer
+	debugHandler, err := NewDaemonHandlerWithLevel("text", "debug", &debugOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slog.New(debugHandler).Debug("trace")
+	if !strings.Contains(debugOut.String(), "DEBUG trace") {
+		t.Fatalf("debug-level output = %q", debugOut.String())
+	}
+
+	if _, err := ParseLevel("verbose"); err == nil {
+		t.Fatal("ParseLevel accepted invalid level")
+	}
+}

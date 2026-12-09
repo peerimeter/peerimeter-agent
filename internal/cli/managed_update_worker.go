@@ -1040,7 +1040,7 @@ func (w *managedUpdateWorker) prepareMaintenanceTunnel(ctx context.Context, clie
 	}, key)
 	receipt.State = "maintenance_starting"
 
-	maintConfigPath := filepath.Join(filepath.Dir(w.keyPath), "maintenance", w.networkID, "wg-maint.conf")
+	maintConfigPath := filepath.Join(filepath.Dir(w.keyPath), "maintenance", w.networkID, maintenance.DefaultConfigFileName)
 	cfg, err := maintenance.LoadConfig(maintConfigPath)
 	if err != nil {
 		reportFail("maintenance_preflight_failed")

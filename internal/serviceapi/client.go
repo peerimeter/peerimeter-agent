@@ -67,8 +67,9 @@ type NodeRegistration struct {
 	PublicKey             string             `json:"public_key"`
 	RevocationKey         string             `json:"revocation_key,omitempty"`
 	ListenPort            int                `json:"listen_port"`
-	PrimaryInterface      string             `json:"primary_interface"`
-	LocalAddresses        []string           `json:"local_addresses"`
+	PrimaryInterface         string             `json:"primary_interface"`
+	InterfaceName            string             `json:"interface_name,omitempty"`
+	LocalAddresses           []string           `json:"local_addresses"`
 	PublicEndpoint        string             `json:"public_endpoint,omitempty"`
 	EndpointCandidate     *EndpointCandidate `json:"endpoint_candidate,omitempty"`
 	OS                    string             `json:"os,omitempty"`
@@ -84,9 +85,10 @@ type NodeRegistration struct {
 	KeepAlive             *int               `json:"keepalive,omitempty"`
 	IPv6                  *NodeIPv6Status    `json:"ipv6,omitempty"`
 	HostsFileManaged      *bool              `json:"hosts_file_managed,omitempty"`
-	MaintenancePublicKey  string             `json:"maintenance_public_key,omitempty"`
-	MaintenanceListenPort int                `json:"maintenance_listen_port,omitempty"`
-	MaintenanceActive     *bool              `json:"maintenance_active,omitempty"`
+	MaintenancePublicKey     string             `json:"maintenance_public_key,omitempty"`
+	MaintenanceInterfaceName string             `json:"maintenance_interface_name,omitempty"`
+	MaintenanceListenPort    int                `json:"maintenance_listen_port,omitempty"`
+	MaintenanceActive        *bool              `json:"maintenance_active,omitempty"`
 }
 
 type NodeConfig struct {

@@ -84,7 +84,7 @@ func runDaemon(cmd *cobra.Command, app *application, opts daemonOptions) error {
 		defer logFile.Close()
 		logOutput = independentLogWriter{logFile, os.Stderr}
 	}
-	restoreLogger, err := withDaemonLogger(app.jsonOutput, logOutput)
+	restoreLogger, err := withDaemonLoggerLevel(app.jsonOutput, app.debug, logOutput)
 	if err != nil {
 		return err
 	}

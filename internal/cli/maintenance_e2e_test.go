@@ -113,7 +113,7 @@ func TestMaintenanceBinaryEndToEnd(t *testing.T) {
 
 	writeMaintConfig := func(t *testing.T, allowed string) string {
 		t.Helper()
-		cfgPath := filepath.Join(t.TempDir(), "wg-maint.conf")
+		cfgPath := filepath.Join(t.TempDir(), "pm-support.conf")
 		raw := "[Interface]\n" +
 			"PrivateKey = " + e2eWGKey(t) + "\n" +
 			"Address = 10.250.0.2/24\n" +
@@ -345,7 +345,7 @@ func main() {
 		if _, err := os.Stat(marker); err != nil {
 			os.Exit(1)
 		}
-		fmt.Println("interface: wg-maint")
+		fmt.Println("interface: pm-support")
 	case "wireguard":
 		if len(os.Args) >= 2 && os.Args[1] == "/installtunnelservice" {
 			_ = os.WriteFile(marker, []byte("up\n"), 0600)
