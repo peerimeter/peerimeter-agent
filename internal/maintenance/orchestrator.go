@@ -74,8 +74,10 @@ func (o *Orchestrator) StartUpdate(ctx context.Context, opts StartOptions) (Pend
 		MaintenanceIP:         opts.Config.PrimaryIP(),
 		MainMeshIP:            opts.MainMeshIP,
 	}
-	if err := o.Tunnels.Start(ctx, opts.Config); err != nil {
-		return PendingUpdate{}, fmt.Errorf("start maintenance tunnel (main service left running): %w", err)
+	if status, statusErr := o.Tunnels.Status(ctx, opts.Config); statusErr != nil || !status.Active {
+		if err := o.Tunnels.Start(ctx, opts.Config); err != nil {
+			return PendingUpdate{}, fmt.Errorf("start maintenance tunnel (main service left running): %w", err)
+		}
 	}
 
 	state.Phase = PhaseAwaitingMaintenanceSSH
@@ -149,25 +151,58 @@ func (o *Orchestrator) RunPending(ctx context.Context) (PendingUpdate, error) {
 			_ = o.Store.Save(state)
 			return state, startErr
 		}
+		if state.Phase == PhaseAwaitingMaintenanceSSH || state.Phase == PhaseMaintenanceStarted {
+			state.MaintenanceSSHConfirmedAt = nil
+			_ = o.Store.Save(state)
+		}
 	}
 
 	if state.Phase == PhaseUpdating || state.Phase == PhaseAwaitingMaintenanceSSH || state.Phase == PhaseMaintenanceStarted {
 		if state.MaintenanceSSHConfirmedAt == nil {
 			err := errors.New("maintenance SSH connection was not confirmed before running update")
-			state.Phase = PhaseFailed
-			state.Error = err.Error()
-			_ = o.Store.Save(state)
+			_ = o.Store.WithLock(func() error {
+				cur, ok, loadErr := o.Store.Load()
+				if loadErr != nil || !ok || cur.ID != state.ID {
+					return errUpdateSuperseded
+				}
+				cur.Phase = PhaseFailed
+				cur.Error = err.Error()
+				state = cur
+				return o.Store.Save(cur)
+			})
 			return state, err
 		}
 		if updateErr := o.SelfUpdate(ctx, state.TargetVersion, state.ExpectedSHA256); updateErr != nil {
-			state.Phase = PhaseRollbackRetained
-			state.Error = updateErr.Error()
-			_ = o.Store.Save(state)
+			if lockErr := o.Store.WithLock(func() error {
+				cur, ok, loadErr := o.Store.Load()
+				if loadErr != nil {
+					return loadErr
+				}
+				if !ok || cur.ID != state.ID {
+					return errUpdateSuperseded
+				}
+				cur.Phase = PhaseRollbackRetained
+				cur.Error = updateErr.Error()
+				state = cur
+				return o.Store.Save(cur)
+			}); errors.Is(lockErr, errUpdateSuperseded) {
+				return state, errUpdateSuperseded
+			}
 			return state, fmt.Errorf("update failed; maintenance tunnel %s retained for recovery: %w", cfg.InterfaceName, updateErr)
 		}
-		state.Phase = PhaseAwaitingMainSSH
-		state.Error = ""
-		if err := o.Store.Save(state); err != nil {
+		if err := o.Store.WithLock(func() error {
+			cur, ok, loadErr := o.Store.Load()
+			if loadErr != nil {
+				return loadErr
+			}
+			if !ok || cur.ID != state.ID {
+				return errUpdateSuperseded
+			}
+			cur.Phase = PhaseAwaitingMainSSH
+			cur.Error = ""
+			state = cur
+			return o.Store.Save(cur)
+		}); err != nil {
 			return state, err
 		}
 	}
@@ -179,22 +214,40 @@ func (o *Orchestrator) RunPending(ctx context.Context) (PendingUpdate, error) {
 				if errors.Is(err, errUpdateSuperseded) {
 					return state, err
 				}
-				state.Phase = PhaseFailed
-				state.Error = err.Error()
-				_ = o.Store.Save(state)
-				return state, fmt.Errorf("main-network SSH login not verified; maintenance tunnel %s retained: %w", cfg.InterfaceName, err)
+				_ = o.Store.WithLock(func() error {
+					cur, ok, loadErr := o.Store.Load()
+					if loadErr != nil || !ok || cur.ID != state.ID {
+						return nil
+					}
+					cur.Error = err.Error()
+					state = cur
+					return o.Store.Save(cur)
+				})
+				return state, fmt.Errorf("main-network SSH login not verified; maintenance tunnel %s retained (run confirm-ssh --channel main to resume): %w", cfg.InterfaceName, err)
 			}
 			state = confirmed
 		}
-		if err := o.Tunnels.Stop(ctx, cfg); err != nil {
-			state.Phase = PhaseFailed
-			state.Error = err.Error()
-			_ = o.Store.Save(state)
-			return state, err
-		}
-		state.Phase = PhaseCompleted
-		state.Error = ""
-		if err := o.Store.Save(state); err != nil {
+		if err := o.Store.WithLock(func() error {
+			cur, ok, loadErr := o.Store.Load()
+			if loadErr != nil {
+				return loadErr
+			}
+			if !ok || cur.ID != state.ID {
+				return errUpdateSuperseded
+			}
+			if cur.MainSSHConfirmedAt == nil {
+				return errors.New("main-network SSH confirmation missing before tunnel teardown")
+			}
+			if stopErr := o.Tunnels.Stop(ctx, cfg); stopErr != nil {
+				cur.Error = stopErr.Error()
+				_ = o.Store.Save(cur)
+				return stopErr
+			}
+			cur.Phase = PhaseCompleted
+			cur.Error = ""
+			state = cur
+			return o.Store.Save(cur)
+		}); err != nil {
 			return state, err
 		}
 	}
@@ -208,23 +261,29 @@ func (o *Orchestrator) Recover(ctx context.Context) (PendingUpdate, bool, error)
 	if o.Store == nil || o.Tunnels == nil {
 		return PendingUpdate{}, false, errors.New("maintenance orchestrator is not fully initialized")
 	}
-	state, ok, err := o.Store.Load()
-	if err != nil || !ok {
-		return PendingUpdate{}, ok, err
-	}
-	if !state.RetainsMaintenance() {
-		return state, true, nil
-	}
-	cfg, err := LoadConfig(state.MaintenanceConfigPath)
-	if err != nil {
-		return state, true, err
-	}
-	if status, statusErr := o.Tunnels.Status(ctx, cfg); statusErr != nil || !status.Active {
-		if err := o.Tunnels.Start(ctx, cfg); err != nil {
-			return state, true, err
+	var state PendingUpdate
+	var ok bool
+	err := o.Store.WithLock(func() error {
+		var loadErr error
+		state, ok, loadErr = o.Store.Load()
+		if loadErr != nil || !ok {
+			return loadErr
 		}
-	}
-	return state, true, nil
+		if !state.RetainsMaintenance() {
+			return nil
+		}
+		cfg, cfgErr := LoadConfig(state.MaintenanceConfigPath)
+		if cfgErr != nil {
+			return cfgErr
+		}
+		if status, statusErr := o.Tunnels.Status(ctx, cfg); statusErr != nil || !status.Active {
+			if startErr := o.Tunnels.Start(ctx, cfg); startErr != nil {
+				return startErr
+			}
+		}
+		return nil
+	})
+	return state, ok, err
 }
 
 var errUpdateSuperseded = errors.New("maintenance update was superseded or cleared")

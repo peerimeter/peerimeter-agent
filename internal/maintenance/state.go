@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/gofrs/flock"
 	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 )
 
@@ -74,10 +75,14 @@ type StateStore struct {
 	Dir string
 }
 
-// NewStateStore returns a StateStore for the given directory.
+// NewStateStore returns a StateStore for the given directory, normalized to an
+// absolute path so detached OS services resolve the same location.
 func NewStateStore(dir string) *StateStore {
 	if dir == "" {
 		dir = DefaultStateDir()
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
 	}
 	return &StateStore{Dir: dir}
 }
@@ -87,7 +92,8 @@ func (s *StateStore) Path() string {
 	return filepath.Join(s.Dir, pendingFileName)
 }
 
-// WithLock serializes load-check-save state transactions across processes.
+// WithLock serializes load-check-save state transactions across processes using
+// an OS-managed file lock that is released automatically on process exit.
 func (s *StateStore) WithLock(fn func() error) error {
 	if s.Dir == "" {
 		return errors.New("maintenance state directory is required")
@@ -96,16 +102,16 @@ func (s *StateStore) WithLock(fn func() error) error {
 		return diagnostic.WithResource(errors.New("create maintenance state directory"), s.Dir, err.Error())
 	}
 	lockPath := filepath.Join(s.Dir, stateLockFileName)
+	fl := flock.New(lockPath)
 	deadline := time.Now().Add(stateLockTimeout)
 	for {
-		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err == nil {
-			_ = f.Close()
-			defer func() { _ = os.Remove(lockPath) }()
-			return fn()
-		}
-		if !errors.Is(err, os.ErrExist) {
+		locked, err := fl.TryLock()
+		if err != nil {
 			return diagnostic.WithResource(errors.New("acquire maintenance state lock"), lockPath, err.Error())
+		}
+		if locked {
+			defer func() { _ = fl.Unlock() }()
+			return fn()
 		}
 		if time.Now().After(deadline) {
 			return diagnostic.WithResource(errors.New("timed out waiting for maintenance state lock"), lockPath, "")
