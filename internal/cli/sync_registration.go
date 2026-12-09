@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
@@ -19,6 +20,7 @@ import (
 	"github.com/peerimeter/peerimeter-agent/internal/platform"
 	"github.com/peerimeter/peerimeter-agent/internal/revocation"
 	"github.com/peerimeter/peerimeter-agent/internal/serviceapi"
+	"github.com/peerimeter/peerimeter-agent/internal/stunprobe"
 )
 
 type managedRegistrationOptions struct {
@@ -139,7 +141,7 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 	if options.runtimeTelemetry != nil {
 		telemetry = *options.runtimeTelemetry
 	}
-	var maintPrivKey, maintPubKey, maintInterfaceName string
+	var maintPrivKey, maintPubKey, maintInterfaceName, maintEndpoint string
 	var maintListenPort int
 	var maintActive *bool
 	if maintenance.CheckPlatformSupport(runtime.GOOS, os.Getenv("TERMUX_APP__PACKAGE_NAME")) == nil && options.revocationKeyFile != "" {
@@ -170,6 +172,9 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 				maintActive = &active
 			}
 		}
+		if maintPubKey != "" && maintListenPort > 0 {
+			maintEndpoint = resolveMaintenanceEndpoint(ctx, maintListenPort, maintActive, candidate, previous)
+		}
 	}
 	registrationPayload := serviceapi.NodeRegistration{
 		Version: 1, AgentCLIVersion: Version, PublicKey: publicKey, RevocationKey: revocationKey, ListenPort: desired.Interface.ListenPort,
@@ -190,6 +195,7 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 		HostsFileManaged:         options.hostsFileManaged,
 		MaintenancePublicKey:     maintPubKey,
 		MaintenanceInterfaceName: maintInterfaceName,
+		MaintenanceEndpoint:      maintEndpoint,
 		MaintenanceListenPort:    maintListenPort,
 		MaintenanceActive:        maintActive,
 	}
@@ -295,6 +301,39 @@ func syncMaintenanceWGConfig(ctx context.Context, client *serviceapi.Client, net
 }
 
 var errServiceRetainedCandidate = errors.New("service retained an earlier endpoint candidate")
+
+func resolveMaintenanceEndpoint(ctx context.Context, listenPort int, maintActive *bool, candidate *serviceapi.EndpointCandidate, previous registeredPeer) string {
+	if maintActive == nil || !*maintActive {
+		probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		if mapped, err := stunprobe.ProbeContext(probeCtx, listenPort, ""); err == nil {
+			if addr, parseErr := netip.ParseAddr(mapped.MappedIP); parseErr == nil && mapped.MappedPort > 0 && mapped.MappedPort <= 65535 {
+				return netip.AddrPortFrom(addr, uint16(mapped.MappedPort)).String()
+			}
+		}
+	}
+	if previous.MaintenanceEndpoint != "" {
+		if prevAP, err := netip.ParseAddrPort(previous.MaintenanceEndpoint); err == nil && prevAP.Port() > 0 {
+			if candidate != nil {
+				if candAP, cErr := netip.ParseAddrPort(candidate.Endpoint); cErr == nil && candAP.Addr().IsValid() {
+					return netip.AddrPortFrom(candAP.Addr(), prevAP.Port()).String()
+				}
+			}
+			return prevAP.String()
+		}
+	}
+	if candidate != nil {
+		if candAP, err := netip.ParseAddrPort(candidate.Endpoint); err == nil && candAP.Addr().IsValid() {
+			return netip.AddrPortFrom(candAP.Addr(), uint16(listenPort)).String()
+		}
+	}
+	if previous.EndpointCandidate != nil {
+		if candAP, err := netip.ParseAddrPort(previous.EndpointCandidate.Endpoint); err == nil && candAP.Addr().IsValid() {
+			return netip.AddrPortFrom(candAP.Addr(), uint16(listenPort)).String()
+		}
+	}
+	return ""
+}
 
 func effectiveKeepAlive(desired config.Config, override *int) int {
 	if override != nil {
