@@ -86,6 +86,7 @@ type NodeRegistration struct {
 	HostsFileManaged      *bool              `json:"hosts_file_managed,omitempty"`
 	MaintenancePublicKey  string             `json:"maintenance_public_key,omitempty"`
 	MaintenanceListenPort int                `json:"maintenance_listen_port,omitempty"`
+	MaintenanceActive     *bool              `json:"maintenance_active,omitempty"`
 }
 
 type NodeConfig struct {

@@ -140,6 +140,7 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 	}
 	var maintPrivKey, maintPubKey string
 	var maintListenPort int
+	var maintActive *bool
 	if maintenance.CheckPlatformSupport(runtime.GOOS, os.Getenv("TERMUX_APP__PACKAGE_NAME")) == nil && options.revocationKeyFile != "" {
 		maintDir := filepath.Join(filepath.Dir(options.revocationKeyFile), "maintenance", networkID)
 		if priv, pub, keyErr := maintenance.EnsureLocalKeypair(filepath.Join(maintDir, "maintenance.key")); keyErr == nil {
@@ -147,6 +148,12 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 			maintListenPort = desired.Interface.ListenPort + 1
 			if maintListenPort <= 0 || maintListenPort > 65535 {
 				maintListenPort = 51821
+			}
+		}
+		if cfg, cfgErr := maintenance.LoadConfig(filepath.Join(maintDir, "wg-maint.conf")); cfgErr == nil {
+			if status, stErr := maintenance.NewTunnelManager().Status(ctx, cfg); stErr == nil {
+				active := status.Active
+				maintActive = &active
 			}
 		}
 	}
@@ -169,6 +176,7 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 		HostsFileManaged:      options.hostsFileManaged,
 		MaintenancePublicKey:  maintPubKey,
 		MaintenanceListenPort: maintListenPort,
+		MaintenanceActive:     maintActive,
 	})
 	if err != nil {
 		return serviceapi.RegisteredNode{}, fmt.Errorf("cannot refresh node registration: %w", err)
@@ -211,8 +219,9 @@ func syncMaintenanceWGConfig(ctx context.Context, client *serviceapi.Client, net
 			mainCIDRs = append(mainCIDRs, netip.PrefixFrom(a, 24))
 		}
 	}
-	return maintenance.WriteWGQuickConfig(
-		filepath.Join(configDir, "wg-maint.conf"),
+	confPath := filepath.Join(configDir, "wg-maint.conf")
+	if err := maintenance.WriteWGQuickConfig(
+		confPath,
 		privKey,
 		maintCfg.TunnelAddress,
 		listenPort,
@@ -222,7 +231,21 @@ func syncMaintenanceWGConfig(ctx context.Context, client *serviceapi.Client, net
 			TermuxPackage:  os.Getenv("TERMUX_APP__PACKAGE_NAME"),
 			MainAgentCIDRs: mainCIDRs,
 		},
-	)
+	); err != nil {
+		return err
+	}
+	if maintCfg.DesiredState == "running" || maintCfg.DesiredState == "stopped" {
+		if cfg, loadErr := maintenance.LoadConfig(confPath); loadErr == nil {
+			tunnels := maintenance.NewTunnelManager()
+			status, stErr := tunnels.Status(ctx, cfg)
+			if maintCfg.DesiredState == "running" && (stErr != nil || !status.Active) {
+				_ = tunnels.Start(ctx, cfg)
+			} else if maintCfg.DesiredState == "stopped" && stErr == nil && status.Active {
+				_ = tunnels.Stop(ctx, cfg)
+			}
+		}
+	}
+	return nil
 }
 
 var errServiceRetainedCandidate = errors.New("service retained an earlier endpoint candidate")

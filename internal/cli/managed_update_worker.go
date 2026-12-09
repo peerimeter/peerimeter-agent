@@ -56,6 +56,7 @@ type managedUpdateMaintenance struct {
 	BastionMaintPublicKey    string     `json:"bastion_maint_public_key"`
 	BastionMainPublicKey     string     `json:"bastion_main_public_key"`
 	MainInterfaceName        string     `json:"main_interface_name"`
+	RetainOnSuccess          bool       `json:"retain_on_success,omitempty"`
 	MaintenanceLastHandshake *time.Time `json:"maintenance_last_handshake_at,omitempty"`
 	MainLastHandshake        *time.Time `json:"main_last_handshake_at,omitempty"`
 }
@@ -805,6 +806,9 @@ func (w *managedUpdateWorker) recoverReceipt(ctx context.Context) error {
 }
 
 func managedUpdateHelperFailure(receipt managedUpdateReceipt) (string, string) {
+	if receipt.Maintenance != nil && receipt.HelperError == "maintenance_retained_on_success" {
+		return "maintenance_retained", ""
+	}
 	safeError := receipt.HelperError
 	if !managedUpdateSafeError.MatchString(safeError) || safeError == "" {
 		safeError = "update_failed"
@@ -1116,6 +1120,7 @@ func (w *managedUpdateWorker) prepareMaintenanceTunnel(ctx context.Context, clie
 		BastionMaintPublicKey:    bastionMaintPubKey,
 		BastionMainPublicKey:     bastionMainPubKey,
 		MainInterfaceName:        mainIface,
+		RetainOnSuccess:          receipt.Job.RetainMaintenanceOnSuccess,
 		MaintenanceLastHandshake: &hsTime,
 	}
 	return nil
