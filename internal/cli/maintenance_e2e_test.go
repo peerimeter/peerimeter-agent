@@ -245,6 +245,9 @@ func TestMaintenanceBinaryEndToEnd(t *testing.T) {
 		if err != nil || !strings.Contains(string(verOut), "v1.2.0") {
 			t.Fatalf("expected updated version v1.2.0, got err=%v out=%s", err, verOut)
 		}
+		if runtime.GOOS == "windows" {
+			waitForWindowsUpdateCleanup(t, ctx, install.lockDir)
+		}
 	})
 
 	t.Run("forced update failure retains maintenance and recover restores tunnel", func(t *testing.T) {
