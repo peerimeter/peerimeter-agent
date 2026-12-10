@@ -58,7 +58,7 @@ func ProbeContext(ctx context.Context, port int, server string) (Result, error) 
 		}
 		failures = append(failures, fmt.Errorf("%s: %w", candidate, err))
 	}
-	return Result{}, fmt.Errorf("all STUN servers failed: %w", errors.Join(failures...))
+	return Result{}, fmt.Errorf("could not discover a public UDP address; check that the configured STUN servers are reachable over UDP: %w", errors.Join(failures...))
 }
 
 func probeServer(ctx context.Context, port int, server string) (Result, error) {

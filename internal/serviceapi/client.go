@@ -30,7 +30,7 @@ const maxServiceAPIRetries = 5
 const serviceAPIRetryBaseDelay = 250 * time.Millisecond
 
 var ErrPublicEndpointConflict = errors.New("public endpoint is already registered by another node in this network")
-var ErrEnrollmentTokenRejected = errors.New("service rejected the enrollment credential; get a fresh join token and run join again")
+var ErrEnrollmentTokenRejected = errors.New("Peerimeter Service rejected this device's credential; authorize the device again or get a fresh join token and run 'peerimeter-agent join'")
 var ErrSelfUnregistrationUnavailable = errors.New("service cannot verify this node's self-unregistration key; an administrator must remove the old node before rejoining")
 var ErrRevocationKeyConflict = errors.New("the existing node registration has no self-unregistration key; an administrator must remove the old node before rejoining")
 var ErrNotFound = errors.New("service resource not found")
@@ -127,15 +127,15 @@ func DecodeJoinTokenWithInsecureHTTP(token string, allowInsecureHTTP bool) (Join
 	}
 	data, err := base64.RawURLEncoding.Strict().DecodeString(token)
 	if err != nil || len(data) > maxBundleSize {
-		return bundle, errors.New("join token is not valid unpadded Base64URL")
+		return bundle, diagnostic.WithResource(errors.New("join token is invalid; copy a fresh token from the Peerimeter dashboard and try again"), "join token", "operation=decode; reason="+joinTokenDecodeReason(err, len(data) > maxBundleSize))
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&bundle); err != nil {
-		return JoinBundle{}, errors.New("join token has an invalid JSON bundle")
+		return JoinBundle{}, diagnostic.WithResource(errors.New("join token is incomplete or invalid; copy a fresh token from the Peerimeter dashboard and try again"), "join token", "operation=decode; reason="+joinTokenJSONDecodeReason(err))
 	}
 	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return JoinBundle{}, errors.New("join token must contain exactly one JSON object")
+		return JoinBundle{}, diagnostic.WithResource(errors.New("join token must contain exactly one JSON object"), "join token", "operation=decode; reason="+joinTokenJSONDecodeReason(err))
 	}
 	if bundle.Version != 1 || !validAPIToken(bundle.EnrollmentToken) || !config.ValidIdentifier(bundle.NetworkID) {
 		return JoinBundle{}, errors.New("join token has an unsupported version or missing API token or network ID")
@@ -157,6 +157,34 @@ func DecodeJoinTokenWithInsecureHTTP(token string, allowInsecureHTTP bool) (Join
 	}
 	bundle.APIURL = strings.TrimRight(bundle.APIURL, "/")
 	return bundle, nil
+}
+
+func joinTokenDecodeReason(err error, tooLarge bool) string {
+	if tooLarge {
+		return "decoded token exceeds the size limit"
+	}
+	if err != nil {
+		return err.Error()
+	}
+	return "invalid encoding"
+}
+
+func joinTokenJSONDecodeReason(err error) string {
+	if err == nil {
+		return "additional JSON value"
+	}
+	var syntaxErr *json.SyntaxError
+	if errors.As(err, &syntaxErr) {
+		return fmt.Sprintf("invalid JSON at byte %d", syntaxErr.Offset)
+	}
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) {
+		return fmt.Sprintf("invalid JSON value at byte %d", typeErr.Offset)
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+		return "incomplete JSON"
+	}
+	return "invalid JSON structure"
 }
 
 func isLoopbackHost(host string) bool {

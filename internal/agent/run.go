@@ -150,7 +150,7 @@ func RunManagedWithBackground(ctx context.Context, options ManagedOptions) (resu
 		workerWait := min(workerShutdownTimeout(backend), remainingBeforeReserve(cleanup, tunnelCleanupReserve))
 		workersStopped := waitForWorkers(&workers, &workerCount, workerWait)
 		if !workersStopped {
-			slog.Warn("background workers did not stop before tunnel cleanup", "network_id", desired.Config.Network.ID)
+			slog.Warn("background workers did not stop before tunnel cleanup; network state may take longer to settle", "network_id", desired.Config.Network.ID)
 		}
 		if drainErr != nil && quiesceControl != nil {
 			if drainWait := remainingBeforeReserve(cleanup, tunnelCleanupReserve); drainWait > 0 {
@@ -783,7 +783,7 @@ func (runner *managedRunner) runRefreshLoop(ctx context.Context, interval time.D
 		case <-ticker.C:
 			refreshCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			if err := runner.reconcile(refreshCtx); err != nil && !errors.Is(err, context.Canceled) {
-				slog.Warn("managed network refresh failed", "network_id", runner.desired.Config.Network.ID, "error", err)
+				slog.Warn("could not refresh the managed network configuration; the agent will retry", "network_id", runner.desired.Config.Network.ID, "error", err)
 			}
 			cancel()
 		}
@@ -858,7 +858,7 @@ func (runner *managedRunner) runHostsLoop(ctx context.Context) {
 		case <-ticker.C:
 			syncCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			if err := runner.syncHosts(syncCtx); err != nil && !errors.Is(err, context.Canceled) {
-				slog.Warn("hosts entries could not be refreshed", "network_id", runner.desired.Config.Network.ID, "error", err)
+				slog.Warn("local peer name entries could not be refreshed; names may resolve to old addresses", "network_id", runner.desired.Config.Network.ID, "error", err)
 			}
 			cancel()
 		}

@@ -62,7 +62,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 				}
 				logged := make(chan struct{})
 				go func() {
-					slog.Error("shutdown exceeded 20 seconds; forcing process exit")
+					slog.Error("agent exited before tunnel cleanup finished; the tunnel or local peer name entries may still be active")
 					close(logged)
 				}()
 				select {

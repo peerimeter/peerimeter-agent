@@ -132,6 +132,32 @@ func TestDecodeJoinTokenRejectsInvalidBundles(t *testing.T) {
 	}
 }
 
+func TestDecodeJoinTokenRetainsSafeDecodeDiagnostics(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		token  string
+		want   string
+		secret string
+	}{
+		{name: "base64", token: "not a token", want: "operation=decode; reason=illegal base64 data"},
+		{name: "json", token: base64.RawURLEncoding.EncodeToString([]byte(`{"credential-value":true}`)), want: "operation=decode; reason=invalid JSON structure", secret: "credential-value"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := DecodeJoinToken(test.token)
+			if err == nil || strings.Contains(err.Error(), test.token) {
+				t.Fatalf("decode error leaked token or was nil: %v", err)
+			}
+			resource, detail, ok := diagnostic.Resource(err)
+			if !ok || resource != "join token" || !strings.HasPrefix(detail, test.want) {
+				t.Fatalf("decode diagnostic = %q, %q, %v; want reason prefix %q", resource, detail, ok, test.want)
+			}
+			if test.secret != "" && (strings.Contains(err.Error(), test.secret) || strings.Contains(detail, test.secret)) {
+				t.Fatalf("decode output leaked an unknown field name: error=%v detail=%q", err, detail)
+			}
+		})
+	}
+}
+
 func TestPullPeersUsesEnrollmentAuthorization(t *testing.T) {
 	var calls int
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

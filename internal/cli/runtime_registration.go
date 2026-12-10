@@ -33,7 +33,7 @@ func managedSyncAuthIdentity(stateDir, networkID string, metadata managedNetwork
 	tokenPath := filepath.Join(stateDir, "managed", networkID+".token")
 	token, err := secret.ReadProtectedText(tokenPath, maxCredentialFileBytes)
 	if err != nil {
-		return "", "", diagnostic.WithResource(errors.New("managed network credential is unavailable"), tokenPath, "operation=read; reason=credential_unavailable")
+		return "", "", diagnostic.WithResource(errors.New("managed network credential is missing or unreadable; authorize this network again or check credential file permissions"), tokenPath, "operation=read; reason=credential_unavailable")
 	}
 	isCLI := strings.HasPrefix(strings.TrimSpace(token), "pmcli_")
 	if metadataErr != nil {
@@ -43,7 +43,7 @@ func managedSyncAuthIdentity(stateDir, networkID string, metadata managedNetwork
 		return enrollmentTokenAuthType, "", nil
 	}
 	if metadata.CLIManaged != isCLI {
-		return "", "", errors.New("saved managed credential does not match its authentication metadata")
+		return "", "", errors.New("saved managed credential does not match this network's authentication metadata; reauthorize the network")
 	}
 	if !metadata.CLIManaged {
 		return enrollmentTokenAuthType, "", nil

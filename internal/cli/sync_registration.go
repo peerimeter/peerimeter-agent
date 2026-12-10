@@ -154,7 +154,7 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 			tunnels := maintenance.NewTunnelManager()
 			if status, stErr := tunnels.Status(ctx, cfg); stErr == nil && status.Active {
 				if stopErr := tunnels.Stop(ctx, cfg); stopErr != nil {
-					slog.Warn("legacy maintenance tunnel stop failed", "network_id", networkID, "interface", cfg.InterfaceName, "error", stopErr)
+					slog.Warn("could not stop the previous maintenance tunnel; it may still be active", "network_id", networkID, "interface", cfg.InterfaceName, "error", stopErr)
 				} else {
 					slog.Info("stopped legacy maintenance tunnel before rename", "network_id", networkID, "interface", cfg.InterfaceName)
 				}
@@ -309,7 +309,7 @@ func syncMaintenanceWGConfig(ctx context.Context, client *serviceapi.Client, net
 			if maintCfg.DesiredState == "running" && !currentActive {
 				slog.Info("starting support tunnel", "network_id", networkID, "interface", cfg.InterfaceName)
 				if startErr := tunnels.Start(ctx, cfg); startErr != nil {
-					slog.Error("support tunnel start failed", "network_id", networkID, "interface", cfg.InterfaceName, "error", startErr)
+					slog.Error("could not start the support tunnel; check its configuration and system network permissions", "network_id", networkID, "interface", cfg.InterfaceName, "error", startErr)
 				} else {
 					slog.Info("support tunnel started", "network_id", networkID, "interface", cfg.InterfaceName)
 				}
@@ -322,7 +322,7 @@ func syncMaintenanceWGConfig(ctx context.Context, client *serviceapi.Client, net
 					reloadErr = tunnels.Start(ctx, cfg)
 				}
 				if reloadErr != nil {
-					slog.Error("support tunnel reload failed", "network_id", networkID, "interface", cfg.InterfaceName, "error", reloadErr)
+					slog.Error("could not reload the support tunnel; its current state may be unknown", "network_id", networkID, "interface", cfg.InterfaceName, "error", reloadErr)
 					if prevErr == nil {
 						_ = os.WriteFile(confPath, previousConf, 0o600)
 						if stopped {
@@ -337,7 +337,7 @@ func syncMaintenanceWGConfig(ctx context.Context, client *serviceapi.Client, net
 			} else if maintCfg.DesiredState == "stopped" && currentActive {
 				slog.Info("stopping support tunnel", "network_id", networkID, "interface", cfg.InterfaceName)
 				if stopErr := tunnels.Stop(ctx, cfg); stopErr != nil {
-					slog.Error("support tunnel stop failed", "network_id", networkID, "interface", cfg.InterfaceName, "error", stopErr)
+					slog.Error("could not stop the support tunnel; it may still be active", "network_id", networkID, "interface", cfg.InterfaceName, "error", stopErr)
 				} else {
 					slog.Info("support tunnel stopped", "network_id", networkID, "interface", cfg.InterfaceName)
 				}
@@ -347,7 +347,7 @@ func syncMaintenanceWGConfig(ctx context.Context, client *serviceapi.Client, net
 				return &active, nil
 			}
 		} else {
-			slog.Warn("load support tunnel config failed", "network_id", networkID, "path", confPath, "error", loadErr)
+			slog.Warn("could not load the support tunnel configuration; check that the file is valid and readable", "network_id", networkID, "path", confPath, "error", loadErr)
 		}
 	}
 	return nil, nil

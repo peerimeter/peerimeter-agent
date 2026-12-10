@@ -47,7 +47,7 @@ func DefaultDirectory() string {
 var ErrBusy = errors.New("agent coordination lock is busy")
 
 // ErrNotReachable means no foreground agent is listening at the requested path.
-var ErrNotReachable = errors.New("agent is not reachable through its local control channel; check service status and permissions")
+var ErrNotReachable = errors.New("the local Peerimeter Agent could not be reached; check that it is running and that this command can access its runtime directory")
 
 // Guard is an OS-held exclusive lock; the lock automatically releases on crash.
 type Guard struct {
@@ -541,7 +541,7 @@ func GetConfig(ctx context.Context, dir string, identity Identity) ([]byte, erro
 		return nil, controlRequestError(err, "config", controlResourcePath(dir))
 	}
 	defer resp.Body.Close()
-	response, err := readControlResponse(resp, "cannot read running agent configuration", 2<<20)
+	response, err := readControlResponse(resp, "cannot read running agent configuration", 2<<20, controlResourcePath(dir))
 	if err != nil {
 		return nil, err
 	}
@@ -579,7 +579,7 @@ func ApplyConfig(ctx context.Context, dir string, identity Identity, data []byte
 		return controlRequestError(err, "apply-config", controlResourcePath(dir))
 	}
 	defer resp.Body.Close()
-	response, err := readControlResponse(resp, "local agent request failed", 1<<20)
+	response, err := readControlResponse(resp, "local agent request failed", 1<<20, controlResourcePath(dir))
 	if err != nil {
 		return err
 	}
@@ -613,13 +613,13 @@ func controlRequestError(err error, operation, resource string) error {
 	if errors.Is(err, ErrNotReachable) {
 		return diagnostic.WithResource(ErrNotReachable, resource, detail)
 	}
-	return diagnostic.WithResource(errors.New("local agent control request failed"), resource, detail)
+	return diagnostic.WithResource(errors.New("the local agent could not complete the control request; check that it is running and responsive"), resource, detail)
 }
 
-func readControlResponse(resp *http.Response, fallback string, maxBytes int64) ([]byte, error) {
+func readControlResponse(resp *http.Response, fallback string, maxBytes int64, resource string) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
 	if err != nil {
-		return nil, errors.New("cannot read local agent response")
+		return nil, diagnostic.WithResource(errors.New("the local agent response could not be read; check that the agent is responsive"), resource, "operation=read_response; cause="+err.Error())
 	}
 	if resp.StatusCode == http.StatusOK {
 		return data, nil
@@ -649,7 +649,7 @@ func Request(ctx context.Context, dir, operation string, out io.Writer) error {
 		return controlRequestError(err, operation, controlResourcePath(dir))
 	}
 	defer resp.Body.Close()
-	data, err := readControlResponse(resp, "local agent request failed", 1<<20)
+	data, err := readControlResponse(resp, "local agent request failed", 1<<20, controlResourcePath(dir))
 	if err != nil {
 		return err
 	}
