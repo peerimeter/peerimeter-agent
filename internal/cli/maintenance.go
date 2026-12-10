@@ -292,12 +292,25 @@ func newMaintenanceStopCommand(app *application) *cobra.Command {
 
 func newMaintenanceReloadCommand(app *application) *cobra.Command {
 	var flags maintenanceCommonFlags
+	var force bool
 	cmd := &cobra.Command{
 		Use:   "reload",
 		Short: "Reload the independent maintenance WireGuard tunnel",
 		Args:  noArguments,
 		RunE: app.handle(func(cmd *cobra.Command) error {
-			cfg, err := maintenance.LoadConfig(flags.configPath)
+			store := maintenance.NewStateStore(flags.stateDir)
+			state, hasState, err := store.Load()
+			if err != nil {
+				return err
+			}
+			if hasState && state.RetainsMaintenance() && !force {
+				return fmt.Errorf("pending maintenance update %s is in phase %s; complete main-network SSH verification or pass --force to reload explicitly", state.ID, state.Phase)
+			}
+			cfgPath := flags.configPath
+			if hasState && state.MaintenanceConfigPath != "" {
+				cfgPath = state.MaintenanceConfigPath
+			}
+			cfg, err := maintenance.LoadConfig(cfgPath)
 			if err != nil {
 				return err
 			}
@@ -322,6 +335,7 @@ func newMaintenanceReloadCommand(app *application) *cobra.Command {
 		}),
 	}
 	addMaintenanceCommonFlags(cmd, &flags)
+	cmd.Flags().BoolVar(&force, "force", false, "Explicitly reload maintenance access even when an update is retained or failed")
 	return cmd
 }
 
