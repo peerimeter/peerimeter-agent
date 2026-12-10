@@ -167,7 +167,7 @@ func linuxSystemctl(args ...string) error {
 	if err := cmd.Run(); err != nil {
 		// Unit stdout/journal output is not copied into CLI errors; it may include
 		// messages written by another process. journalctl remains available locally.
-		return fmt.Errorf("systemctl %s failed: %w", strings.Join(args, " "), err)
+		return fmt.Errorf("could not %s the Peerimeter Agent systemd service; check 'peerimeter-agent service status' and 'peerimeter-agent service logs': %w", strings.Join(args, " "), err)
 	}
 	return nil
 }

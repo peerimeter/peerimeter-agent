@@ -31,7 +31,7 @@ func openProtected(path string) (*os.File, error) {
 	// O_NONBLOCK avoids hanging on a FIFO before its type can be checked.
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, diagnostic.WithResource(errors.New("open private key: unavailable or symbolic link (re-run with --debug to see the path)"), path, err.Error())
+		return nil, diagnostic.WithResource(errors.New("the private key is missing, inaccessible, or a symbolic link; restore the key or check its file permissions (use --debug for the path)"), path, err.Error())
 	}
 	f := os.NewFile(uintptr(fd), "private-key")
 	var st unix.Stat_t

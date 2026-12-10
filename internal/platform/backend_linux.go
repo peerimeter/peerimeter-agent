@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"github.com/peerimeter/peerimeter-agent/internal/stunbind"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -107,7 +108,7 @@ func (linuxUserspaceBackend) Start(ctx context.Context, desired Desired) (Sessio
 	}
 	if _, err := links.LinkByName(desired.InterfaceName); err == nil {
 		links.Close()
-		return nil, errors.New("Linux tunnel interface already exists; refusing to attach to an existing interface")
+		return nil, diagnostic.WithResource(errors.New("the Linux tunnel interface already exists; stop the other network or choose a different interface name"), desired.InterfaceName, "operation=inspect; reason=interface_exists")
 	} else {
 		var notFound netlink.LinkNotFoundError
 		if !errors.As(err, &notFound) {
@@ -250,7 +251,7 @@ func startLinux(ctx context.Context, d Desired, links linuxLinks, openWG func() 
 		// The caller holds the protected state lock. Only a persisted random token,
 		// never a network label or interface name, permits recovering its stale device.
 		if d.OwnershipToken == "" || existing.Type() != "wireguard" || existing.Attrs().Alias != "peerimeter:"+d.OwnershipToken {
-			return nil, errors.New("Linux interface already exists; refusing to take over an existing interface")
+			return nil, diagnostic.WithResource(errors.New("the existing Linux interface could not be verified as owned by this network; stop the other network or choose a different interface name"), d.InterfaceName, "operation=inspect; reason=ownership_unverified")
 		}
 		if _, _, err := planLinuxNetwork(links, existing, d); err != nil {
 			return nil, err

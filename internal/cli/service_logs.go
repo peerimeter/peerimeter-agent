@@ -40,7 +40,7 @@ func showServiceLogs(ctx context.Context, path string, lines int, follow bool, o
 	}
 	file, err := openServiceLog(path)
 	if os.IsNotExist(err) {
-		return diagnostic.WithResource(errors.New("no service logs found; start the service first"), path, err.Error())
+		return diagnostic.WithResource(errors.New("no service logs found; start the service first (check 'peerimeter-agent service status')"), path, err.Error())
 	}
 	if err != nil {
 		return diagnostic.WithResource(errors.New("cannot open service logs"), path, err.Error())

@@ -31,13 +31,13 @@ type networkRuntime struct {
 	layout    paths.Layout
 }
 
-var errRuntimeUnavailable = errors.New("no configured runtime for network")
+var errRuntimeUnavailable = errors.New("no running agent runtime was found; check that the network is configured and the agent has been started")
 
 func networkRuntimeLayouts(ctx context.Context, layout paths.Layout, requestedID string) ([]networkRuntime, error) {
 	profileDir := filepath.Join(layout.RuntimeDir, "networks")
 	entries, err := os.ReadDir(profileDir)
 	if err != nil && !os.IsNotExist(err) {
-		return nil, errors.New("cannot read network runtime profiles")
+		return nil, diagnostic.WithResource(errors.New("cannot read network runtime profiles; check access to the agent runtime directory"), profileDir, "operation=read; reason="+err.Error())
 	}
 	profiles := make([]networkRuntime, 0, len(entries))
 	for _, entry := range entries {
@@ -64,13 +64,13 @@ func networkRuntimeLayouts(ctx context.Context, layout paths.Layout, requestedID
 			return nil, ctx.Err()
 		}
 	} else if !os.IsNotExist(err) {
-		return nil, errors.New("cannot inspect local runtime directory")
+		return nil, diagnostic.WithResource(errors.New("cannot inspect local runtime directory; check access to the agent runtime directory"), layout.RuntimeDir, "operation=inspect; reason="+err.Error())
 	}
 	if requestedID != "" {
 		if root != nil && root.networkID == requestedID {
 			return []networkRuntime{*root}, nil
 		}
-		return nil, fmt.Errorf("network %q has no known runtime profile: %w", requestedID, errRuntimeUnavailable)
+		return nil, fmt.Errorf("network %q: %w", requestedID, errRuntimeUnavailable)
 	}
 	if root != nil {
 		profiles = append([]networkRuntime{*root}, profiles...)
@@ -92,7 +92,7 @@ func controlNetworkLayout(ctx context.Context, layout paths.Layout, networkID st
 			return paths.Layout{}, ctx.Err()
 		}
 	} else if !os.IsNotExist(err) {
-		return paths.Layout{}, errors.New("cannot inspect network runtime profile")
+		return paths.Layout{}, diagnostic.WithResource(errors.New("cannot inspect network runtime profile; check access to the agent runtime directory"), profile.RuntimeDir, "operation=inspect; reason="+err.Error())
 	}
 	if _, err := os.Stat(layout.RuntimeDir); err == nil {
 		identity, identityErr := local.GetIdentity(ctx, layout.RuntimeDir)
@@ -103,7 +103,7 @@ func controlNetworkLayout(ctx context.Context, layout paths.Layout, networkID st
 			return paths.Layout{}, ctx.Err()
 		}
 	} else if !os.IsNotExist(err) {
-		return paths.Layout{}, errors.New("cannot inspect local runtime directory")
+		return paths.Layout{}, diagnostic.WithResource(errors.New("cannot inspect local runtime directory; check access to the agent runtime directory"), layout.RuntimeDir, "operation=inspect; reason="+err.Error())
 	}
 	return profile, nil
 }
@@ -320,7 +320,11 @@ func requestAllNetworks(ctx context.Context, layout paths.Layout, requestedID, o
 	for _, runtime := range runtimes {
 		var raw bufferWriter
 		if err := local.Request(ctx, runtime.layout.RuntimeDir, operation, &raw); err != nil {
-			failures = append(failures, fmt.Errorf("network %q: %w", runtime.networkID, err))
+			if runtime.networkID == "" {
+				failures = append(failures, err)
+			} else {
+				failures = append(failures, fmt.Errorf("network %q: %w", runtime.networkID, err))
+			}
 			continue
 		}
 		succeeded++

@@ -303,7 +303,7 @@ func awaitBrowserCallbackOrManual(ctx context.Context, server *loopbackCallbackS
 		}()
 		select {
 		case <-ctx.Done():
-			return loopbackCallback{}, errors.New("browser authorization timed out or was canceled")
+			return loopbackCallback{}, errors.New("browser authorization timed out or was canceled; rerun join to start a new approval")
 		case callback := <-server.result:
 			return validateLoopbackCallback(callback, state)
 		case result := <-manual:
@@ -351,7 +351,7 @@ func parseManualBrowserCallback(raw, expectedURL, expectedState string) (loopbac
 	}
 	returnedState, stateOK := exactlyOneQueryValue(query, "state")
 	if !stateOK || !constantTimeStateEqual(returnedState, expectedState) {
-		return loopbackCallback{}, errors.New("browser authorization callback state did not match")
+		return loopbackCallback{}, errors.New("authorization callback state did not match; use the link from the current browser session")
 	}
 	if denial, denied := exactlyOneQueryValue(query, "error"); denied && denial != "" {
 		return loopbackCallback{}, errors.New("browser authorization was denied")
@@ -1440,7 +1440,7 @@ func constantTimeStateEqual(provided, expected string) bool {
 func awaitLoopbackCallback(ctx context.Context, server *loopbackCallbackServer, state string) (loopbackCallback, error) {
 	select {
 	case <-ctx.Done():
-		return loopbackCallback{}, errors.New("browser authorization timed out or was canceled")
+		return loopbackCallback{}, errors.New("browser authorization timed out or was canceled; rerun join to start a new approval")
 	case callback := <-server.result:
 		return validateLoopbackCallback(callback, state)
 	}
@@ -1450,14 +1450,14 @@ func validateLoopbackCallback(callback loopbackCallback, state string) (loopback
 	if callback.err != nil {
 		if errors.Is(callback.err, errAuthorizationDenied) {
 			if !constantTimeStateEqual(callback.state, state) {
-				return loopbackCallback{}, errors.New("browser authorization callback state did not match")
+				return loopbackCallback{}, errors.New("browser authorization callback state did not match; use the link from the current browser session")
 			}
 			return loopbackCallback{}, errors.New("browser authorization was denied")
 		}
 		return loopbackCallback{}, errors.New("browser authorization callback listener failed")
 	}
 	if !constantTimeStateEqual(callback.state, state) {
-		return loopbackCallback{}, errors.New("browser authorization callback state did not match")
+		return loopbackCallback{}, errors.New("browser authorization callback state did not match; use the link from the current browser session")
 	}
 	return callback, nil
 }

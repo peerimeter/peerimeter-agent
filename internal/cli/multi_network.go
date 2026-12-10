@@ -42,13 +42,22 @@ type managedConfig struct {
 	captured      bool
 }
 
+type configFilenameMismatchError struct {
+	filename  string
+	networkID string
+}
+
+func (e configFilenameMismatchError) Error() string {
+	return fmt.Sprintf("configuration file %q must be named %s.yaml to match network %q", e.filename, e.networkID, e.networkID)
+}
+
 const (
 	defaultWireGuardPortStart = 51820
 	maxUDPPort                = 65535
 )
 
 var errListenPortAssigned = errors.New("WireGuard listen port is already assigned")
-var errNoManagedConfigurations = errors.New("no network YAML configurations found in config-dir")
+var errNoManagedConfigurations = errors.New("no network configurations were found; add a network YAML file or run 'peerimeter-agent join'")
 var errManagedWorkerCleanup = errors.New("managed network worker cleanup failed")
 
 func discoverManagedConfigs(layout paths.Layout) ([]managedConfig, error) {
@@ -67,9 +76,9 @@ func discoverManagedConfigsWithMissing(layout paths.Layout, allowMissing bool) (
 	entries, err := os.ReadDir(layout.ConfigDir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, errors.New("network configuration directory does not exist; pass --config-dir or join a network first")
+			return nil, diagnostic.WithResource(errors.New("network configuration directory does not exist; pass --config-dir with a directory containing network YAML files, or run 'peerimeter-agent join'"), layout.ConfigDir, "operation=read; reason="+err.Error())
 		}
-		return nil, errors.New("cannot read network configuration directory")
+		return nil, diagnostic.WithResource(errors.New("cannot read network configuration directory"), layout.ConfigDir, "operation=read; reason="+err.Error())
 	}
 	sort.SliceStable(entries, func(i, j int) bool {
 		if entries[i].Name() == "service.yaml" {
@@ -110,7 +119,7 @@ func discoverManagedConfigsWithMissing(layout paths.Layout, allowMissing bool) (
 	if !allowMissing {
 		for _, networkID := range networkIDs {
 			if !seenIDs[networkID] {
-				return nil, fmt.Errorf("registered network %q has no %s.yaml configuration", networkID, networkID)
+				return nil, fmt.Errorf("network %q is enrolled but its %s.yaml configuration is missing; restore the file or rejoin with its enrollment token (if needed, run 'peerimeter-agent leave %s --local-only' first)", networkID, networkID, networkID)
 			}
 		}
 	}
@@ -158,7 +167,7 @@ func discoverDaemonConfigsForWatch(layout paths.Layout) ([]managedConfig, map[st
 			continue
 		}
 		if entry.Name() != "service.yaml" && strings.TrimSuffix(entry.Name(), ".yaml") != loaded.Network.ID {
-			failures = append(failures, fmt.Errorf("configuration %q filename does not match network %q", entry.Name(), loaded.Network.ID))
+			failures = append(failures, configFilenameMismatchError{filename: entry.Name(), networkID: loaded.Network.ID})
 			continue
 		}
 		if seen[loaded.Network.ID] {
@@ -240,7 +249,7 @@ func runManagedConfigs(options managedConfigsRunOptions) error {
 	ctx, commandName, override, operator, layout, configs, out, backend := options.ctx, options.commandName, options.override, options.operator, options.layout, options.configs, options.out, options.backend
 	disableHosts, hostsFilePath, background := options.disableHosts, options.hostsFilePath, options.background
 	if len(configs) == 0 && commandName != "daemon" {
-		return errors.New("no registered network configurations found")
+		return errors.New("no registered network configurations were found; add a network YAML file or run 'peerimeter-agent join'")
 	}
 	if platform.IsAndroidVPN(backend) && len(configs) > 1 {
 		return errors.New("Android VPN supports one configured network; select one with --network")
@@ -295,7 +304,7 @@ func runManagedConfigs(options managedConfigsRunOptions) error {
 		}
 		configs = validated
 		if len(configs) == 0 {
-			return errors.New("no network configurations remain to start")
+			return errors.New("no network configurations remain to start; restore a network YAML file or run 'peerimeter-agent join'")
 		}
 		if err := validateManagedConfigKeys(configs); err != nil {
 			return err
@@ -568,20 +577,26 @@ func runDynamicManagedConfigs(options managedConfigsRunOptions) error {
 		case <-ticker.C:
 			_, err := stopConfirmedRemovedConfigs(options.layout.ConfigDir, workers, stopped)
 			if err != nil {
-				slog.Warn("daemon could not inspect config-dir; current networks remain active", "error", err)
 				if errors.Is(err, errManagedWorkerCleanup) {
+					slog.Warn("could not stop a removed network cleanly; stopping managed workers", "error", err)
 					return stopManagedWorkers(workers, err)
 				}
+				slog.Warn("could not read the network configuration directory; currently running networks remain active", "error", err)
 				continue
 			}
 			publishActiveConfigs()
 			next, present, failures, err := discoverDaemonConfigsForWatch(options.layout)
 			if err != nil {
-				slog.Warn("daemon configuration scan failed; current networks remain active", "error", err)
+				slog.Warn("could not scan network configurations; check the configuration directory and file names", "error", err)
 				continue
 			}
 			for _, failure := range failures {
-				slog.Warn("daemon skipped invalid network configuration", "error", failure)
+				var filenameMismatch configFilenameMismatchError
+				if errors.As(failure, &filenameMismatch) {
+					slog.Warn("skipped a network configuration with a mismatched filename", "error", failure)
+				} else {
+					slog.Warn("skipped an invalid network configuration; validate it with 'peerimeter-agent validate-config --config <file>'", "error", failure)
+				}
 			}
 			selected := make(map[string]bool, len(next))
 			for _, item := range next {
@@ -608,7 +623,7 @@ func runDynamicManagedConfigs(options managedConfigsRunOptions) error {
 				err = errors.New("Android VPN supports one configured network; select one with --network")
 			}
 			if err != nil {
-				slog.Warn("daemon configuration scan failed; current networks remain active", "error", err)
+				slog.Warn("could not scan network configurations; currently running networks remain active", "error", err)
 				continue
 			}
 			if err := reconcileManagedWorkers(next, workers, stopped, options.layout, start); err != nil {
@@ -789,7 +804,7 @@ func reconcileManagedWorkers(configs []managedConfig, workers map[string]managed
 				err = validateNetworkConflicts(validation, layout)
 			}
 			if err != nil {
-				slog.Warn("daemon kept the active network because its replacement configuration is invalid", "network_id", item.networkID, "error", err)
+				slog.Warn("replacement configuration is invalid; the network remains active with its previous configuration", "network_id", item.networkID, "error", err)
 				configs[index] = worker.item
 				item = worker.item
 			} else {
@@ -845,10 +860,10 @@ func reconcileManagedWorkers(configs []managedConfig, workers map[string]managed
 		}
 		delete(stopped, item.networkID)
 		if err := start(item); err != nil {
-			slog.Warn("daemon could not start newly configured network; other networks remain active", "network_id", item.networkID, "error", err)
+			slog.Warn("could not start the newly configured network; other networks remain active", "network_id", item.networkID, "error", err)
 			if original, replacing := originals[item.networkID]; replacing {
 				if restoreErr := start(original); restoreErr != nil {
-					slog.Warn("daemon could not restore the previous network configuration", "network_id", item.networkID, "error", restoreErr)
+					slog.Warn("could not restore the previous network configuration; this network may be stopped", "network_id", item.networkID, "error", restoreErr)
 				} else {
 					stopped[item.networkID] = item
 				}
@@ -934,7 +949,7 @@ func checkPairwiseConflict(first, second preparedNetworkConfig) error {
 	for _, firstPrefix := range first.prefixes {
 		for _, secondPrefix := range second.prefixes {
 			if firstPrefix.Overlaps(secondPrefix) {
-				return fmt.Errorf("networks %q and %q have overlapping routes", firstID, secondID)
+				return fmt.Errorf("networks %q and %q have overlapping routes; update their interface.address or peers[].allowed_ips settings", firstID, secondID)
 			}
 		}
 	}

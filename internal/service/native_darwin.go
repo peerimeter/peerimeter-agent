@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 )
 
 const darwinServiceLabel = "com.peerimeter.agent"
@@ -99,7 +101,7 @@ func darwinLaunchctl(args ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := exec.CommandContext(ctx, "/bin/launchctl", args...).Run(); err != nil {
-		return errors.New("launchctl operation failed; check system service registration and administrator privileges")
+		return diagnostic.WithResource(errors.New("could not manage the Peerimeter Agent launchd service; check 'peerimeter-agent service status' and administrator privileges"), "/bin/launchctl", fmt.Sprintf("operation=%s; cause=%v", strings.Join(args, " "), err))
 	}
 	return nil
 }

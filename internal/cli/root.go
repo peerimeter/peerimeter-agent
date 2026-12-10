@@ -237,12 +237,12 @@ func executeWithEnvironment(options executionOptions) int {
 
 func conciseCommandError(err error) error {
 	if strings.HasPrefix(err.Error(), "unknown command ") {
-		return errors.New("unknown command; use --help")
+		return errors.New("unknown command; run 'peerimeter-agent --help' to list available commands")
 	}
 	if errors.Is(err, errUnknownFlag) || errors.Is(err, errInvalidCommandFlags) || errors.Is(err, errUnexpectedPositionals) {
 		return err
 	}
-	return errors.New("invalid command or arguments; use --help")
+	return errors.New("invalid command arguments; run the command with --help to see accepted flags and arguments")
 }
 
 func showCommandHelpForMissingInput(root *cobra.Command, args []string, executeErr error) {
