@@ -225,7 +225,7 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 	}
 	if maintPrivKey != "" && maintPubKey != "" {
 		maintDir := filepath.Join(filepath.Dir(options.revocationKeyFile), "maintenance", networkID)
-		newActive, syncErr := syncMaintenanceWGConfig(ctx, client, networkID, nodeID, maintDir, maintPrivKey, maintListenPort, desired.Interface.Address)
+		newActive, syncErr := syncMaintenanceWGConfig(ctx, client, networkID, nodeID, maintDir, maintPrivKey, maintListenPort, desired.Interface.Address, underlay.Addresses)
 		if syncErr != nil {
 			return serviceapi.RegisteredNode{}, fmt.Errorf("cannot write maintenance configuration: %w", syncErr)
 		}
@@ -247,7 +247,7 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 	return updated, nil
 }
 
-func syncMaintenanceWGConfig(ctx context.Context, client *serviceapi.Client, networkID, nodeID, configDir, privKey string, listenPort int, mainAddresses []string) (*bool, error) {
+func syncMaintenanceWGConfig(ctx context.Context, client *serviceapi.Client, networkID, nodeID, configDir, privKey string, listenPort int, mainAddresses, underlayAddresses []string) (*bool, error) {
 	maintCfg, err := client.GetMaintenanceConfig(ctx, networkID, nodeID)
 	if err != nil {
 		slog.Debug("support tunnel config fetch skipped", "network_id", networkID, "error", err)
@@ -259,10 +259,18 @@ func syncMaintenanceWGConfig(ctx context.Context, client *serviceapi.Client, net
 	}
 	peers := make([]maintenance.WGQuickPeer, 0, len(maintCfg.Peers))
 	for _, p := range maintCfg.Peers {
+		endpoint := p.Endpoint
+		peerPort := 51821
+		if ap, apErr := netip.ParseAddrPort(p.Endpoint); apErr == nil && ap.Port() > 0 {
+			peerPort = int(ap.Port())
+		}
+		if selected, ok := discovery.SelectEndpoint(underlayAddresses, p.LocalAddresses, peerPort, p.Endpoint); ok {
+			endpoint = selected
+		}
 		peers = append(peers, maintenance.WGQuickPeer{
 			PublicKey:           p.PublicKey,
 			AllowedIPs:          p.AllowedIPs,
-			Endpoint:            p.Endpoint,
+			Endpoint:            endpoint,
 			PersistentKeepalive: p.PersistentKeepalive,
 		})
 	}
