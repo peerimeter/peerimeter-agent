@@ -63,7 +63,7 @@ On Android, set both `PEERIMETER_WG_ENGINE=userspace` and
 | `version` | Show version information |
 | `check-update` | Check whether a newer version is available |
 | `self-update` | Update an installed agent to the latest or a selected stable release |
-| `maintenance` | Manage the independent maintenance WireGuard tunnel and remote-safe updates (`preflight`, `start`, `stop`, `status`, `confirm-ssh`, `update`, `recover`) |
+| `maintenance preflight\|start\|stop\|reload\|status\|update\|confirm-ssh\|recover` | Manage the independent maintenance WireGuard tunnel and remote-safe updates; `--config` selects a WireGuard config, `--network-id` selects a joined network's generated config |
 
 Browser authorization can partially succeed when an approved network already
 has a saved join token: that token and its local configuration are preserved,

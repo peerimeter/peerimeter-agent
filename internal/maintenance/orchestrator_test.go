@@ -143,7 +143,7 @@ func TestOSDetachedUpdaterAcrossDesktopOS(t *testing.T) {
 	t.Run("linux systemd-run", func(t *testing.T) {
 		r := &fakeRunner{}
 		u := &OSDetachedUpdater{TargetOS: "linux", Runner: r}
-		if err := u.Launch(ctx, LaunchOptions{Executable: "/usr/local/bin/peerimeter-agent", StateDir: "/var/lib/peerimeter-maintenance"}); err != nil {
+		if err := u.Launch(ctx, LaunchOptions{Executable: "/usr/local/bin/peerimeter-agent", StateDir: "/var/lib/peerimeter-agent"}); err != nil {
 			t.Fatal(err)
 		}
 		if len(r.cmds) != 1 || r.cmds[0].name != "systemd-run" {
@@ -155,7 +155,7 @@ func TestOSDetachedUpdaterAcrossDesktopOS(t *testing.T) {
 		r := &fakeRunner{}
 		plistDir := t.TempDir()
 		u := &OSDetachedUpdater{TargetOS: "darwin", Runner: r, PlistDir: plistDir}
-		if err := u.Launch(ctx, LaunchOptions{Executable: "/usr/local/bin/peerimeter-agent", StateDir: "/var/lib/peerimeter-maintenance"}); err != nil {
+		if err := u.Launch(ctx, LaunchOptions{Executable: "/usr/local/bin/peerimeter-agent", StateDir: "/var/lib/peerimeter-agent"}); err != nil {
 			t.Fatal(err)
 		}
 		data, err := os.ReadFile(filepath.Join(plistDir, darwinUpdaterLabel+".plist"))
@@ -167,7 +167,7 @@ func TestOSDetachedUpdaterAcrossDesktopOS(t *testing.T) {
 	t.Run("windows schtasks", func(t *testing.T) {
 		r := &fakeRunner{}
 		u := &OSDetachedUpdater{TargetOS: "windows", Runner: r}
-		if err := u.Launch(ctx, LaunchOptions{Executable: `C:\Program Files\Peerimeter\peerimeter-agent.exe`, StateDir: `C:\ProgramData\PeerimeterMaintenance`}); err != nil {
+		if err := u.Launch(ctx, LaunchOptions{Executable: `C:\Program Files\Peerimeter\peerimeter-agent.exe`, StateDir: `C:\ProgramData\Peerimeter`}); err != nil {
 			t.Fatal(err)
 		}
 		if len(r.cmds) != 2 || r.cmds[0].name != "schtasks.exe" || r.cmds[1].args[0] != "/Run" {
@@ -344,7 +344,7 @@ func TestConfirmSSHRequiresKnownMainMeshIP(t *testing.T) {
 		Version:               StateSchemaVersion,
 		ID:                    "run-no-main-ip",
 		Phase:                 PhaseAwaitingMainSSH,
-		MaintenanceConfigPath: "/etc/peerimeter-maintenance/pm-support.conf",
+		MaintenanceConfigPath: "/var/lib/peerimeter-agent/pm-support.conf",
 		InterfaceName:         "pm-support",
 		MaintenanceIP:         "10.250.0.2",
 	}); err != nil {

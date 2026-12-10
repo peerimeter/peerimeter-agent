@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"net/netip"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -32,11 +33,29 @@ func validTestConfig(t *testing.T) Config {
 		"AllowedIPs = 10.250.0.1/32\n" +
 		"Endpoint = 203.0.113.10:51829\n" +
 		"PersistentKeepalive = 25\n"
-	cfg, err := ParseConfig("/etc/peerimeter-maintenance/pm-support.conf", raw)
+	cfg, err := ParseConfig("/var/lib/peerimeter-agent/pm-support.conf", raw)
 	if err != nil {
 		t.Fatalf("ParseConfig: %v", err)
 	}
 	return cfg
+}
+
+func TestDefaultMaintenancePathsUseAgentState(t *testing.T) {
+	for _, targetOS := range []string{"linux", "darwin", "windows"} {
+		t.Run(targetOS, func(t *testing.T) {
+			stateDir := DefaultStateDirForOS(targetOS)
+			if stateDir == "" {
+				t.Fatal("DefaultStateDirForOS() returned an empty path")
+			}
+			if strings.Contains(strings.ToLower(stateDir), "maintenance") {
+				t.Fatalf("default state path %q contains a separate maintenance directory", stateDir)
+			}
+			wantConfigPath := filepath.Join(stateDir, DefaultConfigFileName)
+			if got := DefaultConfigPathForOS(targetOS); got != wantConfigPath {
+				t.Fatalf("DefaultConfigPathForOS() = %q, want %q", got, wantConfigPath)
+			}
+		})
+	}
 }
 
 func TestValidateConfigSuccess(t *testing.T) {

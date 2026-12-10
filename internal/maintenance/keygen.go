@@ -25,7 +25,7 @@ type WGQuickPeer struct {
 // generates and persists a new independent maintenance keypair with protected ACLs.
 func EnsureLocalKeypair(keyPath string) (string, string, error) {
 	if err := os.MkdirAll(filepath.Dir(keyPath), 0o700); err != nil {
-		return "", "", fmt.Errorf("create maintenance key directory: %w", err)
+		return "", "", fmt.Errorf("create key directory: %w", err)
 	}
 	lock, err := installstate.LockNamed(filepath.Dir(keyPath), ".maintenance-key.lock", true)
 	if err != nil {
@@ -105,7 +105,7 @@ func WriteWGQuickConfig(path, privateKey, address string, listenPort int, peers 
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("create maintenance config directory: %w", err)
+		return fmt.Errorf("create config directory: %w", err)
 	}
 	if err := secret.ReplaceProtectedText(path, b.String()); err != nil {
 		return fmt.Errorf("write maintenance config: %w", err)

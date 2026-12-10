@@ -1044,10 +1044,10 @@ func (w *managedUpdateWorker) prepareMaintenanceTunnel(ctx context.Context, clie
 	}, key)
 	receipt.State = "maintenance_starting"
 
-	maintDir := filepath.Join(filepath.Dir(w.keyPath), "maintenance", w.networkID)
-	maintConfigPath := filepath.Join(maintDir, maintenance.DefaultConfigFileName)
+	networkStateDir := filepath.Join(filepath.Dir(w.keyPath), w.networkID)
+	maintConfigPath := filepath.Join(networkStateDir, maintenance.DefaultConfigFileName)
 	if _, statErr := os.Stat(maintConfigPath); os.IsNotExist(statErr) {
-		legacyPath := filepath.Join(maintDir, "wg-maint.conf")
+		legacyPath := filepath.Join(networkStateDir, "wg-maint.conf")
 		if _, lErr := os.Stat(legacyPath); lErr == nil {
 			maintConfigPath = legacyPath
 		}
