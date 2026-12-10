@@ -294,14 +294,14 @@ func syncMaintenanceWGConfig(ctx context.Context, client *serviceapi.Client, net
 			if maintCfg.DesiredState == "running" && !currentActive {
 				slog.Info("starting support tunnel", "network_id", networkID, "interface", cfg.InterfaceName)
 				if startErr := tunnels.Start(ctx, cfg); startErr != nil {
-					slog.Warn("support tunnel start failed", "network_id", networkID, "interface", cfg.InterfaceName, "error", startErr)
+					slog.Error("support tunnel start failed", "network_id", networkID, "interface", cfg.InterfaceName, "error", startErr)
 				} else {
 					slog.Info("support tunnel started", "network_id", networkID, "interface", cfg.InterfaceName)
 				}
 			} else if maintCfg.DesiredState == "stopped" && currentActive {
 				slog.Info("stopping support tunnel", "network_id", networkID, "interface", cfg.InterfaceName)
 				if stopErr := tunnels.Stop(ctx, cfg); stopErr != nil {
-					slog.Warn("support tunnel stop failed", "network_id", networkID, "interface", cfg.InterfaceName, "error", stopErr)
+					slog.Error("support tunnel stop failed", "network_id", networkID, "interface", cfg.InterfaceName, "error", stopErr)
 				} else {
 					slog.Info("support tunnel stopped", "network_id", networkID, "interface", cfg.InterfaceName)
 				}
