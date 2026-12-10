@@ -43,6 +43,7 @@ func newMaintenanceCommand(app *application) *cobra.Command {
 		newMaintenancePreflightCommand(app),
 		newMaintenanceStartCommand(app),
 		newMaintenanceStopCommand(app),
+		newMaintenanceReloadCommand(app),
 		newMaintenanceStatusCommand(app),
 		newMaintenanceConfirmSSHCommand(app),
 		newMaintenanceUpdateCommand(app),
@@ -286,6 +287,41 @@ func newMaintenanceStopCommand(app *application) *cobra.Command {
 	}
 	addMaintenanceCommonFlags(cmd, &flags)
 	cmd.Flags().BoolVar(&force, "force", false, "Explicitly stop maintenance access even when an update is retained or failed")
+	return cmd
+}
+
+func newMaintenanceReloadCommand(app *application) *cobra.Command {
+	var flags maintenanceCommonFlags
+	cmd := &cobra.Command{
+		Use:   "reload",
+		Short: "Reload the independent maintenance WireGuard tunnel",
+		Args:  noArguments,
+		RunE: app.handle(func(cmd *cobra.Command) error {
+			cfg, err := maintenance.LoadConfig(flags.configPath)
+			if err != nil {
+				return err
+			}
+			orch := newMaintenanceOrchestrator(app, flags.stateDir)
+			valOpts, _ := currentValidationOptions()
+			if err := orch.Preflight(cfg, valOpts); err != nil {
+				return err
+			}
+			if status, stErr := orch.Tunnels.Status(cmd.Context(), cfg); stErr == nil && status.Active {
+				if err := orch.Tunnels.Stop(cmd.Context(), cfg); err != nil {
+					return err
+				}
+			}
+			if err := orch.Tunnels.Start(cmd.Context(), cfg); err != nil {
+				return err
+			}
+			return writeMaintenanceOutput(app.out, app.jsonOutput, map[string]any{
+				"state":     "reloaded",
+				"interface": cfg.InterfaceName,
+				"address":   cfg.PrimaryIP(),
+			}, fmt.Sprintf("Reloaded maintenance tunnel %s (%s).\n", cfg.InterfaceName, cfg.PrimaryIP()))
+		}),
+	}
+	addMaintenanceCommonFlags(cmd, &flags)
 	return cmd
 }
 
