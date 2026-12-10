@@ -94,9 +94,16 @@ func TestAndroidUserspaceSnapshotRejectsMissingDevice(t *testing.T) {
 
 func TestAndroidVPNCompanionOwnershipErrorHasDebugDetails(t *testing.T) {
 	err := androidVPNCompanionOwnershipError("expected-network", Snapshot{NetworkID: "observed-network", State: "disconnected"})
+	if !strings.Contains(err.Error(), "disconnected") || strings.Contains(err.Error(), "status") {
+		t.Fatalf("disconnected companion message = %q", err)
+	}
 	resource, detail, ok := diagnostic.Resource(err)
 	if !ok || resource != "Android VPN companion session" || !strings.Contains(detail, `expected_network_id="expected-network"`) || !strings.Contains(detail, `observed_network_id="observed-network"`) || !strings.Contains(detail, `observed_state="disconnected"`) {
 		t.Fatalf("companion ownership diagnostic = (%q, %q, %v)", resource, detail, ok)
+	}
+	conflictErr := androidVPNCompanionOwnershipError("expected-network", Snapshot{NetworkID: "observed-network", State: "connected"})
+	if !strings.Contains(conflictErr.Error(), "another network") || strings.Contains(conflictErr.Error(), "disconnected") {
+		t.Fatalf("companion network-conflict message = %q", conflictErr)
 	}
 }
 
