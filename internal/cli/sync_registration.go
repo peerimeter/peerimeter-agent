@@ -169,13 +169,16 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 			}
 		}
 		if cfg, cfgErr := maintenance.LoadConfig(filepath.Join(maintDir, maintenance.DefaultConfigFileName)); cfgErr == nil {
+			if cfg.ListenPort > 0 {
+				maintListenPort = int(cfg.ListenPort)
+			}
 			if status, stErr := maintenance.NewTunnelManager().Status(ctx, cfg); stErr == nil {
 				active := status.Active
 				maintActive = &active
 			}
 		}
-		if maintPubKey != "" && maintListenPort > 0 {
-			maintEndpoint = resolveMaintenanceEndpoint(ctx, maintListenPort, maintActive, candidate, previous)
+		if maintPubKey != "" {
+			maintListenPort, maintEndpoint = resolveMaintenancePortAndEndpoint(ctx, maintListenPort, maintActive, candidate, previous)
 		}
 	}
 	interfaceName := desired.Interface.Name
@@ -319,13 +322,28 @@ func syncMaintenanceWGConfig(ctx context.Context, client *serviceapi.Client, net
 
 var errServiceRetainedCandidate = errors.New("service retained an earlier endpoint candidate")
 
-func resolveMaintenanceEndpoint(ctx context.Context, listenPort int, maintActive *bool, candidate *serviceapi.EndpointCandidate, previous registeredPeer) string {
+func resolveMaintenancePortAndEndpoint(ctx context.Context, preferredPort int, maintActive *bool, candidate *serviceapi.EndpointCandidate, previous registeredPeer) (int, string) {
+	if preferredPort <= 0 || preferredPort > 65535 {
+		preferredPort = 51821
+	}
 	if maintActive == nil || !*maintActive {
-		probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		defer cancel()
-		if mapped, err := stunprobe.ProbeContext(probeCtx, listenPort, ""); err == nil {
-			if addr, parseErr := netip.ParseAddr(mapped.MappedIP); parseErr == nil && mapped.MappedPort > 0 && mapped.MappedPort <= 65535 {
-				return netip.AddrPortFrom(addr, uint16(mapped.MappedPort)).String()
+		for _, port := range []int{preferredPort, 0} {
+			probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			mapped, err := stunprobe.ProbeContext(probeCtx, port, "")
+			cancel()
+			if err != nil {
+				continue
+			}
+			chosenPort := port
+			if chosenPort == 0 {
+				if localAP, lErr := netip.ParseAddrPort(mapped.LocalAddress); lErr == nil && localAP.Port() > 0 {
+					chosenPort = int(localAP.Port())
+				}
+			}
+			if chosenPort > 0 && mapped.MappedPort > 0 && mapped.MappedPort <= 65535 {
+				if addr, parseErr := netip.ParseAddr(mapped.MappedIP); parseErr == nil {
+					return chosenPort, netip.AddrPortFrom(addr, uint16(mapped.MappedPort)).String()
+				}
 			}
 		}
 	}
@@ -333,23 +351,23 @@ func resolveMaintenanceEndpoint(ctx context.Context, listenPort int, maintActive
 		if prevAP, err := netip.ParseAddrPort(previous.MaintenanceEndpoint); err == nil && prevAP.Port() > 0 {
 			if candidate != nil {
 				if candAP, cErr := netip.ParseAddrPort(candidate.Endpoint); cErr == nil && candAP.Addr().IsValid() {
-					return netip.AddrPortFrom(candAP.Addr(), prevAP.Port()).String()
+					return preferredPort, netip.AddrPortFrom(candAP.Addr(), prevAP.Port()).String()
 				}
 			}
-			return prevAP.String()
+			return preferredPort, prevAP.String()
 		}
 	}
 	if candidate != nil {
 		if candAP, err := netip.ParseAddrPort(candidate.Endpoint); err == nil && candAP.Addr().IsValid() {
-			return netip.AddrPortFrom(candAP.Addr(), uint16(listenPort)).String()
+			return preferredPort, netip.AddrPortFrom(candAP.Addr(), uint16(preferredPort)).String()
 		}
 	}
 	if previous.EndpointCandidate != nil {
 		if candAP, err := netip.ParseAddrPort(previous.EndpointCandidate.Endpoint); err == nil && candAP.Addr().IsValid() {
-			return netip.AddrPortFrom(candAP.Addr(), uint16(listenPort)).String()
+			return preferredPort, netip.AddrPortFrom(candAP.Addr(), uint16(preferredPort)).String()
 		}
 	}
-	return ""
+	return preferredPort, ""
 }
 
 func effectiveKeepAlive(desired config.Config, override *int) int {
