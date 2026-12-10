@@ -315,14 +315,21 @@ func syncMaintenanceWGConfig(ctx context.Context, client *serviceapi.Client, net
 				}
 			} else if maintCfg.DesiredState == "running" && currentActive && confChanged {
 				slog.Info("reloading support tunnel after config change", "network_id", networkID, "interface", cfg.InterfaceName)
+				stopped := false
 				reloadErr := tunnels.Stop(ctx, cfg)
 				if reloadErr == nil {
+					stopped = true
 					reloadErr = tunnels.Start(ctx, cfg)
 				}
 				if reloadErr != nil {
 					slog.Error("support tunnel reload failed", "network_id", networkID, "interface", cfg.InterfaceName, "error", reloadErr)
 					if prevErr == nil {
 						_ = os.WriteFile(confPath, previousConf, 0o600)
+						if stopped {
+							if prevCfg, pErr := maintenance.LoadConfig(confPath); pErr == nil {
+								_ = tunnels.Start(ctx, prevCfg)
+							}
+						}
 					}
 				} else {
 					slog.Info("support tunnel reloaded", "network_id", networkID, "interface", cfg.InterfaceName)

@@ -263,7 +263,7 @@ func newMaintenanceStopCommand(app *application) *cobra.Command {
 				return fmt.Errorf("pending maintenance update %s is in phase %s; complete main-network SSH verification or pass --force to stop explicitly", state.ID, state.Phase)
 			}
 			cfgPath := flags.configPath
-			if hasState && state.MaintenanceConfigPath != "" {
+			if !cmd.Flags().Changed("config") && hasState && state.MaintenanceConfigPath != "" {
 				cfgPath = state.MaintenanceConfigPath
 			}
 			cfg, err := maintenance.LoadConfig(cfgPath)
@@ -307,7 +307,7 @@ func newMaintenanceReloadCommand(app *application) *cobra.Command {
 				return fmt.Errorf("pending maintenance update %s is in phase %s; complete main-network SSH verification or pass --force to reload explicitly", state.ID, state.Phase)
 			}
 			cfgPath := flags.configPath
-			if hasState && state.MaintenanceConfigPath != "" {
+			if !cmd.Flags().Changed("config") && hasState && state.MaintenanceConfigPath != "" {
 				cfgPath = state.MaintenanceConfigPath
 			}
 			cfg, err := maintenance.LoadConfig(cfgPath)
@@ -352,7 +352,7 @@ func newMaintenanceStatusCommand(app *application) *cobra.Command {
 				return err
 			}
 			cfgPath := flags.configPath
-			if hasState && state.MaintenanceConfigPath != "" {
+			if !cmd.Flags().Changed("config") && hasState && state.MaintenanceConfigPath != "" {
 				cfgPath = state.MaintenanceConfigPath
 			}
 			cfg, cfgErr := maintenance.LoadConfig(cfgPath)

@@ -187,7 +187,7 @@ func readSupportSnapshots(ctx context.Context, layout paths.Layout, requestedID 
 			if _, seen := seenInterfaces[iface]; seen {
 				continue
 			}
-			if _, statErr := os.Stat(filepath.Join("/sys/class/net", iface)); statErr == nil {
+			if uevent, uErr := os.ReadFile(filepath.Join("/sys/class/net", iface, "uevent")); uErr == nil && strings.Contains(string(uevent), "DEVTYPE=wireguard") {
 				seenInterfaces[iface] = struct{}{}
 				snapshots = append(snapshots, platform.Snapshot{
 					NetworkID:     "support",
