@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"github.com/peerimeter/peerimeter-agent/internal/installstate"
 	"github.com/peerimeter/peerimeter-agent/internal/local"
 	"github.com/peerimeter/peerimeter-agent/internal/maintenance"
@@ -244,6 +245,31 @@ func makePlan(inv installstate.Inventory, purge bool, extraPurgeDirs ...string) 
 		dirs[managedDir] = true
 		if purge && profile.ConfigDir != "" {
 			dirs[profile.ConfigDir] = true
+		}
+		maintenancePaths := []string{
+			filepath.Join(profile.StateDir, maintenance.DefaultConfigFileName),
+			filepath.Join(profile.StateDir, "wg-maint.conf"),
+			filepath.Join(profile.StateDir, "pending-update.json"),
+		}
+		if entries, err := os.ReadDir(managedDir); err == nil {
+			for _, entry := range entries {
+				if !entry.IsDir() {
+					continue
+				}
+				networkDir := filepath.Join(managedDir, entry.Name())
+				maintenancePaths = append(maintenancePaths,
+					filepath.Join(networkDir, maintenance.DefaultConfigFileName),
+					filepath.Join(networkDir, "wg-maint.conf"),
+					filepath.Join(networkDir, "maintenance.key"),
+					filepath.Join(networkDir, "pending-update.json"),
+				)
+			}
+		}
+		for _, path := range maintenancePaths {
+			if !seen[path] {
+				p.Files = append(p.Files, removalFile{Path: path})
+				seen[path] = true
+			}
 		}
 		for _, f := range resources(profile) {
 			if !seen[f.Path] {
@@ -782,79 +808,84 @@ func acquireRuntimeOwnershipGuards(ctx context.Context, inv installstate.Invento
 	return nil
 }
 
-func cleanupSupportTunnels(ctx context.Context, inv installstate.Inventory, purge bool) {
+func cleanupSupportTunnels(ctx context.Context, inv installstate.Inventory) error {
 	tunnels := maintenance.NewTunnelManager()
 	isRegularDir := func(dir string) bool {
 		info, err := os.Lstat(dir)
 		return err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0
 	}
-	stopAndRemoveConfig := func(confPath string) bool {
+	stopAndRemoveConfig := func(confPath string) error {
 		info, err := os.Lstat(confPath)
 		if os.IsNotExist(err) {
-			return true
+			return nil
 		}
 		if err != nil || info.Mode()&os.ModeSymlink != 0 {
-			return false
+			reason := "unsafe_path"
+			if err != nil {
+				reason = err.Error()
+			}
+			return diagnostic.WithResource(errors.New("cannot inspect maintenance config"), confPath, "operation=inspect; reason="+reason)
 		}
-		if cfg, loadErr := maintenance.LoadConfig(confPath); loadErr == nil {
-			if st, stErr := tunnels.Status(ctx, cfg); stErr == nil && st.Active {
-				if stopErr := tunnels.Stop(ctx, cfg); stopErr != nil {
-					return false
-				}
+		cfg, loadErr := maintenance.LoadConfig(confPath)
+		if loadErr != nil {
+			return diagnostic.WithResource(errors.New("cannot load maintenance config"), confPath, "operation=load; reason="+loadErr.Error())
+		}
+		st, stErr := tunnels.Status(ctx, cfg)
+		if stErr != nil {
+			return diagnostic.WithResource(errors.New("cannot inspect maintenance tunnel"), confPath, "operation=status; reason="+stErr.Error())
+		}
+		if st.Active {
+			if stopErr := tunnels.Stop(ctx, cfg); stopErr != nil {
+				return diagnostic.WithResource(errors.New("cannot stop maintenance tunnel"), confPath, "operation=stop; reason="+stopErr.Error())
 			}
 		}
-		_ = os.Remove(confPath)
-		return true
+		if err := os.Remove(confPath); err != nil && !os.IsNotExist(err) {
+			return diagnostic.WithResource(errors.New("cannot remove maintenance config"), confPath, "operation=remove; reason="+err.Error())
+		}
+		return nil
 	}
-	stopAndRemoveDir := func(dir string, removeKey bool) {
-		if !isRegularDir(dir) {
-			return
-		}
-		allRemoved := true
-		for _, name := range []string{maintenance.DefaultConfigFileName, "wg-maint.conf"} {
-			if !stopAndRemoveConfig(filepath.Join(dir, name)) {
-				allRemoved = false
-			}
-		}
-		if removeKey && allRemoved {
-			_ = os.Remove(filepath.Join(dir, "maintenance.key"))
-		}
-		_ = os.Remove(dir)
-	}
-
 	for _, profile := range inv.Profiles {
 		if profile.StateDir == "" {
 			continue
 		}
-		maintRoot := filepath.Join(profile.StateDir, "managed", "maintenance")
-		if !isRegularDir(maintRoot) {
+		for _, name := range []string{maintenance.DefaultConfigFileName, "wg-maint.conf"} {
+			if err := stopAndRemoveConfig(filepath.Join(profile.StateDir, name)); err != nil {
+				return err
+			}
+		}
+		if err := os.Remove(filepath.Join(profile.StateDir, "pending-update.json")); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("cannot remove pending maintenance update state: %w", err)
+		}
+		managedDir := filepath.Join(profile.StateDir, "managed")
+		if _, err := os.Lstat(managedDir); os.IsNotExist(err) {
 			continue
 		}
-		entries, err := os.ReadDir(maintRoot)
-		if err == nil {
-			for _, entry := range entries {
-				if entry.IsDir() {
-					stopAndRemoveDir(filepath.Join(maintRoot, entry.Name()), true)
+		if !isRegularDir(managedDir) {
+			return diagnostic.WithResource(errors.New("managed state directory is not a regular directory"), managedDir, "operation=inspect; reason=unsafe_path")
+		}
+		entries, err := os.ReadDir(managedDir)
+		if err != nil {
+			return diagnostic.WithResource(errors.New("cannot read managed state directory"), managedDir, "operation=read; reason="+err.Error())
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			networkDir := filepath.Join(managedDir, entry.Name())
+			for _, name := range []string{maintenance.DefaultConfigFileName, "wg-maint.conf"} {
+				if err := stopAndRemoveConfig(filepath.Join(networkDir, name)); err != nil {
+					return err
 				}
 			}
-			_ = os.Remove(maintRoot)
+			if err := os.Remove(filepath.Join(networkDir, "maintenance.key")); err != nil && !os.IsNotExist(err) {
+				return diagnostic.WithResource(errors.New("cannot remove maintenance key"), filepath.Join(networkDir, "maintenance.key"), "operation=remove; reason="+err.Error())
+			}
+			if err := os.Remove(filepath.Join(networkDir, "pending-update.json")); err != nil && !os.IsNotExist(err) {
+				return diagnostic.WithResource(errors.New("cannot remove pending maintenance update state"), filepath.Join(networkDir, "pending-update.json"), "operation=remove; reason="+err.Error())
+			}
 		}
 	}
-
-	defaultMaintDir := filepath.Dir(maintenance.DefaultConfigPath())
-	if isRegularDir(defaultMaintDir) {
-		for _, name := range []string{maintenance.DefaultConfigFileName, "wg-maint.conf"} {
-			stopAndRemoveConfig(filepath.Join(defaultMaintDir, name))
-		}
-		if purge {
-			_ = os.RemoveAll(defaultMaintDir)
-		} else {
-			_ = os.Remove(defaultMaintDir)
-		}
-	}
-	if purge && isRegularDir(maintenance.DefaultStateDir()) {
-		_ = os.RemoveAll(maintenance.DefaultStateDir())
-	}
+	return nil
 }
 
 type registrationProbe func(context.Context, string) (bool, error)
@@ -977,7 +1008,9 @@ func executeWithRegistrationProbeAndFinalizer(ctx context.Context, opts Options,
 	if err := acquireRuntimeOwnershipGuards(ctx, inv, &guards); err != nil {
 		return err
 	}
-	cleanupSupportTunnels(ctx, inv, opts.Purge)
+	if err := cleanupSupportTunnels(ctx, inv); err != nil {
+		return err
+	}
 	// Native supervisor removal can return before its process exits. In
 	// particular, launchd may still report a booted-out label during that
 	// interval. Establish process shutdown through every profile lock before

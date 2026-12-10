@@ -13,7 +13,7 @@ func TestManagedUpdateHelperFailureRetainsMaintenance(t *testing.T) {
 		Version:     1,
 		HelperError: "rolled_back",
 		Maintenance: &managedUpdateMaintenance{
-			ConfigPath:    "/etc/peerimeter/pm-support.conf",
+			ConfigPath:    "/var/lib/peerimeter-agent/managed/network-a/pm-support.conf",
 			InterfaceName: "pm-support",
 			BastionNodeID: "bastion",
 		},
@@ -37,7 +37,7 @@ func TestAdvanceManagedUpdateStatusWithMaintenanceSequence(t *testing.T) {
 		State:   "downloading",
 		Job:     serviceapi.AgentUpdateJob{ID: "job-1", ReleaseTag: "v1.4.0", Attempt: 1},
 		Maintenance: &managedUpdateMaintenance{
-			ConfigPath:               "/etc/peerimeter/pm-support.conf",
+			ConfigPath:               "/var/lib/peerimeter-agent/managed/network-a/pm-support.conf",
 			InterfaceName:            "pm-support",
 			MaintenanceLastHandshake: &t0,
 		},
