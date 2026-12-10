@@ -8,6 +8,7 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.0.0'
         - 'actions/upload-artifact@v7.0.2'
+        - 'commit-check/commit-check-action@v2.27.0'
         - 'goreleaser/goreleaser-action@v7.3.0'
         - 'ietf-tools/semver-action@v1.12.0'
     '.github/workflows/retry-macos-runner.yml': []
@@ -27,6 +28,11 @@ dependencies:
         commit: 'sha1-cf430e030ddbb5b0abf93d22962f4752f3646cd9'
         owner_id: 44036562
         repo_id: 192625955
+    'commit-check/commit-check-action@v2.27.0':
+        ref: 'v2.27.0'
+        commit: 'sha1-e2c84788bce53cc2a2cc758ef23f023c8b4a3ba4'
+        owner_id: 104338461
+        repo_id: 578542642
     'goreleaser/goreleaser-action@v7.3.0':
         ref: 'v7.3.0'
         commit: 'sha1-a4f02ab5355a589de60d917a659ce617ed19b3de'
