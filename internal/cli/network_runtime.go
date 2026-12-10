@@ -138,10 +138,10 @@ func readSupportSnapshots(ctx context.Context, layout paths.Layout, requestedID 
 
 	var snapshots []platform.Snapshot
 	seenInterfaces := make(map[string]struct{})
-	tryConfig := func(networkID, maintDir string) bool {
-		confPath := filepath.Join(maintDir, maintenance.DefaultConfigFileName)
+	tryConfig := func(networkID, configDir string) bool {
+		confPath := filepath.Join(configDir, maintenance.DefaultConfigFileName)
 		if _, statErr := os.Stat(confPath); os.IsNotExist(statErr) {
-			legacyPath := filepath.Join(maintDir, "wg-maint.conf")
+			legacyPath := filepath.Join(configDir, "wg-maint.conf")
 			if _, lErr := os.Stat(legacyPath); lErr == nil {
 				confPath = legacyPath
 			}
@@ -172,11 +172,11 @@ func readSupportSnapshots(ctx context.Context, layout paths.Layout, requestedID 
 		if runtime.networkID == "" {
 			continue
 		}
-		for _, maintDir := range []string{
-			filepath.Join(layout.StateDir, "managed", "maintenance", runtime.networkID),
-			filepath.Join(runtime.layout.StateDir, "managed", "maintenance", runtime.networkID),
+		for _, configDir := range []string{
+			filepath.Join(layout.StateDir, "managed", runtime.networkID),
+			filepath.Join(runtime.layout.StateDir, "managed", runtime.networkID),
 		} {
-			if tryConfig(runtime.networkID, maintDir) {
+			if tryConfig(runtime.networkID, configDir) {
 				break
 			}
 		}

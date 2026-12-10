@@ -148,8 +148,8 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 	var maintListenPort int
 	var maintActive *bool
 	if maintenance.CheckPlatformSupport(runtime.GOOS, os.Getenv("TERMUX_APP__PACKAGE_NAME")) == nil && options.revocationKeyFile != "" {
-		maintDir := filepath.Join(filepath.Dir(options.revocationKeyFile), "maintenance", networkID)
-		legacyConf := filepath.Join(maintDir, "wg-maint.conf")
+		networkStateDir := filepath.Join(filepath.Dir(options.revocationKeyFile), networkID)
+		legacyConf := filepath.Join(networkStateDir, "wg-maint.conf")
 		if cfg, cfgErr := maintenance.LoadConfig(legacyConf); cfgErr == nil {
 			tunnels := maintenance.NewTunnelManager()
 			if status, stErr := tunnels.Status(ctx, cfg); stErr == nil && status.Active {
@@ -161,7 +161,7 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 			}
 			_ = os.Remove(legacyConf)
 		}
-		if priv, pub, keyErr := maintenance.EnsureLocalKeypair(filepath.Join(maintDir, "maintenance.key")); keyErr == nil {
+		if priv, pub, keyErr := maintenance.EnsureLocalKeypair(filepath.Join(networkStateDir, "maintenance.key")); keyErr == nil {
 			maintPrivKey, maintPubKey = priv, pub
 			maintInterfaceName = strings.TrimSuffix(maintenance.DefaultConfigFileName, filepath.Ext(maintenance.DefaultConfigFileName))
 			maintListenPort = desired.Interface.ListenPort + 1
@@ -169,7 +169,7 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 				maintListenPort = 51821
 			}
 		}
-		if cfg, cfgErr := maintenance.LoadConfig(filepath.Join(maintDir, maintenance.DefaultConfigFileName)); cfgErr == nil {
+		if cfg, cfgErr := maintenance.LoadConfig(filepath.Join(networkStateDir, maintenance.DefaultConfigFileName)); cfgErr == nil {
 			if cfg.ListenPort > 0 {
 				maintListenPort = int(cfg.ListenPort)
 			}
@@ -225,8 +225,8 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 		return serviceapi.RegisteredNode{}, fmt.Errorf("cannot refresh node registration: %w", err)
 	}
 	if maintPrivKey != "" && maintPubKey != "" {
-		maintDir := filepath.Join(filepath.Dir(options.revocationKeyFile), "maintenance", networkID)
-		newActive, syncErr := syncMaintenanceWGConfig(ctx, client, networkID, nodeID, maintDir, maintPrivKey, maintListenPort, desired.Interface.Address, underlay.Addresses)
+		networkStateDir := filepath.Join(filepath.Dir(options.revocationKeyFile), networkID)
+		newActive, syncErr := syncMaintenanceWGConfig(ctx, client, networkID, nodeID, networkStateDir, maintPrivKey, maintListenPort, desired.Interface.Address, underlay.Addresses)
 		if syncErr != nil {
 			return serviceapi.RegisteredNode{}, fmt.Errorf("cannot write maintenance configuration: %w", syncErr)
 		}

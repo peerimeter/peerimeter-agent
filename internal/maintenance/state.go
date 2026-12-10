@@ -71,7 +71,7 @@ func (p PendingUpdate) RetainsMaintenance() bool {
 	}
 }
 
-// StateStore persists PendingUpdate atomically in an independent state directory.
+// StateStore persists PendingUpdate atomically in the agent state directory.
 type StateStore struct {
 	Dir string
 }
@@ -97,10 +97,10 @@ func (s *StateStore) Path() string {
 // an OS-managed file lock that is released automatically on process exit.
 func (s *StateStore) WithLock(fn func() error) error {
 	if s.Dir == "" {
-		return errors.New("maintenance state directory is required")
+		return errors.New("state directory is required")
 	}
 	if err := os.MkdirAll(s.Dir, 0700); err != nil {
-		return diagnostic.WithResource(errors.New("create maintenance state directory"), s.Dir, err.Error())
+		return diagnostic.WithResource(errors.New("create state directory"), s.Dir, err.Error())
 	}
 	lockPath := filepath.Join(s.Dir, stateLockFileName)
 	fl := flock.New(lockPath)
@@ -143,7 +143,7 @@ func (s *StateStore) Load() (PendingUpdate, bool, error) {
 // Save atomically writes the PendingUpdate to disk with 0600 permissions.
 func (s *StateStore) Save(state PendingUpdate) error {
 	if s.Dir == "" {
-		return errors.New("maintenance state directory is required")
+		return errors.New("state directory is required")
 	}
 	_, dirStatErr := os.Stat(s.Dir)
 	createdDir := errors.Is(dirStatErr, os.ErrNotExist)
@@ -194,11 +194,11 @@ func (s *StateStore) Save(state PendingUpdate) error {
 		return diagnostic.WithResource(errors.New("commit maintenance state"), s.Path(), err.Error())
 	}
 	if err := syncDir(s.Dir); err != nil {
-		return diagnostic.WithResource(errors.New("sync maintenance state directory"), s.Dir, err.Error())
+		return diagnostic.WithResource(errors.New("sync state directory"), s.Dir, err.Error())
 	}
 	if createdDir {
 		if err := syncDir(filepath.Dir(s.Dir)); err != nil {
-			return diagnostic.WithResource(errors.New("sync parent of maintenance state directory"), filepath.Dir(s.Dir), err.Error())
+			return diagnostic.WithResource(errors.New("sync parent of state directory"), filepath.Dir(s.Dir), err.Error())
 		}
 	}
 	return nil

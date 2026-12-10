@@ -270,6 +270,31 @@ Prerequisites (separate from the main agent's embedded WireGuard runtime):
 - Linux / macOS: external `wg-quick` and `wg` tools (`wireguard-tools`, plus `wireguard-go` on macOS) and `root` privileges (plus `systemd` for `systemd-run` on Linux or `launchd` on macOS).
 - Windows: `wireguard.exe` (WireGuard for Windows) to manage `WireGuardTunnel$<iface>` and Administrator privileges for `schtasks.exe`.
 
+For a managed node, configure at least one maintenance peer in the Service and
+run `pma sync` first. Sync writes the generated `pm-support.conf` under that
+network's existing `managed/<network-id>` state directory alongside its other
+managed files. `pma maintenance start` uses the standalone config at the root of
+the agent state directory when it exists; `--state-dir` changes which state
+directory supplies this default. An explicit `--config` always takes precedence.
+Otherwise, the command selects a managed config automatically when exactly one
+is available. Passing `--network-id` skips standalone config lookup and selects
+that network's managed config. If several networks have maintenance configs,
+select one explicitly:
+
+```sh
+sudo pma sync
+sudo pma maintenance start --network-id <network-id>
+```
+
+For `stop`, `reload` and `status`, when neither `--config` nor `--network-id`
+is supplied, a saved pending update's config path takes precedence. Managed
+update SSH confirmation and recovery state lives under
+`managed/<network-id>`; pass `--network-id` to `confirm-ssh` or `recover` to
+select that state.
+
+For a manually provisioned WireGuard config, pass its path with `--config`.
+Starting the command does not create maintenance keys or peer configuration.
+
 - `peerimeter-agent maintenance preflight` — verifies independent keys, non-overlapping addresses, narrow `AllowedIPs`, endpoint `host:port` syntax, and desktop OS support (Android/Nix-on-Droid uses LAN SSH or console access instead because `VpnService` allows one active VPN per user/profile).
 - `peerimeter-agent maintenance update --yes` — runs preflight, starts the maintenance tunnel, requires a fresh authenticated SSH session over the maintenance IP (`confirm-ssh --channel maintenance`), and launches the update under an OS-managed service (`systemd-run` on Linux, `launchd` on macOS, `schtasks.exe` on Windows) independent of the initiating SSH session.
 - After the updated agent is locally ready, `confirm-ssh --channel main` verifies a fresh SSH login over the main network before tearing down the maintenance tunnel. If the update or reachability check fails, maintenance access is retained through rollback and can be restored after reboot with `peerimeter-agent maintenance recover`.

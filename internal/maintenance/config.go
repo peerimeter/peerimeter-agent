@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/peerimeter/peerimeter-agent/internal/paths"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
@@ -52,51 +53,36 @@ type ValidationOptions struct {
 	MainAgentPublicKey string
 }
 
-// DefaultConfigPath returns the platform-default independent maintenance config path.
+// DefaultConfigPath returns the default support config path inside agent state.
 func DefaultConfigPath() string {
-	return DefaultConfigPathForOS(runtime.GOOS)
+	dir := DefaultStateDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, DefaultConfigFileName)
 }
 
-// DefaultConfigPathForOS returns the default maintenance config path for targetOS.
+// DefaultConfigPathForOS returns the default support config path for targetOS.
 func DefaultConfigPathForOS(targetOS string) string {
-	var dir string
-	switch targetOS {
-	case "windows":
-		base := os.Getenv("ProgramData")
-		if base == "" {
-			base = `C:\ProgramData`
-		}
-		dir = filepath.Join(base, "PeerimeterMaintenance")
-	default:
-		dir = "/etc/peerimeter-maintenance"
+	dir := DefaultStateDirForOS(targetOS)
+	if dir == "" {
+		return ""
 	}
-	primary := filepath.Join(dir, DefaultConfigFileName)
-	if _, err := os.Stat(primary); os.IsNotExist(err) {
-		legacy := filepath.Join(dir, "wg-maint.conf")
-		if _, lErr := os.Stat(legacy); lErr == nil {
-			return legacy
-		}
-	}
-	return primary
+	return filepath.Join(dir, DefaultConfigFileName)
 }
 
-// DefaultStateDir returns the platform-default independent maintenance state directory.
+// DefaultStateDir returns the agent's existing persistent state directory.
 func DefaultStateDir() string {
 	return DefaultStateDirForOS(runtime.GOOS)
 }
 
-// DefaultStateDirForOS returns the default maintenance state directory for targetOS.
+// DefaultStateDirForOS returns the agent state directory for targetOS.
 func DefaultStateDirForOS(targetOS string) string {
-	switch targetOS {
-	case "windows":
-		base := os.Getenv("ProgramData")
-		if base == "" {
-			base = `C:\ProgramData`
-		}
-		return filepath.Join(base, "PeerimeterMaintenance")
-	default:
-		return "/var/lib/peerimeter-maintenance"
+	layout, err := paths.ResolveForOS(paths.Options{}, targetOS)
+	if err != nil {
+		return ""
 	}
+	return layout.StateDir
 }
 
 // CheckPlatformSupport verifies that the host OS supports an independent maintenance tunnel.
