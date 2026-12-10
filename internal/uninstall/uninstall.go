@@ -19,6 +19,7 @@ import (
 
 	"github.com/peerimeter/peerimeter-agent/internal/installstate"
 	"github.com/peerimeter/peerimeter-agent/internal/local"
+	"github.com/peerimeter/peerimeter-agent/internal/maintenance"
 	"github.com/peerimeter/peerimeter-agent/internal/selfupdate"
 	"github.com/peerimeter/peerimeter-agent/internal/service"
 )
@@ -781,6 +782,58 @@ func acquireRuntimeOwnershipGuards(ctx context.Context, inv installstate.Invento
 	return nil
 }
 
+func cleanupSupportTunnels(ctx context.Context, inv installstate.Inventory, purge bool) {
+	tunnels := maintenance.NewTunnelManager()
+	stopAndRemoveDir := func(dir string, removeKey bool) {
+		for _, name := range []string{maintenance.DefaultConfigFileName, "wg-maint.conf"} {
+			confPath := filepath.Join(dir, name)
+			if cfg, err := maintenance.LoadConfig(confPath); err == nil {
+				if st, stErr := tunnels.Status(ctx, cfg); stErr == nil && st.Active {
+					_ = tunnels.Stop(ctx, cfg)
+				}
+			}
+			_ = os.Remove(confPath)
+		}
+		if removeKey {
+			_ = os.Remove(filepath.Join(dir, "maintenance.key"))
+		}
+		_ = os.Remove(dir)
+	}
+
+	for _, profile := range inv.Profiles {
+		if profile.StateDir == "" {
+			continue
+		}
+		maintRoot := filepath.Join(profile.StateDir, "managed", "maintenance")
+		entries, err := os.ReadDir(maintRoot)
+		if err == nil {
+			for _, entry := range entries {
+				if entry.IsDir() {
+					stopAndRemoveDir(filepath.Join(maintRoot, entry.Name()), true)
+				}
+			}
+			_ = os.Remove(maintRoot)
+		}
+	}
+
+	defaultMaintDir := filepath.Dir(maintenance.DefaultConfigPath())
+	for _, name := range []string{maintenance.DefaultConfigFileName, "wg-maint.conf"} {
+		confPath := filepath.Join(defaultMaintDir, name)
+		if cfg, err := maintenance.LoadConfig(confPath); err == nil {
+			if st, stErr := tunnels.Status(ctx, cfg); stErr == nil && st.Active {
+				_ = tunnels.Stop(ctx, cfg)
+			}
+			if purge {
+				_ = os.Remove(confPath)
+			}
+		}
+	}
+	if purge {
+		_ = os.RemoveAll(defaultMaintDir)
+		_ = os.RemoveAll(maintenance.DefaultStateDir())
+	}
+}
+
 type registrationProbe func(context.Context, string) (bool, error)
 
 func Execute(ctx context.Context, opts Options, out io.Writer) error {
@@ -901,6 +954,7 @@ func executeWithRegistrationProbeAndFinalizer(ctx context.Context, opts Options,
 	if err := acquireRuntimeOwnershipGuards(ctx, inv, &guards); err != nil {
 		return err
 	}
+	cleanupSupportTunnels(ctx, inv, opts.Purge)
 	// Native supervisor removal can return before its process exits. In
 	// particular, launchd may still report a booted-out label during that
 	// interval. Establish process shutdown through every profile lock before
