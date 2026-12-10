@@ -16,6 +16,7 @@ import (
 	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"github.com/peerimeter/peerimeter-agent/internal/discovery"
+	"github.com/peerimeter/peerimeter-agent/internal/ifname"
 	"github.com/peerimeter/peerimeter-agent/internal/local"
 	"github.com/peerimeter/peerimeter-agent/internal/maintenance"
 	"github.com/peerimeter/peerimeter-agent/internal/platform"
@@ -179,11 +180,17 @@ func registerManagedEndpoint(options managedRegistrationOptions) (serviceapi.Reg
 	}
 	interfaceName := desired.Interface.Name
 	if interfaceName == "" && options.revocationKeyFile != "" {
-		stateDir := filepath.Dir(filepath.Dir(options.revocationKeyFile))
-		if chosenName, chosen, choiceErr := local.ReadInterfaceChoice(stateDir, networkID); choiceErr == nil && chosen && chosenName != "" {
-			interfaceName = chosenName
-		} else if snap, snapErr := readNetworkSnapshot(ctx, filepath.Join(stateDir, "runtime", "networks", networkID)); snapErr == nil && snap.InterfaceName != "" {
-			interfaceName = snap.InterfaceName
+		baseStateDir := filepath.Dir(filepath.Dir(options.revocationKeyFile))
+		for _, candidateDir := range []string{filepath.Join(baseStateDir, "networks", networkID), baseStateDir} {
+			if chosenName, chosen, choiceErr := local.ReadInterfaceChoice(candidateDir, networkID); choiceErr == nil && chosen && chosenName != "" {
+				interfaceName = chosenName
+				break
+			}
+		}
+	}
+	if interfaceName == "" {
+		if resolved, resolveErr := ifname.Resolve(networkID, desired.Network.Name, desired.Interface.Name); resolveErr == nil {
+			interfaceName = resolved
 		}
 	}
 	registrationPayload := serviceapi.NodeRegistration{
