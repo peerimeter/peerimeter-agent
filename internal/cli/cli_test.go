@@ -457,8 +457,20 @@ func TestCobraHelpAndCompletion(t *testing.T) {
 		t.Fatalf("unknown command should preserve its error without help: %d %q %q", code, out, err)
 	}
 	code, out, err = invoke(t, "--not-a-real-flag", "FLAG-SECRET")
-	if code == 0 || out != "" || !strings.Contains(err, "unknown flag") || strings.Contains(err, "FLAG-SECRET") {
-		t.Fatalf("unknown flag should be distinct without echoing input: %d %q %q", code, out, err)
+	if code == 0 || out != "" || !strings.Contains(err, "unknown flag --not-a-real-flag") || strings.Contains(err, "FLAG-SECRET") {
+		t.Fatalf("unknown flag should identify flag without echoing input: %d %q %q", code, out, err)
+	}
+	code, out, err = invoke(t, "-zFLAG-SECRET")
+	if code == 0 || out != "" || !strings.Contains(err, "unknown flag -z") || strings.Contains(err, "FLAG-SECRET") {
+		t.Fatalf("unknown shorthand flag should identify flag without echoing input: %d %q %q", code, out, err)
+	}
+	code, out, err = invoke(t, "join", "--listen-port", "SECRET-PORT")
+	if code == 0 || out != "" || !strings.Contains(err, "--listen-port") || !strings.Contains(err, "expected integer") || strings.Contains(err, "SECRET-PORT") {
+		t.Fatalf("invalid int flag should identify flag and expected form without echoing value: %d %q %q", code, out, err)
+	}
+	code, out, err = invoke(t, "run", "--config")
+	if code == 0 || out != "" || !strings.Contains(err, "--config") || !strings.Contains(err, "expected string") {
+		t.Fatalf("missing flag value should identify flag and expected form: %d %q %q", code, out, err)
 	}
 	code, _, err = invoke(t, "version", "SECRET-POSITIONAL")
 	if code == 0 || !strings.Contains(err, "unexpected positional arguments") || strings.Contains(err, "SECRET") {

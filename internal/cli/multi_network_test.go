@@ -252,3 +252,40 @@ func writeManagedConfigFixture(t *testing.T, layout paths.Layout, id string, por
 func configAddress(index int) string {
 	return []string{"10.80.0.1/32", "10.80.0.2/32"}[index%2]
 }
+
+func TestDiscoverManagedConfigsReportsActionableFileRecovery(t *testing.T) {
+	root := t.TempDir()
+	layout := paths.Layout{
+		ConfigDir:  filepath.Join(root, "config"),
+		StateDir:   filepath.Join(root, "state"),
+		RuntimeDir: filepath.Join(root, "runtime"),
+	}
+	if err := os.MkdirAll(layout.ConfigDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(layout.StateDir, "managed"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(layout.StateDir, "managed", "network-a.token"), []byte("token"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := discoverManagedConfigs(layout)
+	if err == nil || !strings.Contains(err.Error(), "network-a.yaml") || !strings.Contains(err.Error(), "peerimeter-agent sync --network network-a") || !strings.Contains(err.Error(), "peerimeter-agent leave --local-only --network network-a") {
+		t.Fatalf("missing registered network error = %v", err)
+	}
+
+	writeManagedConfigFixture(t, layout, "network-a", 51820, []string{"10.80.0.1/32"})
+	wrongPath := filepath.Join(layout.ConfigDir, "wrong-name.yaml")
+	if err := os.Rename(filepath.Join(layout.ConfigDir, "network-a.yaml"), wrongPath); err != nil {
+		t.Fatal(err)
+	}
+	_, err = discoverManagedConfigs(layout)
+	if err == nil || !strings.Contains(err.Error(), "wrong-name.yaml") || !strings.Contains(err.Error(), "network-a.yaml") {
+		t.Fatalf("filename mismatch error = %v", err)
+	}
+
+	dupErr := duplicateConfigError("network-a", filepath.Join(layout.ConfigDir, "network-a.yaml"), filepath.Join(layout.ConfigDir, "extra.yaml"), "extra.yaml")
+	if dupErr == nil || !strings.Contains(dupErr.Error(), "network-a.yaml") || !strings.Contains(dupErr.Error(), "extra.yaml") || !strings.Contains(dupErr.Error(), "remove or merge") {
+		t.Fatalf("duplicateConfigError() = %v", dupErr)
+	}
+}

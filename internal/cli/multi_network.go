@@ -78,7 +78,7 @@ func discoverManagedConfigsWithMissing(layout paths.Layout, allowMissing bool) (
 		if os.IsNotExist(err) {
 			return nil, diagnostic.WithResource(errors.New("network configuration directory does not exist; pass --config-dir with a directory containing network YAML files, or run 'peerimeter-agent join'"), layout.ConfigDir, "operation=read; reason="+err.Error())
 		}
-		return nil, diagnostic.WithResource(errors.New("cannot read network configuration directory"), layout.ConfigDir, "operation=read; reason="+err.Error())
+		return nil, diagnostic.WithResource(errors.New("cannot read network configuration directory; check directory permissions or pass --config-dir"), layout.ConfigDir, "operation=read; reason="+err.Error())
 	}
 	sort.SliceStable(entries, func(i, j int) bool {
 		if entries[i].Name() == "service.yaml" {
@@ -90,7 +90,7 @@ func discoverManagedConfigsWithMissing(layout paths.Layout, allowMissing bool) (
 		return entries[i].Name() < entries[j].Name()
 	})
 	configs := make([]managedConfig, 0, len(entries))
-	seenIDs := make(map[string]bool, len(entries))
+	seenPaths := make(map[string]string, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".yaml") {
 			continue
@@ -100,26 +100,27 @@ func discoverManagedConfigsWithMissing(layout paths.Layout, allowMissing bool) (
 			return nil, err
 		}
 		if entry.Name() != "service.yaml" && strings.TrimSuffix(entry.Name(), ".yaml") != cfg.Network.ID {
-			return nil, fmt.Errorf("configuration %q filename must match its network ID %q", path, cfg.Network.ID)
+			return nil, filenameMismatchError(layout.ConfigDir, entry.Name(), path, cfg.Network.ID)
 		}
-		if seenIDs[cfg.Network.ID] {
+		if firstPath, exists := seenPaths[cfg.Network.ID]; exists {
 			if entry.Name() == "service.yaml" {
 				continue
 			}
-			return nil, fmt.Errorf("network %q has more than one configuration file", cfg.Network.ID)
+			return nil, duplicateConfigError(cfg.Network.ID, firstPath, path, entry.Name())
 		}
-		seenIDs[cfg.Network.ID] = true
+		seenPaths[cfg.Network.ID] = path
 		profileScoped := entry.Name() != "service.yaml" || managedIDs[cfg.Network.ID]
 		info, err := entry.Info()
 		if err != nil {
-			return nil, fmt.Errorf("inspect network configuration %q: %w", entry.Name(), err)
+			return nil, diagnostic.WithResource(fmt.Errorf("inspect network configuration %q; check file permissions", entry.Name()), path, err.Error())
 		}
 		configs = append(configs, managedConfig{networkID: cfg.Network.ID, path: path, modTime: info.ModTime(), revision: managedConfigRevision(cfg), config: cfg, profileScoped: profileScoped})
 	}
 	if !allowMissing {
 		for _, networkID := range networkIDs {
-			if !seenIDs[networkID] {
-				return nil, fmt.Errorf("network %q is enrolled but its %s.yaml configuration is missing; restore the file or rejoin with its enrollment token (if needed, run 'peerimeter-agent leave %s --local-only' first)", networkID, networkID, networkID)
+			if _, ok := seenPaths[networkID]; !ok {
+				expectedPath := filepath.Join(layout.ConfigDir, networkID+".yaml")
+				return nil, diagnostic.WithResource(fmt.Errorf("registered network %q is missing %s; run 'peerimeter-agent sync --network %s' to restore it or 'peerimeter-agent leave --local-only --network %s' to remove the stale registration", networkID, filepath.Base(expectedPath), networkID, networkID), expectedPath, "network_id="+networkID)
 			}
 		}
 	}
@@ -154,7 +155,7 @@ func discoverDaemonConfigsForWatch(layout paths.Layout) ([]managedConfig, map[st
 	})
 	present := make(map[string]bool, len(entries))
 	configs := make([]managedConfig, 0, len(entries))
-	seen := make(map[string]bool, len(entries))
+	seenPaths := make(map[string]string, len(entries))
 	var failures []error
 	for _, entry := range entries {
 		present[entry.Name()] = true
@@ -170,22 +171,39 @@ func discoverDaemonConfigsForWatch(layout paths.Layout) ([]managedConfig, map[st
 			failures = append(failures, configFilenameMismatchError{filename: entry.Name(), networkID: loaded.Network.ID})
 			continue
 		}
-		if seen[loaded.Network.ID] {
+		if firstPath, exists := seenPaths[loaded.Network.ID]; exists {
 			if entry.Name() == "service.yaml" {
 				continue
 			}
-			failures = append(failures, fmt.Errorf("network %q has more than one configuration file", loaded.Network.ID))
+			failures = append(failures, duplicateConfigError(loaded.Network.ID, firstPath, path, entry.Name()))
 			continue
 		}
-		seen[loaded.Network.ID] = true
+		seenPaths[loaded.Network.ID] = path
 		info, err := entry.Info()
 		if err != nil {
-			failures = append(failures, fmt.Errorf("inspect network configuration %q: %w", entry.Name(), err))
+			failures = append(failures, diagnostic.WithResource(fmt.Errorf("inspect network configuration %q; check file permissions", entry.Name()), path, err.Error()))
 			continue
 		}
 		configs = append(configs, managedConfig{networkID: loaded.Network.ID, path: path, modTime: info.ModTime(), revision: managedConfigRevision(loaded), config: loaded, profileScoped: entry.Name() != "service.yaml" || managed[loaded.Network.ID]})
 	}
 	return configs, present, failures, nil
+}
+
+func filenameMismatchError(configDir, entryName, path, networkID string) error {
+	expectedPath := filepath.Join(configDir, networkID+".yaml")
+	return diagnostic.WithResource(
+		fmt.Errorf("configuration %s does not match network ID %q; rename it to %s or update network.id in the file", entryName, networkID, filepath.Base(expectedPath)),
+		path,
+		"expected_path="+expectedPath,
+	)
+}
+
+func duplicateConfigError(networkID, firstPath, secondPath, secondName string) error {
+	return diagnostic.WithResource(
+		fmt.Errorf("network %q has duplicate configuration files (%s and %s); remove or merge the extra file so only %s.yaml remains", networkID, filepath.Base(firstPath), secondName, networkID),
+		secondPath,
+		"duplicate_of="+firstPath,
+	)
 }
 
 func managedConfigRevision(cfg config.Config) [32]byte {

@@ -110,25 +110,32 @@ func TestLocalHTTPClientRejectsNonLoopbackResolvedAddress(t *testing.T) {
 
 func TestDecodeJoinTokenRejectsInvalidBundles(t *testing.T) {
 	for _, wire := range []string{
-		`{"version":2,"api_url":"https://api.example","network_id":"mesh-a","enrollment_token":"key"}`,
-		`{"version":1,"api_url":"http://api.example","network_id":"mesh-a","enrollment_token":"key"}`,
-		`{"version":1,"api_url":"https://user:pass@api.example","network_id":"mesh-a","enrollment_token":"key"}`,
-		`{"version":1,"api_url":"https://api.example?key=secret","network_id":"mesh-a","enrollment_token":"key"}`,
-		`{"version":1,"api_url":"https://api.example?","network_id":"mesh-a","enrollment_token":"key"}`,
-		`{"version":1,"api_url":"https://api.example/#","network_id":"mesh-a","enrollment_token":"key"}`,
-		`{"version":1,"api_url":"https://api.example:99999","network_id":"mesh-a","enrollment_token":"key"}`,
+		`{"version":2,"api_url":"https://api.example","network_id":"mesh-a","enrollment_token":"SECRET-TOKEN-MATERIAL"}`,
+		`{"version":1,"api_url":"http://api.example","network_id":"mesh-a","enrollment_token":"SECRET-TOKEN-MATERIAL"}`,
+		`{"version":1,"api_url":"https://user:pass@api.example","network_id":"mesh-a","enrollment_token":"SECRET-TOKEN-MATERIAL"}`,
+		`{"version":1,"api_url":"https://api.example?key=secret","network_id":"mesh-a","enrollment_token":"SECRET-TOKEN-MATERIAL"}`,
+		`{"version":1,"api_url":"https://api.example?","network_id":"mesh-a","enrollment_token":"SECRET-TOKEN-MATERIAL"}`,
+		`{"version":1,"api_url":"https://api.example/#","network_id":"mesh-a","enrollment_token":"SECRET-TOKEN-MATERIAL"}`,
+		`{"version":1,"api_url":"https://api.example:99999","network_id":"mesh-a","enrollment_token":"SECRET-TOKEN-MATERIAL"}`,
 		`{"version":1,"api_url":"https://api.example","network_id":"mesh-a","enrollment_token":""}`,
-		`{"version":1,"api_url":"https://api.example","network_id":"mesh-a","enrollment_token":"bad token"}`,
-		`{"version":1,"api_url":"https://api.example","network_id":"mesh-a","enrollment_token":"key","extra":true}`,
-		`{"version":1,"api_url":"https://api.example","network_id":"mesh-a","enrollment_token":"key"} {}`,
+		`{"version":1,"api_url":"https://api.example","network_id":"mesh-a","enrollment_token":"bad SECRET-TOKEN-MATERIAL"}`,
+		`{"version":1,"api_url":"https://api.example","network_id":"mesh-a","enrollment_token":"SECRET-TOKEN-MATERIAL","ATTACKER_FIELD_NAME":true}`,
+		`{"version":1,"api_url":"https://api.example","network_id":"mesh-a","enrollment_token":"SECRET-TOKEN-MATERIAL"} {}`,
 	} {
 		token := base64.RawURLEncoding.EncodeToString([]byte(wire))
 		if _, err := DecodeJoinToken(token); err == nil {
 			t.Errorf("accepted invalid bundle %s", wire)
+		} else {
+			if !strings.HasPrefix(err.Error(), "join token ") {
+				t.Errorf("DecodeJoinToken(%s) error = %q; want standardized 'join token ' prefix", wire, err)
+			}
+			if strings.Contains(err.Error(), "SECRET-TOKEN-MATERIAL") || strings.Contains(err.Error(), "ATTACKER_FIELD_NAME") || strings.Contains(err.Error(), token) {
+				t.Errorf("DecodeJoinToken(%s) leaked sensitive or attacker-controlled text: %q", wire, err)
+			}
 		}
 	}
-	if _, err := DecodeJoinToken("not a token"); err == nil {
-		t.Fatal("accepted malformed base64url")
+	if _, err := DecodeJoinToken("not a SECRET-TOKEN-MATERIAL"); err == nil || strings.Contains(err.Error(), "SECRET-TOKEN-MATERIAL") {
+		t.Fatalf("malformed base64url error = %v; should fail without echoing token", err)
 	}
 }
 
