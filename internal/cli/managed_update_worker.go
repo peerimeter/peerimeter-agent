@@ -410,7 +410,7 @@ func (w *managedUpdateWorker) recoverOrphanedUpdateWithoutCredentials(reservatio
 	if !receipt.HelperFinished {
 		jobState = "expired"
 	}
-	slog.Warn("cleaning up a "+jobState+" managed update job because its credential is unavailable; reauthorize the network before the next update", "network_id", reservation.NetworkID, "credential_error", credentialErr)
+	slog.Warn("cleaning up a "+jobState+" managed update job because its credential is unavailable; reauthorize the network before its next update", "network_id", reservation.NetworkID, "credential_error", credentialErr)
 	runnerLock, err := lockManagedUpdateRunner(receiptPath, receipt.HelperID)
 	if errors.Is(err, installstate.ErrLockBusy) {
 		return nil

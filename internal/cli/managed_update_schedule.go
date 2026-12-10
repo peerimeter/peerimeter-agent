@@ -249,7 +249,7 @@ func runManagedUpdateRunner(ctx context.Context, args []string) (runErr error) {
 	progress.onStageDone = func(message string, stageErr error) {
 		if stageErr == nil && strings.HasPrefix(message, "Downloading and verifying ") {
 			if err := reportManagedUpdateProgress(ctx, receiptPath, id, "verifying"); err != nil {
-				slog.Warn("could not report the managed update verification result to Peerimeter Service; dashboard data may be out of date", "state", "verifying", "error", err)
+				slog.Warn("could not fully record managed update verification progress; local or dashboard status may be incomplete", "state", "verifying", "error", err)
 			}
 		}
 	}

@@ -640,7 +640,11 @@ func androidVPNCompanionOwnsSession(snapshot Snapshot, networkID string) bool {
 
 func androidVPNCompanionOwnershipError(networkID string, snapshot Snapshot) error {
 	detail := fmt.Sprintf("expected_network_id=%q observed_network_id=%q observed_state=%q", networkID, snapshot.NetworkID, snapshot.State)
-	return diagnostic.WithResource(errors.New("the Android companion VPN session disconnected; reopen the companion app and check 'peerimeter-agent status'"), "Android VPN companion session", detail)
+	message := "the Android companion VPN session is disconnected; reopen the companion app and reconnect the VPN"
+	if (snapshot.State == "connected" || snapshot.State == "up") && snapshot.NetworkID != "" && snapshot.NetworkID != networkID {
+		message = "the Android companion VPN is active on another network; switch or disconnect that session before starting this network"
+	}
+	return diagnostic.WithResource(errors.New(message), "Android VPN companion session", detail)
 }
 
 func (session *androidVPNSession) ProbeMappedAddress(ctx context.Context, server string) (netip.AddrPort, error) {
