@@ -790,6 +790,9 @@ func cleanupSupportTunnels(ctx context.Context, inv installstate.Inventory, purg
 	}
 	stopAndRemoveConfig := func(confPath string) bool {
 		info, err := os.Lstat(confPath)
+		if os.IsNotExist(err) {
+			return true
+		}
 		if err != nil || info.Mode()&os.ModeSymlink != 0 {
 			return false
 		}
