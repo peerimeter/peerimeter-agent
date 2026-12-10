@@ -12,6 +12,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/peerimeter/peerimeter-agent/internal/stunprobe"
 )
 
 func TestEligiblePeerEntriesExcludePeersWithoutUsableEndpoint(t *testing.T) {
@@ -176,5 +178,35 @@ func TestDefaultNodeIDDropsLocalDomainSuffix(t *testing.T) {
 	}
 	if _, err := defaultNodeID(".localdomain"); err == nil {
 		t.Fatal("empty hostname after suffix removal was accepted")
+	}
+}
+
+func TestJoinInvalidTokenDoesNotLeakTokenOrFieldNamesInDebug(t *testing.T) {
+	wire := `{"version":1,"api_url":"https://api.example","network_id":"mesh-a","enrollment_token":"SECRET-JOIN-TOKEN","ATTACKER_CONTROLLED_FIELD":true}`
+	token := base64.RawURLEncoding.EncodeToString([]byte(wire))
+	code, _, stderr := invoke(t, "join", "--debug", "--token", token, "--config-dir", filepath.Join(t.TempDir(), "config"), "--state-dir", filepath.Join(t.TempDir(), "state"), "--runtime-dir", filepath.Join(t.TempDir(), "runtime"))
+	if code == 0 {
+		t.Fatal("join with invalid token unexpectedly succeeded")
+	}
+	for _, secret := range []string{"SECRET-JOIN-TOKEN", "ATTACKER_CONTROLLED_FIELD", token} {
+		if strings.Contains(stderr, secret) {
+			t.Fatalf("join --debug leaked %q in stderr: %q", secret, stderr)
+		}
+	}
+}
+
+func TestSTUNFailureMessagesExplainLANFallbackAndNATLimit(t *testing.T) {
+	msg := joinSTUNFallbackMessage()
+	if !strings.Contains(msg, "LAN candidates") || !strings.Contains(msg, "does not guarantee NAT traversal") {
+		t.Fatalf("joinSTUNFallbackMessage() = %q", msg)
+	}
+	previous := probeSTUN
+	defer func() { probeSTUN = previous }()
+	probeSTUN = func(int, string) (stunprobe.Result, error) {
+		return stunprobe.Result{}, errors.New("udp timeout")
+	}
+	code, _, stderr := invoke(t, "stun", "--json")
+	if code == 0 || !strings.Contains(stderr, "does not guarantee NAT traversal") || !strings.Contains(stderr, "udp timeout") {
+		t.Fatalf("stun failure = %d %q", code, stderr)
 	}
 }

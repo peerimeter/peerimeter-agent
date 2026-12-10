@@ -354,7 +354,7 @@ func runJoinBundleWithLock(ctx context.Context, app *application, opts joinOptio
 		publicEndpoint = mapped.MappedAddress
 	} else {
 		// LAN candidates still work when STUN is unavailable.
-		fmt.Fprintln(os.Stderr, "STUN endpoint discovery unavailable; joining with LAN candidates only")
+		fmt.Fprintln(os.Stderr, joinSTUNFallbackMessage())
 	}
 	ipv6Status := discovery.DetectIPv6Status(underlay.Name)
 	defaultKeepAlive := defaultPersistentKeepaliveSeconds
@@ -573,7 +573,7 @@ func readJoinToken(token, tokenFile string, stdin io.Reader) (string, error) {
 	if token != "" {
 		token = strings.TrimSpace(token)
 		if token == "" {
-			return "", errors.New("join token is empty")
+			return "", errEmptyJoinToken
 		}
 		return token, nil
 	}
@@ -581,13 +581,16 @@ func readJoinToken(token, tokenFile string, stdin io.Reader) (string, error) {
 	if tokenFile != "-" {
 		file, err := os.Open(tokenFile)
 		if err != nil {
-			return "", fmt.Errorf("cannot open join token file: %w", err)
+			return "", diagnostic.WithResource(errors.New("cannot open join token file; check that the file exists and is readable"), tokenFile, err.Error())
 		}
 		defer file.Close()
 		reader = file
 	}
 	data, err := io.ReadAll(io.LimitReader(reader, maxCredentialFileBytes+1))
 	if err != nil || len(data) > maxCredentialFileBytes {
+		if tokenFile != "-" {
+			return "", diagnostic.WithResource(errors.New("could not read join token file or token is too large"), tokenFile, "operation=read")
+		}
 		return "", errors.New("could not read join token from stdin or token is too large")
 	}
 	token = strings.TrimSpace(string(data))
@@ -598,6 +601,10 @@ func readJoinToken(token, tokenFile string, stdin io.Reader) (string, error) {
 }
 
 var errEmptyJoinToken = errors.New("join token is empty")
+
+func joinSTUNFallbackMessage() string {
+	return "STUN endpoint discovery failed; falling back to LAN candidates only (peers behind restrictive NATs may be unreachable, and STUN alone does not guarantee NAT traversal)"
+}
 
 func loadOrGenerateNetworkKey(keyPath string) ([32]byte, string, bool, error) {
 	private, err := secret.Load(keyPath)

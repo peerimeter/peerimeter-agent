@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/peerimeter/peerimeter-agent/internal/presentation"
 	"github.com/peerimeter/peerimeter-agent/internal/stunprobe"
 	"strconv"
@@ -38,7 +39,7 @@ func newStunCommand(app *application) *cobra.Command {
 				result, err = runSTUN(cmd.Context(), app.out, port, server)
 			}
 			if err != nil {
-				return err
+				return fmt.Errorf("STUN probe failed: %w; check outbound UDP connectivity or --server (STUN discovers a mapped address only and does not guarantee NAT traversal)", err)
 			}
 			if app.jsonOutput {
 				return json.NewEncoder(app.out).Encode(result)
