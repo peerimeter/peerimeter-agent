@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
@@ -137,41 +138,63 @@ func readSupportSnapshots(ctx context.Context, layout paths.Layout, requestedID 
 
 	var snapshots []platform.Snapshot
 	seenInterfaces := make(map[string]struct{})
-	for _, runtime := range runtimes {
-		var candidateDirs []string
-		if runtime.networkID != "" {
-			candidateDirs = append(candidateDirs,
-				filepath.Join(layout.StateDir, "managed", "maintenance", runtime.networkID),
-				filepath.Join(runtime.layout.StateDir, "managed", "maintenance", runtime.networkID),
-			)
+	tryConfig := func(networkID, maintDir string) bool {
+		confPath := filepath.Join(maintDir, maintenance.DefaultConfigFileName)
+		if _, statErr := os.Stat(confPath); os.IsNotExist(statErr) {
+			legacyPath := filepath.Join(maintDir, "wg-maint.conf")
+			if _, lErr := os.Stat(legacyPath); lErr == nil {
+				confPath = legacyPath
+			}
 		}
-		candidateDirs = append(candidateDirs, filepath.Dir(maintenance.DefaultConfigPath()))
-		for _, maintDir := range candidateDirs {
-			confPath := filepath.Join(maintDir, maintenance.DefaultConfigFileName)
-			if _, statErr := os.Stat(confPath); os.IsNotExist(statErr) {
-				legacyPath := filepath.Join(maintDir, "wg-maint.conf")
-				if _, lErr := os.Stat(legacyPath); lErr == nil {
-					confPath = legacyPath
-				}
-			}
-			cfg, cfgErr := maintenance.LoadConfig(confPath)
-			if cfgErr != nil || cfg.InterfaceName == "" {
-				continue
-			}
-			if _, seen := seenInterfaces[cfg.InterfaceName]; seen {
-				continue
-			}
-			if wgErr == nil {
-				if dev, devErr := client.Device(cfg.InterfaceName); devErr == nil {
-					seenInterfaces[cfg.InterfaceName] = struct{}{}
-					snapshots = append(snapshots, snapshotFromWGDevice(runtime.networkID, cfg, dev))
-					break
-				}
-			}
-			if snap, ok := snapshotFromSupportConfig(ctx, runtime.networkID, cfg); ok {
+		cfg, cfgErr := maintenance.LoadConfig(confPath)
+		if cfgErr != nil || cfg.InterfaceName == "" {
+			return false
+		}
+		if _, seen := seenInterfaces[cfg.InterfaceName]; seen {
+			return false
+		}
+		if wgErr == nil {
+			if dev, devErr := client.Device(cfg.InterfaceName); devErr == nil {
 				seenInterfaces[cfg.InterfaceName] = struct{}{}
-				snapshots = append(snapshots, snap)
+				snapshots = append(snapshots, snapshotFromWGDevice(networkID, cfg, dev))
+				return true
+			}
+		}
+		if snap, ok := snapshotFromSupportConfig(ctx, networkID, cfg); ok {
+			seenInterfaces[cfg.InterfaceName] = struct{}{}
+			snapshots = append(snapshots, snap)
+			return true
+		}
+		return false
+	}
+
+	for _, runtime := range runtimes {
+		if runtime.networkID == "" {
+			continue
+		}
+		for _, maintDir := range []string{
+			filepath.Join(layout.StateDir, "managed", "maintenance", runtime.networkID),
+			filepath.Join(runtime.layout.StateDir, "managed", "maintenance", runtime.networkID),
+		} {
+			if tryConfig(runtime.networkID, maintDir) {
 				break
+			}
+		}
+	}
+	if requestedID == "" {
+		tryConfig("standalone", filepath.Dir(maintenance.DefaultConfigPath()))
+		for _, iface := range []string{strings.TrimSuffix(maintenance.DefaultConfigFileName, filepath.Ext(maintenance.DefaultConfigFileName)), "wg-maint"} {
+			if _, seen := seenInterfaces[iface]; seen {
+				continue
+			}
+			if _, statErr := os.Stat(filepath.Join("/sys/class/net", iface)); statErr == nil {
+				seenInterfaces[iface] = struct{}{}
+				snapshots = append(snapshots, platform.Snapshot{
+					NetworkID:     "support",
+					NetworkName:   "support",
+					InterfaceName: iface,
+					State:         "running",
+				})
 			}
 		}
 	}

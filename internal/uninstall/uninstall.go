@@ -784,17 +784,36 @@ func acquireRuntimeOwnershipGuards(ctx context.Context, inv installstate.Invento
 
 func cleanupSupportTunnels(ctx context.Context, inv installstate.Inventory, purge bool) {
 	tunnels := maintenance.NewTunnelManager()
-	stopAndRemoveDir := func(dir string, removeKey bool) {
-		for _, name := range []string{maintenance.DefaultConfigFileName, "wg-maint.conf"} {
-			confPath := filepath.Join(dir, name)
-			if cfg, err := maintenance.LoadConfig(confPath); err == nil {
-				if st, stErr := tunnels.Status(ctx, cfg); stErr == nil && st.Active {
-					_ = tunnels.Stop(ctx, cfg)
+	isRegularDir := func(dir string) bool {
+		info, err := os.Lstat(dir)
+		return err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0
+	}
+	stopAndRemoveConfig := func(confPath string) bool {
+		info, err := os.Lstat(confPath)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+			return false
+		}
+		if cfg, loadErr := maintenance.LoadConfig(confPath); loadErr == nil {
+			if st, stErr := tunnels.Status(ctx, cfg); stErr == nil && st.Active {
+				if stopErr := tunnels.Stop(ctx, cfg); stopErr != nil {
+					return false
 				}
 			}
-			_ = os.Remove(confPath)
 		}
-		if removeKey {
+		_ = os.Remove(confPath)
+		return true
+	}
+	stopAndRemoveDir := func(dir string, removeKey bool) {
+		if !isRegularDir(dir) {
+			return
+		}
+		allRemoved := true
+		for _, name := range []string{maintenance.DefaultConfigFileName, "wg-maint.conf"} {
+			if !stopAndRemoveConfig(filepath.Join(dir, name)) {
+				allRemoved = false
+			}
+		}
+		if removeKey && allRemoved {
 			_ = os.Remove(filepath.Join(dir, "maintenance.key"))
 		}
 		_ = os.Remove(dir)
@@ -805,6 +824,9 @@ func cleanupSupportTunnels(ctx context.Context, inv installstate.Inventory, purg
 			continue
 		}
 		maintRoot := filepath.Join(profile.StateDir, "managed", "maintenance")
+		if !isRegularDir(maintRoot) {
+			continue
+		}
 		entries, err := os.ReadDir(maintRoot)
 		if err == nil {
 			for _, entry := range entries {
@@ -817,19 +839,17 @@ func cleanupSupportTunnels(ctx context.Context, inv installstate.Inventory, purg
 	}
 
 	defaultMaintDir := filepath.Dir(maintenance.DefaultConfigPath())
-	for _, name := range []string{maintenance.DefaultConfigFileName, "wg-maint.conf"} {
-		confPath := filepath.Join(defaultMaintDir, name)
-		if cfg, err := maintenance.LoadConfig(confPath); err == nil {
-			if st, stErr := tunnels.Status(ctx, cfg); stErr == nil && st.Active {
-				_ = tunnels.Stop(ctx, cfg)
-			}
-			if purge {
-				_ = os.Remove(confPath)
-			}
+	if isRegularDir(defaultMaintDir) {
+		for _, name := range []string{maintenance.DefaultConfigFileName, "wg-maint.conf"} {
+			stopAndRemoveConfig(filepath.Join(defaultMaintDir, name))
+		}
+		if purge {
+			_ = os.RemoveAll(defaultMaintDir)
+		} else {
+			_ = os.Remove(defaultMaintDir)
 		}
 	}
-	if purge {
-		_ = os.RemoveAll(defaultMaintDir)
+	if purge && isRegularDir(maintenance.DefaultStateDir()) {
 		_ = os.RemoveAll(maintenance.DefaultStateDir())
 	}
 }
