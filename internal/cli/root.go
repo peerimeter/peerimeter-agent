@@ -38,7 +38,15 @@ var (
 	errUnknownFlag           = errors.New("unknown flag; use --help")
 	errInvalidCommandFlags   = errors.New("invalid command flags; use --help")
 	errUnexpectedPositionals = errors.New("unexpected positional arguments; use --help")
+	errFormattedFlag         = errors.New("formatted flag error")
 )
+
+type formattedFlagError struct {
+	message string
+}
+
+func (e formattedFlagError) Error() string { return e.message }
+func (e formattedFlagError) Unwrap() error { return errFormattedFlag }
 
 func (app *application) handle(f func(*cobra.Command) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, _ []string) error { app.ran = true; return f(cmd) }
@@ -239,10 +247,110 @@ func conciseCommandError(err error) error {
 	if strings.HasPrefix(err.Error(), "unknown command ") {
 		return errors.New("unknown command; run 'peerimeter-agent --help' to list available commands")
 	}
-	if errors.Is(err, errUnknownFlag) || errors.Is(err, errInvalidCommandFlags) || errors.Is(err, errUnexpectedPositionals) {
+	if errors.Is(err, errFormattedFlag) || errors.Is(err, errUnknownFlag) || errors.Is(err, errInvalidCommandFlags) || errors.Is(err, errUnexpectedPositionals) {
 		return err
 	}
 	return errors.New("invalid command arguments; run the command with --help to see accepted flags and arguments")
+}
+
+func formatFlagError(cmd *cobra.Command, err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if strings.HasPrefix(msg, "unknown flag: ") {
+		name := strings.TrimSpace(strings.TrimPrefix(msg, "unknown flag: "))
+		if eq := strings.IndexByte(name, '='); eq >= 0 {
+			name = name[:eq]
+		}
+		if name != "" {
+			return formattedFlagError{message: fmt.Sprintf("unknown flag %s; use --help", name)}
+		}
+		return errUnknownFlag
+	}
+	if strings.HasPrefix(msg, "unknown shorthand flag: ") {
+		rest := strings.TrimPrefix(msg, "unknown shorthand flag: ")
+		if first := strings.IndexByte(rest, '\''); first >= 0 {
+			if second := strings.IndexByte(rest[first+1:], '\''); second > 0 {
+				short := "-" + rest[first+1:first+1+second]
+				return formattedFlagError{message: fmt.Sprintf("unknown flag %s; use --help", short)}
+			}
+		}
+		return errUnknownFlag
+	}
+	if strings.HasPrefix(msg, "flag needs an argument: ") {
+		rest := strings.TrimSpace(strings.TrimPrefix(msg, "flag needs an argument: "))
+		flagLabel := rest
+		if strings.HasPrefix(rest, "'") {
+			if end := strings.IndexByte(rest[1:], '\''); end > 0 {
+				flagLabel = "-" + rest[1:1+end]
+			}
+		}
+		if expected := lookupFlagExpectedForm(cmd, flagLabel); expected != "" {
+			return formattedFlagError{message: fmt.Sprintf("flag %s requires a value (%s); use --help", flagLabel, expected)}
+		}
+		if flagLabel != "" {
+			return formattedFlagError{message: fmt.Sprintf("flag %s requires a value; use --help", flagLabel)}
+		}
+		return errInvalidCommandFlags
+	}
+	if strings.HasPrefix(msg, "invalid argument ") {
+		if forIdx := strings.Index(msg, ` for "`); forIdx >= 0 {
+			afterFor := msg[forIdx+len(` for "`):]
+			if endQuote := strings.IndexByte(afterFor, '"'); endQuote > 0 {
+				flagLabel := afterFor[:endQuote]
+				if expected := lookupFlagExpectedForm(cmd, flagLabel); expected != "" {
+					return formattedFlagError{message: fmt.Sprintf("invalid value for flag %s (%s); use --help", flagLabel, expected)}
+				}
+				return formattedFlagError{message: fmt.Sprintf("invalid value for flag %s; use --help", flagLabel)}
+			}
+		}
+		return errInvalidCommandFlags
+	}
+	return errInvalidCommandFlags
+}
+
+func lookupFlagExpectedForm(cmd *cobra.Command, flagLabel string) string {
+	if cmd == nil {
+		return ""
+	}
+	var longName, shortName string
+	for _, part := range strings.Split(flagLabel, ",") {
+		part = strings.TrimSpace(part)
+		switch {
+		case strings.HasPrefix(part, "--"):
+			longName = strings.TrimPrefix(part, "--")
+		case strings.HasPrefix(part, "-") && len(part) == 2:
+			shortName = strings.TrimPrefix(part, "-")
+		}
+	}
+	flag := cmd.Flags().Lookup(longName)
+	if flag == nil && longName != "" {
+		flag = cmd.InheritedFlags().Lookup(longName)
+	}
+	if flag == nil && shortName != "" {
+		flag = cmd.Flags().ShorthandLookup(shortName)
+		if flag == nil {
+			flag = cmd.InheritedFlags().ShorthandLookup(shortName)
+		}
+	}
+	if flag == nil || flag.Value == nil {
+		return ""
+	}
+	switch flag.Value.Type() {
+	case "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64":
+		return "expected integer"
+	case "bool":
+		return "expected true or false"
+	case "duration":
+		return "expected duration such as 10s or 5m"
+	case "string":
+		return "expected string"
+	case "stringSlice", "stringArray":
+		return "expected string list"
+	default:
+		return "expected " + flag.Value.Type()
+	}
 }
 
 func showCommandHelpForMissingInput(root *cobra.Command, args []string, executeErr error) {
@@ -318,11 +426,8 @@ Use "peerimeter-agent info" to view environment variables and resolved directori
 		defaultHelp(cmd, args)
 	})
 	root.SetErr(io.Discard)
-	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
-		if strings.HasPrefix(err.Error(), "unknown flag:") {
-			return errUnknownFlag
-		}
-		return errInvalidCommandFlags
+	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		return formatFlagError(cmd, err)
 	})
 	helpCommand := &cobra.Command{Use: "help [command]", Short: "Show command help", RunE: func(_ *cobra.Command, args []string) error {
 		app.ran = true

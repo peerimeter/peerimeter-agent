@@ -15,6 +15,7 @@ import (
 	"sync"
 
 	"github.com/gofrs/flock"
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"github.com/txn2/txeh"
 )
 
@@ -75,16 +76,16 @@ func removeAllAt(path string) error {
 	if _, err := os.Lstat(path); os.IsNotExist(err) {
 		return nil
 	} else if err != nil {
-		return err
+		return hostfileAccessError("inspect", path, err)
 	}
 	unlock, err := lock(path)
 	if err != nil {
-		return err
+		return hostfileAccessError("lock", path, err)
 	}
 	defer unlock()
 	h, err := open(path)
 	if err != nil {
-		return err
+		return hostfileAccessError("open", path, err)
 	}
 	before := h.RenderHostsFile()
 	comments := []string{}
@@ -97,7 +98,10 @@ func removeAllAt(path string) error {
 	if len(comments) == 0 || h.RenderHostsFile() == before {
 		return nil
 	}
-	return save(path, h.RenderHostsFile())
+	if err := save(path, h.RenderHostsFile()); err != nil {
+		return hostfileAccessError("save", path, err)
+	}
+	return nil
 }
 
 // SyncAt is exposed for tests and callers using an alternate hosts file.
@@ -115,12 +119,12 @@ func syncAt(path, networkID, networkName string, entries []Entry) error {
 	path = resolvePath(path)
 	unlock, err := lock(path)
 	if err != nil {
-		return err
+		return hostfileAccessError("lock", path, err)
 	}
 	defer unlock()
 	h, err := open(path)
 	if err != nil {
-		return err
+		return hostfileAccessError("open", path, err)
 	}
 	before := h.RenderHostsFile()
 	h.RemoveByComment(marker)
@@ -140,13 +144,13 @@ func syncAt(path, networkID, networkName string, entries []Entry) error {
 		}
 		if existing, exists := seen[host]; exists {
 			if existing != address.String() {
-				return fmt.Errorf("peer names collide at hosts entry %q", host)
+				return diagnostic.WithResource(fmt.Errorf("peer names collide at hosts entry %q; rename one of the peers or pass --disable-hosts", host), path, "hostname="+host)
 			}
 			continue
 		}
 		if owner, exists := hostnameOwner(h, host); exists {
 			if strings.HasPrefix(owner, markerPrefix) && owner != marker {
-				return fmt.Errorf("hosts entry %q is already owned by another Peerimeter network", host)
+				return diagnostic.WithResource(fmt.Errorf("hosts entry %q is already owned by another Peerimeter network (%s); stop or leave that network to clear stale entries, or pass --disable-hosts", host, strings.TrimPrefix(owner, markerPrefix)), path, "conflicting_owner="+owner)
 			}
 			continue
 		}
@@ -157,7 +161,7 @@ func syncAt(path, networkID, networkName string, entries []Entry) error {
 		return nil
 	}
 	if err := save(path, h.RenderHostsFile()); err != nil {
-		return fmt.Errorf("save system hosts file: %w", err)
+		return hostfileAccessError("save", path, err)
 	}
 	return nil
 }
@@ -183,16 +187,16 @@ func removeAt(path, marker string) error {
 	if _, err := os.Lstat(path); os.IsNotExist(err) {
 		return nil
 	} else if err != nil {
-		return err
+		return hostfileAccessError("inspect", path, err)
 	}
 	unlock, err := lock(path)
 	if err != nil {
-		return err
+		return hostfileAccessError("lock", path, err)
 	}
 	defer unlock()
 	h, err := open(path)
 	if err != nil {
-		return err
+		return hostfileAccessError("open", path, err)
 	}
 	before := len(h.GetHostFileLines())
 	h.RemoveByComment(marker)
@@ -200,9 +204,16 @@ func removeAt(path, marker string) error {
 		return nil
 	}
 	if err := save(path, h.RenderHostsFile()); err != nil {
-		return fmt.Errorf("save system hosts file: %w", err)
+		return hostfileAccessError("save", path, err)
 	}
 	return nil
+}
+
+func hostfileAccessError(action, path string, err error) error {
+	if errors.Is(err, os.ErrPermission) {
+		return diagnostic.WithResource(fmt.Errorf("permission denied while trying to %s system hosts file; run with elevated privileges, pass --hosts-file, or pass --disable-hosts", action), path, err.Error())
+	}
+	return diagnostic.WithResource(fmt.Errorf("cannot %s system hosts file; check file access or pass --disable-hosts", action), path, err.Error())
 }
 
 func open(path string) (*txeh.Hosts, error) {

@@ -297,3 +297,18 @@ func TestHostLabelShortensLongLabelsDeterministically(t *testing.T) {
 		t.Fatalf("empty normalized labels should use a stable fallback, got %q", got)
 	}
 }
+
+func TestHostfileExplainsStaleEntryAndPermissionRecovery(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts")
+	if err := SyncAt(path, "net-a", "home", []Entry{{Name: "peer", Address: "10.80.0.2"}}); err != nil {
+		t.Fatal(err)
+	}
+	err := SyncAt(path, "net-b", "home", []Entry{{Name: "peer", Address: "10.80.0.3"}})
+	if err == nil || !strings.Contains(err.Error(), "net-a") || !strings.Contains(err.Error(), "stop or leave that network") || !strings.Contains(err.Error(), "--disable-hosts") {
+		t.Fatalf("stale/conflicting entry error = %v", err)
+	}
+	permErr := hostfileAccessError("save", path, os.ErrPermission)
+	if !strings.Contains(permErr.Error(), "permission denied") || !strings.Contains(permErr.Error(), "--hosts-file") || !strings.Contains(permErr.Error(), "--disable-hosts") {
+		t.Fatalf("permission error = %v", permErr)
+	}
+}

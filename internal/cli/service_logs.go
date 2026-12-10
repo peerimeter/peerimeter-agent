@@ -43,12 +43,12 @@ func showServiceLogs(ctx context.Context, path string, lines int, follow bool, o
 		return diagnostic.WithResource(errors.New("no service logs found; start the service first (check 'peerimeter-agent service status')"), path, err.Error())
 	}
 	if err != nil {
-		return diagnostic.WithResource(errors.New("cannot open service logs"), path, err.Error())
+		return serviceLogAccessError("open", path, err)
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return diagnostic.WithResource(errors.New("cannot inspect service logs"), path, err.Error())
+		return serviceLogAccessError("inspect", path, err)
 	}
 	initialSize := info.Size()
 	start := initialSize - maxServiceLogBytes
@@ -57,7 +57,7 @@ func showServiceLogs(ctx context.Context, path string, lines int, follow bool, o
 	}
 	data, err := io.ReadAll(io.NewSectionReader(file, start, initialSize-start))
 	if err != nil {
-		return diagnostic.WithResource(errors.New("cannot read service logs"), path, err.Error())
+		return serviceLogAccessError("read", path, err)
 	}
 	if _, err := io.WriteString(out, lastLogLines(data, lines)); err != nil {
 		return err
@@ -107,11 +107,11 @@ func (follower *serviceLogFollower) writeNewData(path string, out io.Writer) err
 		if os.IsNotExist(err) {
 			return nil
 		}
-		return diagnostic.WithResource(errors.New("cannot inspect service logs"), path, err.Error())
+		return serviceLogAccessError("inspect", path, err)
 	}
 	previousInfo, err := follower.file.Stat()
 	if err != nil {
-		return diagnostic.WithResource(errors.New("cannot inspect open service log"), path, err.Error())
+		return serviceLogAccessError("inspect", path, err)
 	}
 	if previousInfo.Size() < follower.offset {
 		follower.offset = 0
@@ -128,17 +128,17 @@ func (follower *serviceLogFollower) writeNewData(path string, out io.Writer) err
 		if os.IsNotExist(err) {
 			return nil
 		}
-		return diagnostic.WithResource(errors.New("cannot reopen service logs"), path, err.Error())
+		return serviceLogAccessError("reopen rotated", path, err)
 	}
 	if err := follower.file.Close(); err != nil {
 		currentFile.Close()
-		return diagnostic.WithResource(errors.New("cannot close rotated service log"), path, err.Error())
+		return diagnostic.WithResource(errors.New("cannot close rotated service log; rerun 'peerimeter-agent service logs'"), path, err.Error())
 	}
 	follower.file = currentFile
 	follower.offset = 0
 	currentInfo, err = currentFile.Stat()
 	if err != nil {
-		return diagnostic.WithResource(errors.New("cannot inspect new service log"), path, err.Error())
+		return serviceLogAccessError("inspect rotated", path, err)
 	}
 	if err := copyLogRange(path, currentFile, 0, currentInfo.Size(), out); err != nil {
 		return err
@@ -153,7 +153,14 @@ func copyLogRange(path string, file *os.File, start, end int64, out io.Writer) e
 	}
 	_, err := io.Copy(out, io.NewSectionReader(file, start, end-start))
 	if err != nil {
-		return diagnostic.WithResource(errors.New("cannot read new service log entries"), path, err.Error())
+		return serviceLogAccessError("read", path, err)
 	}
 	return nil
+}
+
+func serviceLogAccessError(action, path string, err error) error {
+	if errors.Is(err, os.ErrPermission) {
+		return diagnostic.WithResource(errors.New("permission denied trying to "+action+" service logs; run with elevated privileges or check log file permissions"), path, err.Error())
+	}
+	return diagnostic.WithResource(errors.New("cannot "+action+" service logs; check the log path and service status"), path, err.Error())
 }
