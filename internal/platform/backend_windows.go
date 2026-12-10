@@ -22,6 +22,7 @@ import (
 	"unsafe"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"github.com/peerimeter/peerimeter-agent/internal/logging"
 	"github.com/peerimeter/peerimeter-agent/internal/stunbind"
 	"golang.org/x/sys/windows"
@@ -616,7 +617,7 @@ func windowsCollisionCheck(d Desired, own winipcfg.LUID) error {
 	}
 	for i := range interfaces {
 		if interfaces[i].InterfaceLUID != own && strings.EqualFold(interfaces[i].Alias(), name) {
-			return errors.New("Windows adapter name already exists; refusing to take over an existing interface")
+			return diagnostic.WithResource(errors.New("the Windows tunnel adapter name is already in use; remove or stop the conflicting adapter before starting this network"), name, "operation=inspect; reason=adapter_name_conflict")
 		}
 	}
 	addresses, err := winipcfg.GetUnicastIPAddressTable(windows.AF_UNSPEC)
@@ -627,7 +628,7 @@ func windowsCollisionCheck(d Desired, own winipcfg.LUID) error {
 		address := netip.MustParsePrefix(raw).Addr()
 		for i := range addresses {
 			if addresses[i].InterfaceLUID != own && addresses[i].Address.Addr() == address {
-				return errors.New("static tunnel address is already assigned to another Windows interface")
+				return fmt.Errorf("static tunnel address %s is already assigned to another Windows interface; choose a different tunnel address", address)
 			}
 		}
 	}
@@ -638,7 +639,7 @@ func windowsCollisionCheck(d Desired, own winipcfg.LUID) error {
 	wanted := windowsRoutes(d)
 	for i := range routes {
 		if routes[i].InterfaceLUID != own && wanted[routes[i].DestinationPrefix.Prefix()] {
-			return errors.New("static tunnel route already exists on another Windows interface")
+			return fmt.Errorf("static tunnel route %s already exists on another Windows interface; remove the conflicting route or change the network routes", routes[i].DestinationPrefix.Prefix())
 		}
 	}
 	return nil

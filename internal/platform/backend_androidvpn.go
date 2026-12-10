@@ -165,7 +165,7 @@ func (backend androidVPNBackend) Start(ctx context.Context, desired Desired) (Se
 		return nil, err
 	}
 	if active.State == "connected" || active.State == "up" {
-		return nil, fmt.Errorf("Android VPN network %q is already active", active.NetworkID)
+		return nil, fmt.Errorf("Android VPN network %q is already active; stop it before starting another network", active.NetworkID)
 	}
 	var startedDevice *device.Device
 	response, err := backend.send(ctx, "START", desired, sessionID)
@@ -423,7 +423,7 @@ func (session *androidVPNSession) Reconcile(ctx context.Context, desired Desired
 			return err
 		}
 		if active.State == "connected" || active.State == "up" {
-			return fmt.Errorf("Android VPN network %q is already active", active.NetworkID)
+			return fmt.Errorf("Android VPN network %q is already active; stop it before switching networks", active.NetworkID)
 		}
 	}
 	session.restoreOnRestart = previouslyRunning
@@ -640,7 +640,7 @@ func androidVPNCompanionOwnsSession(snapshot Snapshot, networkID string) bool {
 
 func androidVPNCompanionOwnershipError(networkID string, snapshot Snapshot) error {
 	detail := fmt.Sprintf("expected_network_id=%q observed_network_id=%q observed_state=%q", networkID, snapshot.NetworkID, snapshot.State)
-	return diagnostic.WithResource(errors.New("Android companion VPN session is no longer connected"), "Android VPN companion session", detail)
+	return diagnostic.WithResource(errors.New("the Android companion VPN session disconnected; reopen the companion app and check 'peerimeter-agent status'"), "Android VPN companion session", detail)
 }
 
 func (session *androidVPNSession) ProbeMappedAddress(ctx context.Context, server string) (netip.AddrPort, error) {

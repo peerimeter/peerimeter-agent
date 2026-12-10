@@ -82,7 +82,7 @@ func managedServiceClient(options serviceConfigOptions, layout paths.Layout) (*s
 	token, err := secret.ReadProtectedText(filepath.Join(layout.StateDir, "managed", options.networkID+".token"), maxCredentialFileBytes)
 	if err != nil {
 		tokenPath := filepath.Join(layout.StateDir, "managed", options.networkID+".token")
-		return nil, diagnostic.WithResource(errors.New("managed network credential is unavailable; run join before syncing"), tokenPath, "operation=read; reason=missing_or_unsafe_file")
+		return nil, diagnostic.WithResource(errors.New("managed network credential is missing or unreadable; authorize this network again"), tokenPath, "operation=read; reason=missing_or_unsafe_file")
 	}
 	bundle := serviceapi.JoinBundle{Version: 1, APIURL: apiURL, NetworkID: options.networkID, EnrollmentToken: strings.TrimSpace(token)}
 	encoded, err := json.Marshal(bundle)

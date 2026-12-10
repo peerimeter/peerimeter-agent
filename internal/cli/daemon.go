@@ -236,7 +236,7 @@ func runPeriodicSync(ctx context.Context, interval time.Duration, syncOnce func(
 		return
 	}
 	if err := syncOnce(ctx); err != nil && ctx.Err() == nil {
-		slog.Warn("daemon sync failed", "error", err)
+		slog.Warn("could not sync network configuration; check network credentials and service connectivity", "error", err)
 	}
 
 	ticker := time.NewTicker(interval)
@@ -247,7 +247,7 @@ func runPeriodicSync(ctx context.Context, interval time.Duration, syncOnce func(
 			return
 		case <-ticker.C:
 			if err := syncOnce(ctx); err != nil && ctx.Err() == nil {
-				slog.Warn("daemon sync failed", "error", err)
+				slog.Warn("could not sync network configuration; check network credentials and service connectivity", "error", err)
 			}
 		}
 	}

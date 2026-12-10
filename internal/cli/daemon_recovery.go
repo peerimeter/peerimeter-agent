@@ -130,7 +130,7 @@ func runDaemonNetwork(options daemonNetworkOptions) {
 	}
 	refreshRecoveryClient := func() bool {
 		if err := refreshDaemonRecoveryClient(&recovery, serviceConfigOptions{networkID: networkID, debug: debug}, layout); err != nil {
-			slog.Warn("daemon recovery credential refresh failed", "network_id", networkID, "error", err)
+			slog.Warn("could not refresh the network's Service API credential; reauthorize the network if this continues", "network_id", networkID, "error", err)
 			return false
 		}
 		updateClients.store(recovery.client)
@@ -144,7 +144,7 @@ func runDaemonNetwork(options daemonNetworkOptions) {
 	defer poll.Stop()
 	runSync := func() {
 		if err := syncOnce(ctx); err != nil && ctx.Err() == nil {
-			slog.Warn("daemon sync failed", "network_id", networkID, "error", err)
+			slog.Warn("could not refresh the peer list; the agent will retry", "network_id", networkID, "error", err)
 		}
 	}
 	runSync()
@@ -318,7 +318,7 @@ func (loop *daemonRecovery) checkPublicIPWith(ctx context.Context, now time.Time
 	address, err := probe(probeCtx)
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Warn("public IP check failed", "error", err)
+			slog.Warn("could not check the public IP address; peers may still use the previous endpoint", "error", err)
 		}
 		return
 	}
@@ -372,7 +372,7 @@ func (loop *daemonRecovery) reportHealth(ctx context.Context, snapshot platform.
 	defer cancel()
 	if err := loop.client.ReportPeerHealth(reportCtx, loop.networkID, loop.nodeID, report); err != nil {
 		if ctx.Err() == nil {
-			slog.Warn("peer health report failed", "network_id", loop.networkID, "error", err)
+			slog.Warn("could not report peer connectivity status to Peerimeter Service; dashboard data may be out of date", "network_id", loop.networkID, "error", err)
 		}
 	}
 	loop.lastHealth = states
@@ -571,7 +571,7 @@ func (loop *daemonRecovery) runOffers(ctx context.Context, plan serviceapi.Recov
 	}
 	loop.audit(context.WithoutCancel(ctx), events)
 	if err != nil && ctx.Err() == nil {
-		slog.Warn("endpoint recovery reconciliation failed", "network_id", loop.networkID, "error", err)
+		slog.Warn("could not reconcile endpoint recovery results; some peer connectivity checks may remain pending", "network_id", loop.networkID, "error", err)
 	}
 	return true
 }
@@ -759,7 +759,7 @@ func (loop *daemonRecovery) refreshCandidateWith(
 			return
 		}
 		if ctx.Err() == nil {
-			slog.Warn("endpoint candidate refresh failed", "network_id", loop.networkID, "error", err)
+			slog.Warn("could not publish an updated network endpoint; peers may still use the previous address", "network_id", loop.networkID, "error", err)
 		}
 		return
 	}
@@ -841,7 +841,7 @@ func (loop *daemonRecovery) auditBatch(ctx context.Context, events []serviceapi.
 		}
 	}
 	if lastErr != nil && ctx.Err() == nil {
-		slog.Warn("endpoint audit report failed", "network_id", loop.networkID, "error", lastErr)
+		slog.Warn("could not send agent audit history to Peerimeter Service; dashboard history may be incomplete", "network_id", loop.networkID, "error", lastErr)
 	}
 	return totalSent
 }

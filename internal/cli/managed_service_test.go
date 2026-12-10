@@ -204,7 +204,7 @@ func TestManagedCredentialReadErrorIncludesPathWithoutToken(t *testing.T) {
 	stateDir := t.TempDir()
 	tokenPath := filepath.Join(stateDir, "managed", "home.token")
 	_, err := managedServiceClient(serviceConfigOptions{networkID: "home", apiURL: "https://service.example"}, paths.Layout{StateDir: stateDir})
-	if err == nil || err.Error() != "managed network credential is unavailable; run join before syncing" || strings.Contains(err.Error(), tokenPath) {
+	if err == nil || err.Error() != "managed network credential is missing or unreadable; authorize this network again" || strings.Contains(err.Error(), tokenPath) {
 		t.Fatalf("credential read error should stay concise: %v", err)
 	}
 	resource, detail, ok := diagnostic.Resource(err)

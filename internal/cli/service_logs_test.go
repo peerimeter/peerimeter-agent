@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -31,7 +32,7 @@ func TestShowServiceLogsReadsRecentEntries(t *testing.T) {
 
 func TestShowServiceLogsReportsMissingFile(t *testing.T) {
 	err := showServiceLogs(context.Background(), filepath.Join(t.TempDir(), "missing.log"), 10, false, &bytes.Buffer{})
-	if err == nil || err.Error() != "no service logs found; start the service first" {
+	if err == nil || !strings.Contains(err.Error(), "no service logs found; start the service first") || !strings.Contains(err.Error(), "peerimeter-agent service status") {
 		t.Fatalf("showServiceLogs() error = %v", err)
 	}
 }

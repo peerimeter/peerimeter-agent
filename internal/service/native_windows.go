@@ -178,7 +178,7 @@ func waitWindowsServiceLeaveStartPending(s *mgr.Service) (svc.Status, error) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return svc.Status{}, errors.New("Windows service remained in StartPending state for 45 seconds")
+	return svc.Status{}, errors.New("Peerimeter Agent service did not finish starting within 45 seconds; check 'peerimeter-agent service status' and 'peerimeter-agent service logs'")
 }
 
 func stopWindowsService(s *mgr.Service) error {
@@ -393,7 +393,7 @@ func (h windowsHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, s
 				statuses <- current
 			}
 		case <-stopping:
-			slog.Error("Windows service cleanup exceeded 40 seconds")
+			slog.Error("Peerimeter Agent service cleanup exceeded 40 seconds; a tunnel may remain active; check 'peerimeter-agent status'")
 			return true, 2
 		}
 	}

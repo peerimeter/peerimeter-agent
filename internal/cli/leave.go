@@ -19,6 +19,7 @@ import (
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
 	"github.com/peerimeter/peerimeter-agent/internal/revocation"
 	"github.com/peerimeter/peerimeter-agent/internal/secret"
+	"github.com/peerimeter/peerimeter-agent/internal/serviceapi"
 	"github.com/spf13/cobra"
 )
 
@@ -138,7 +139,11 @@ func runLeave(ctx context.Context, networkID, nodeIDOverride, apiURL string, all
 			return err
 		}
 		unregisterRemote = func(ctx context.Context) error {
-			return client.UnregisterNode(ctx, networkID, nodeID, unregisterKey)
+			err := client.UnregisterNode(ctx, networkID, nodeID, unregisterKey)
+			if errors.Is(err, serviceapi.ErrNotFound) {
+				return diagnostic.WithResource(errors.New("Peerimeter Service could not find this node; verify the saved network and node identity, or use 'peerimeter-agent leave --local-only' if the node was already removed"), filepath.Join(managedDir, networkID+".revoke"), "operation=unregister; reason=not_found; network_id="+networkID+"; node_id="+nodeID)
+			}
+			return err
 		}
 	}
 	stateLayout, stateGuard, err := stopManagedNetwork(ctx, layout, networkID)
@@ -153,7 +158,7 @@ func runLeave(ctx context.Context, networkID, nodeIDOverride, apiURL string, all
 			return err
 		}
 		if err := revocation.RotatePrivateKey(filepath.Join(managedDir, networkID+".revoke")); err != nil {
-			return fmt.Errorf("remote node was unregistered but the local retry key could not be rotated: %w", err)
+			return fmt.Errorf("the node was removed from Peerimeter Service, but local cleanup could not rotate its retry key; check local state directory access and retry cleanup: %w", err)
 		}
 		metadata.Version = 1
 		metadata.APIURL = apiURL
@@ -162,7 +167,7 @@ func runLeave(ctx context.Context, networkID, nodeIDOverride, apiURL string, all
 		metadata.AllowInsecureHTTP = allowInsecureHTTP || metadata.AllowInsecureHTTP
 		metadata.Unregistered = true
 		if err := saveManagedNetworkMetadata(layout.StateDir, metadata); err != nil {
-			return fmt.Errorf("remote node was unregistered but local cleanup state could not be saved: %w", err)
+			return fmt.Errorf("the node was removed from Peerimeter Service, but local cleanup state could not be saved; check local state directory access and retry cleanup: %w", err)
 		}
 	}
 	for _, path := range []string{

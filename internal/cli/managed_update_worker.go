@@ -130,7 +130,7 @@ func (w *managedUpdateWorker) run(ctx context.Context) {
 		return
 	}
 	if err := w.recoverStartupReceipt(ctx); err != nil {
-		slog.Warn("managed agent update recovery failed", "network_id", w.networkID, "error", err)
+		slog.Warn("could not recover the previous managed agent update; check service status before retrying", "network_id", w.networkID, "error", err)
 	}
 	ticker := time.NewTicker(managedUpdatePollInterval)
 	defer ticker.Stop()
@@ -140,7 +140,7 @@ func (w *managedUpdateWorker) run(ctx context.Context) {
 			return
 		case <-ticker.C:
 			if err := w.poll(ctx); err != nil && ctx.Err() == nil {
-				slog.Warn("managed agent update poll failed", "network_id", w.networkID, "error", err)
+				slog.Warn("could not check for managed agent updates; the agent will retry", "network_id", w.networkID, "error", err)
 			}
 		}
 	}
@@ -403,10 +403,14 @@ func (w *managedUpdateWorker) recoverOrphanedUpdateWithoutCredentials(reservatio
 		return errors.New("orphaned managed update receipt does not match its reservation")
 	}
 	if !receipt.HelperFinished && time.Now().Before(receipt.Job.ExpiresAt) {
-		slog.Warn("managed update recovery is waiting for its job to finish or expire", "network_id", reservation.NetworkID, "credential_error", credentialErr)
+		slog.Warn("managed update recovery is waiting for the current job to finish or expire; no new update will start yet", "network_id", reservation.NetworkID, "credential_error", credentialErr)
 		return nil
 	}
-	slog.Warn("managed update recovery is cleaning up an expired job without credentials", "network_id", reservation.NetworkID, "credential_error", credentialErr)
+	jobState := "finished or expired"
+	if !receipt.HelperFinished {
+		jobState = "expired"
+	}
+	slog.Warn("cleaning up a "+jobState+" managed update job because its credential is unavailable; reauthorize the network before the next update", "network_id", reservation.NetworkID, "credential_error", credentialErr)
 	runnerLock, err := lockManagedUpdateRunner(receiptPath, receipt.HelperID)
 	if errors.Is(err, installstate.ErrLockBusy) {
 		return nil
@@ -831,7 +835,7 @@ func (w *managedUpdateWorker) finishOrAbandonExpiredReceipt(ctx context.Context,
 	} else if time.Now().Before(receipt.Job.ExpiresAt.Add(managedUpdateAbandonedReservationTTL)) {
 		return err
 	} else {
-		slog.Warn("managed update report could not be reconciled after its bounded expiry; releasing local reservation", "network_id", receipt.Job.NetworkID, "error", err)
+		slog.Warn("managed update completion did not finish; local state or dashboard status may need recovery", "network_id", receipt.Job.NetworkID, "error", err)
 	}
 	if receipt.ReservationID != "" {
 		if err := w.releaseInstallationReservation(*receipt); err != nil && !errors.Is(err, errManagedUpdateReservationOwnershipChanged) {
