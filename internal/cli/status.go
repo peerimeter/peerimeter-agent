@@ -52,6 +52,7 @@ func newStatusCommand(app *application) *cobra.Command {
 			return err
 		}
 		snapshots, readErr := readNetworkSnapshots(cmd.Context(), layout, networkID)
+		snapshots = append(snapshots, readSupportSnapshots(cmd.Context(), layout, networkID)...)
 		if err := writeStatusSnapshots(app.out, snapshots, serviceStatus, serviceStatusErr); err != nil {
 			return err
 		}

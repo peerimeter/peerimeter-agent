@@ -130,41 +130,94 @@ func readSupportSnapshots(ctx context.Context, layout paths.Layout, requestedID 
 	if err != nil || len(runtimes) == 0 {
 		return nil
 	}
-	client, err := wgctrl.New()
-	if err != nil {
-		return nil
+	client, wgErr := wgctrl.New()
+	if wgErr == nil {
+		defer client.Close()
 	}
-	defer client.Close()
 
 	var snapshots []platform.Snapshot
 	seenInterfaces := make(map[string]struct{})
 	for _, runtime := range runtimes {
-		maintDir := filepath.Join(runtime.layout.StateDir, "managed", "maintenance", runtime.networkID)
-		confPath := filepath.Join(maintDir, maintenance.DefaultConfigFileName)
-		if _, statErr := os.Stat(confPath); os.IsNotExist(statErr) {
-			legacyPath := filepath.Join(maintDir, "wg-maint.conf")
-			if _, lErr := os.Stat(legacyPath); lErr == nil {
-				confPath = legacyPath
+		var candidateDirs []string
+		if runtime.networkID != "" {
+			candidateDirs = append(candidateDirs,
+				filepath.Join(layout.StateDir, "managed", "maintenance", runtime.networkID),
+				filepath.Join(runtime.layout.StateDir, "managed", "maintenance", runtime.networkID),
+			)
+		}
+		candidateDirs = append(candidateDirs, filepath.Dir(maintenance.DefaultConfigPath()))
+		for _, maintDir := range candidateDirs {
+			confPath := filepath.Join(maintDir, maintenance.DefaultConfigFileName)
+			if _, statErr := os.Stat(confPath); os.IsNotExist(statErr) {
+				legacyPath := filepath.Join(maintDir, "wg-maint.conf")
+				if _, lErr := os.Stat(legacyPath); lErr == nil {
+					confPath = legacyPath
+				}
+			}
+			cfg, cfgErr := maintenance.LoadConfig(confPath)
+			if cfgErr != nil || cfg.InterfaceName == "" {
+				continue
+			}
+			if _, seen := seenInterfaces[cfg.InterfaceName]; seen {
+				continue
+			}
+			if wgErr == nil {
+				if dev, devErr := client.Device(cfg.InterfaceName); devErr == nil {
+					seenInterfaces[cfg.InterfaceName] = struct{}{}
+					snapshots = append(snapshots, snapshotFromWGDevice(runtime.networkID, cfg, dev))
+					break
+				}
+			}
+			if snap, ok := snapshotFromSupportConfig(ctx, runtime.networkID, cfg); ok {
+				seenInterfaces[cfg.InterfaceName] = struct{}{}
+				snapshots = append(snapshots, snap)
+				break
 			}
 		}
-		cfg, cfgErr := maintenance.LoadConfig(confPath)
-		if cfgErr != nil || cfg.InterfaceName == "" {
-			continue
-		}
-		if _, seen := seenInterfaces[cfg.InterfaceName]; seen {
-			continue
-		}
-		dev, devErr := client.Device(cfg.InterfaceName)
-		if devErr != nil {
-			continue
-		}
-		seenInterfaces[cfg.InterfaceName] = struct{}{}
-		snapshots = append(snapshots, snapshotFromWGDevice(runtime.networkID, dev))
 	}
 	return snapshots
 }
 
-func snapshotFromWGDevice(networkID string, dev *wgtypes.Device) platform.Snapshot {
+func snapshotFromSupportConfig(ctx context.Context, networkID string, cfg maintenance.Config) (platform.Snapshot, bool) {
+	active := false
+	if _, statErr := os.Stat(filepath.Join("/sys/class/net", cfg.InterfaceName)); statErr == nil {
+		active = true
+	} else if st, stErr := maintenance.NewTunnelManager().Status(ctx, cfg); stErr == nil && st.Active {
+		active = true
+	}
+	if !active {
+		return platform.Snapshot{}, false
+	}
+	pubKey := ""
+	if priv, err := wgtypes.ParseKey(cfg.PrivateKey); err == nil {
+		pubKey = priv.PublicKey().String()
+	}
+	peers := make([]platform.PeerState, 0, len(cfg.Peers))
+	for _, p := range cfg.Peers {
+		allowedIPs := make([]string, 0, len(p.AllowedIPs))
+		for _, prefix := range p.AllowedIPs {
+			allowedIPs = append(allowedIPs, prefix.String())
+		}
+		peers = append(peers, platform.PeerState{
+			PublicKey:                  p.PublicKey,
+			Endpoint:                   p.Endpoint,
+			AllowedIPs:                 allowedIPs,
+			PersistentKeepaliveSeconds: p.PersistentKeepalive,
+		})
+	}
+	return platform.Snapshot{
+		NetworkID:     networkID,
+		NetworkName:   "support",
+		InterfaceName: cfg.InterfaceName,
+		State:         "running",
+		PublicKey:     pubKey,
+		ListenPort:    int(cfg.ListenPort),
+		Peers:         peers,
+	}, true
+}
+
+func snapshotFromWGDevice(networkID string, cfg maintenance.Config, dev *wgtypes.Device) platform.Snapshot {
+	_ = cfg
 	peers := make([]platform.PeerState, 0, len(dev.Peers))
 	for _, p := range dev.Peers {
 		endpoint := ""
@@ -189,6 +242,7 @@ func snapshotFromWGDevice(networkID string, dev *wgtypes.Device) platform.Snapsh
 		NetworkID:     networkID,
 		NetworkName:   "support",
 		InterfaceName: dev.Name,
+		State:         "running",
 		PublicKey:     dev.PublicKey.String(),
 		ListenPort:    dev.ListenPort,
 		Peers:         peers,
