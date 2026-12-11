@@ -74,14 +74,8 @@ func leaveNetworkIDs(stateDir string, localOnly bool) ([]string, error) {
 			continue
 		}
 		if localOnly {
-			for _, suffix := range []string{".revoke", ".leave-state", ".leave.yaml"} {
-				if strings.HasSuffix(entry.Name(), suffix) {
-					id := strings.TrimSuffix(entry.Name(), suffix)
-					if config.ValidIdentifier(id) {
-						ids[id] = true
-					}
-					break
-				}
+			if id, ok := localOnlyRecoveryNetworkID(managedDir, entry.Name()); ok {
+				ids[id] = true
 			}
 		}
 		extension := filepath.Ext(entry.Name())
@@ -107,6 +101,27 @@ func leaveNetworkIDs(stateDir string, localOnly bool) ([]string, error) {
 	return networks, nil
 }
 
+func localOnlyRecoveryNetworkID(managedDir, filename string) (string, bool) {
+	for _, suffix := range []string{".revoke", ".leave-state", ".leave.yaml"} {
+		if !strings.HasSuffix(filename, suffix) {
+			continue
+		}
+		networkID := strings.TrimSuffix(filename, suffix)
+		if !config.ValidIdentifier(networkID) {
+			return "", false
+		}
+		if suffix == ".revoke" {
+			return networkID, true
+		}
+		if suffix == ".leave.yaml" {
+			return networkID, isLegacyCleanupMarkerEntry(managedDir, filename)
+		}
+		marker, exists, err := readLegacyCleanupMarker(filepath.Join(managedDir, filename))
+		return networkID, err == nil && exists && marker.NetworkID == networkID
+	}
+	return "", false
+}
+
 type leavePromptModel struct {
 	title      string
 	networkIDs []string
@@ -121,6 +136,9 @@ type leavePromptModel struct {
 func (m leavePromptModel) Init() tea.Cmd { return nil }
 
 func (m leavePromptModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.closed {
+		return m, nil
+	}
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.rows = max(1, msg.Height-5)
