@@ -76,10 +76,14 @@ func TestEnsureLocalKeypairAndWriteWGQuickConfig(t *testing.T) {
 	if priv1 != priv2 || pub1 != pub2 || priv1 == "" || pub1 == "" {
 		t.Fatalf("keypair was not persisted consistently")
 	}
+	_, peerPublicKey, err := EnsureLocalKeypair(filepath.Join(dir, "peer.key"))
+	if err != nil {
+		t.Fatalf("EnsureLocalKeypair() peer key error = %v", err)
+	}
 
 	confPath := filepath.Join(dir, "pm-support.conf")
 	err = WriteWGQuickConfig(confPath, priv1, "10.250.0.2", 51821, []WGQuickPeer{
-		{PublicKey: pub1, AllowedIPs: []string{"10.250.0.1/32"}, Endpoint: "203.0.113.10:51821", PersistentKeepalive: 25},
+		{PublicKey: peerPublicKey, AllowedIPs: []string{"10.250.0.1/32"}, Endpoint: "203.0.113.10:51821", PersistentKeepalive: 25},
 	}, ValidationOptions{TargetOS: "linux"})
 	if err != nil {
 		t.Fatalf("WriteWGQuickConfig() error = %v", err)
@@ -94,7 +98,7 @@ func TestEnsureLocalKeypairAndWriteWGQuickConfig(t *testing.T) {
 
 	// Reject default route in AllowedIPs.
 	err = WriteWGQuickConfig(confPath, priv1, "10.250.0.2", 51821, []WGQuickPeer{
-		{PublicKey: pub1, AllowedIPs: []string{"0.0.0.0/0"}, Endpoint: "203.0.113.10:51821", PersistentKeepalive: 25},
+		{PublicKey: peerPublicKey, AllowedIPs: []string{"0.0.0.0/0"}, Endpoint: "203.0.113.10:51821", PersistentKeepalive: 25},
 	}, ValidationOptions{TargetOS: "linux"})
 	if err == nil {
 		t.Fatal("expected WriteWGQuickConfig to reject 0.0.0.0/0 AllowedIPs")
