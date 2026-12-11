@@ -150,6 +150,8 @@ func serviceArguments(cfg Config) []string {
 
 func waitWindowsService(s *mgr.Service, wanted svc.State) error {
 	deadline := time.Now().Add(45 * time.Second)
+	var lastExitCode uint32
+	serviceStopped := false
 	for time.Now().Before(deadline) {
 		status, err := s.Query()
 		if err != nil {
@@ -159,9 +161,13 @@ func waitWindowsService(s *mgr.Service, wanted svc.State) error {
 			return nil
 		}
 		if wanted == svc.Running && status.State == svc.Stopped {
-			return fmt.Errorf("Windows service exited before running (exit code %d)", status.Win32ExitCode)
+			lastExitCode = status.Win32ExitCode
+			serviceStopped = true
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+	if serviceStopped && wanted == svc.Running {
+		return fmt.Errorf("Windows service exited before running (exit code %d) and did not recover within 45 seconds", lastExitCode)
 	}
 	return errors.New("Windows service did not reach the requested state within 45 seconds")
 }
