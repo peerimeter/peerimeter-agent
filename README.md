@@ -47,7 +47,7 @@ On Android, set both `PEERIMETER_WG_ENGINE=userspace` and
 | `daemon` | Run configured networks, sync joined networks, watch config-dir for changes, and apply eligible managed update jobs |
 | `join` | Enroll with a join token or browser authorization (`--api-url`); browser flow offers saved API URLs and accepts pasted callbacks, while new networks get an OS-selected free UDP port unless `--listen-port` is set |
 | `credential` | Renew a valid managed CLI credential without repeating dashboard sign-in |
-| `leave <network-id>` | Stop a network and remove its local enrollment; `--local-only` skips service contact, so verify the peer in the dashboard |
+| `leave [network-id]` | Stop and remove selected enrollments. Omit the ID in a terminal to select networks; use a single selection with `--node-id` or `--api-url`. `--local-only` skips service contact. |
 | `sync` | Refresh all joined networks or select one with `--network-id`; under `sudo`, detects managed credentials in the invoking user's state directory |
 | `status` | Show local tunnel status and peer path health. Native backends support `--network` and `--watch`, while Android returns one snapshot and supports neither |
 | `wg [show]` | Show all local WireGuard interfaces, peers, and available path health |

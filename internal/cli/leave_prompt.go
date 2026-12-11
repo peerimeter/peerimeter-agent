@@ -1,0 +1,175 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/peerimeter/peerimeter-agent/internal/config"
+	"github.com/peerimeter/peerimeter-agent/internal/installstate"
+	"github.com/peerimeter/peerimeter-agent/internal/paths"
+	"github.com/peerimeter/peerimeter-agent/internal/secret"
+)
+
+func selectNetworksToLeave(ctx context.Context, in io.Reader, out io.Writer, dirs paths.Options, localOnly bool) ([]string, error) {
+	installstate.TrustSudoUserForRun()
+	secret.TrustSudoUser()
+	layout, err := paths.Resolve(dirs)
+	if err != nil {
+		return nil, err
+	}
+	networkIDs, err := leaveNetworkIDs(layout.StateDir, localOnly)
+	if err != nil {
+		return nil, err
+	}
+	if len(networkIDs) == 0 {
+		return nil, errors.New("no joined networks found")
+	}
+	title := "Select networks to leave"
+	if localOnly {
+		title = "Select networks to leave locally"
+	}
+	model := leavePromptModel{
+		title: title, networkIDs: networkIDs,
+		selected: make([]bool, len(networkIDs)), rows: 10,
+	}
+	result, err := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out)).Run()
+	if err != nil {
+		return nil, fmt.Errorf("show network selector: %w", err)
+	}
+	finished := result.(leavePromptModel)
+	if !finished.confirmed {
+		return nil, nil
+	}
+	var selected []string
+	for index, id := range finished.networkIDs {
+		if finished.selected[index] {
+			selected = append(selected, id)
+		}
+	}
+	return selected, nil
+}
+
+func leaveNetworkIDs(stateDir string, localOnly bool) ([]string, error) {
+	managedDir := filepath.Join(stateDir, "managed")
+	if err := installstate.CheckDirectory(managedDir); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(managedDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, managedNetworkDirectoryError(managedDir, err)
+	}
+	ids := make(map[string]bool)
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		if localOnly {
+			for _, suffix := range []string{".revoke", ".leave-state", ".leave.yaml"} {
+				if strings.HasSuffix(entry.Name(), suffix) {
+					id := strings.TrimSuffix(entry.Name(), suffix)
+					if config.ValidIdentifier(id) {
+						ids[id] = true
+					}
+					break
+				}
+			}
+		}
+		extension := filepath.Ext(entry.Name())
+		id := strings.TrimSuffix(entry.Name(), extension)
+		if !config.ValidIdentifier(id) {
+			continue
+		}
+		switch extension {
+		case ".token":
+			ids[id] = true
+		case ".yaml":
+			// A browser credential can be revoked while the local enrollment remains.
+			if _, err := readManagedNetworkMetadata(stateDir, id); err == nil {
+				ids[id] = true
+			}
+		}
+	}
+	networks := make([]string, 0, len(ids))
+	for id := range ids {
+		networks = append(networks, id)
+	}
+	slices.Sort(networks)
+	return networks, nil
+}
+
+type leavePromptModel struct {
+	title      string
+	networkIDs []string
+	selected   []bool
+	count      int
+	cursor     int
+	rows       int
+	closed     bool
+	confirmed  bool
+}
+
+func (m leavePromptModel) Init() tea.Cmd { return nil }
+
+func (m leavePromptModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.rows = max(1, msg.Height-5)
+	case tea.KeyPressMsg:
+		switch msg.String() {
+		case "esc", "ctrl+c", "q":
+			m.closed = true
+			return m, tea.Quit
+		case "up", "k":
+			m.cursor = max(0, m.cursor-1)
+		case "down", "j":
+			m.cursor = min(len(m.networkIDs)-1, m.cursor+1)
+		case "space":
+			m.selected[m.cursor] = !m.selected[m.cursor]
+			if m.selected[m.cursor] {
+				m.count++
+			} else {
+				m.count--
+			}
+		case "enter":
+			if m.count > 0 {
+				m.closed, m.confirmed = true, true
+				return m, tea.Quit
+			}
+		}
+	}
+	return m, nil
+}
+
+func (m leavePromptModel) View() tea.View {
+	if m.closed {
+		return tea.NewView("")
+	}
+	var view strings.Builder
+	fmt.Fprintln(&view, m.title)
+	fmt.Fprintln(&view)
+	start := m.cursor / m.rows * m.rows
+	end := min(start+m.rows, len(m.networkIDs))
+	for index := start; index < end; index++ {
+		cursor, mark := ' ', ' '
+		if index == m.cursor {
+			cursor = '>'
+		}
+		if m.selected[index] {
+			mark = 'x'
+		}
+		fmt.Fprintf(&view, "%c [%c] %s\n", cursor, mark, m.networkIDs[index])
+	}
+	fmt.Fprintf(&view, "\n%d selected · showing %d–%d of %d\n", m.count, start+1, end, len(m.networkIDs))
+	fmt.Fprint(&view, "↑/↓ move · space select · enter leave · esc cancel")
+	return tea.NewView(view.String())
+}
