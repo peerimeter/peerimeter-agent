@@ -246,7 +246,7 @@ func stageWindowsMaintenanceExecutable(cfg Config) (string, error) {
 	if err := os.MkdirAll(directory, 0700); err != nil {
 		return "", fmt.Errorf("create protected Windows maintenance service directory: %w", err)
 	}
-	if err := installstate.CheckDirectory(directory); err != nil {
+	if err := checkMaintenanceServiceDirectory(directory); err != nil {
 		return "", fmt.Errorf("verify protected Windows maintenance service directory: %w", err)
 	}
 	path := windowsMaintenanceExecutablePath(cfg)
@@ -267,7 +267,7 @@ func stageWindowsWireGuardDLL(cfg Config) error {
 		return fmt.Errorf("read installed WireGuardNT DLL: %w", err)
 	}
 	destination := filepath.Join(persistentMaintenanceServiceDir(cfg), "wireguard.dll")
-	if err := installstate.CheckDirectory(filepath.Dir(destination)); err != nil {
+	if err := checkMaintenanceServiceDirectory(filepath.Dir(destination)); err != nil {
 		return fmt.Errorf("verify protected Windows maintenance service directory: %w", err)
 	}
 	if err := installstate.WritePrivate(destination, data); err != nil {
