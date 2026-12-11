@@ -300,11 +300,14 @@ func runJoinBundleWithLock(ctx context.Context, app *application, opts joinOptio
 			return err
 		}
 	}
-	opts.listenPort, err = resolveOrAllocateJoinPort(opts, layout, networkID)
+	network, err := client.GetNetwork(ctx, networkID)
 	if err != nil {
 		return err
 	}
-	network, err := client.GetNetwork(ctx, networkID)
+	if err := validateJoinableNetwork(network); err != nil {
+		return err
+	}
+	opts.listenPort, err = resolveOrAllocateJoinPort(opts, layout, networkID)
 	if err != nil {
 		return err
 	}
@@ -426,6 +429,16 @@ func runJoinBundleWithLock(ctx context.Context, app *application, opts joinOptio
 		return &joinRemoteRegistrationError{state: "registered", err: err}
 	}
 	return nil
+}
+
+func validateJoinableNetwork(network serviceapi.NetworkResource) error {
+	if network.Kind != "maintenance" {
+		return nil
+	}
+	if network.ParentNetworkID != "" {
+		return fmt.Errorf("network %q is a maintenance-only network for %q; join the parent mesh network instead", network.ID, network.ParentNetworkID)
+	}
+	return fmt.Errorf("network %q is a maintenance-only network and cannot be joined as a regular mesh network", network.ID)
 }
 
 func validateSavedCredentialForJoin(path, existing, incoming string, cliManaged bool) error {

@@ -758,14 +758,18 @@ func preflightCLINetworkJoinWithUnderlay(ctx context.Context, debug bool, option
 	} else if err != nil && !os.IsNotExist(err) && !unregisteredEnrollment {
 		return diagnostic.WithResource(errors.New("cannot inspect existing self-unregistration key"), revocationPath, "operation=inspect; reason=key_path_unavailable")
 	}
+	client := serviceapi.NewWithDebug(bundle, debug)
+	network, err := client.GetNetwork(ctx, bundle.NetworkID)
+	if err != nil {
+		return err
+	}
+	if err := validateJoinableNetwork(network); err != nil {
+		return err
+	}
 	if options.listenPortSet {
 		if _, err := resolveOrAllocateJoinPort(options, layout, bundle.NetworkID); err != nil {
 			return err
 		}
-	}
-	client := serviceapi.NewWithDebug(bundle, debug)
-	if _, err := client.GetNetwork(ctx, bundle.NetworkID); err != nil {
-		return err
 	}
 	if _, err := primaryUnderlay(ctx); err != nil {
 		return err

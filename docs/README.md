@@ -478,6 +478,9 @@ a service installed without `--config` loads every YAML file in its config
 directory and runs the daemon. The daemon syncs each joined network at startup
 and every five minutes afterward by default, and detects added or removed
 network YAML files while it is running.
+Companion maintenance networks are reserved for the independent support tunnel;
+they do not appear in CLI network authorization and cannot be joined as regular
+agent meshes. Join the parent mesh network instead.
 The `.key` file is the peer's long-lived WireGuard private key; the `.token`
 file is a protected network-scoped credential used to authenticate sync requests. The
 YAML file records the network and points to the private key. To refresh
