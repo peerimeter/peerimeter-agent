@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	staticconfig "github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
@@ -262,7 +263,11 @@ func parsePrefixList(val string) ([]netip.Prefix, error) {
 // ValidateConfig validates that the maintenance tunnel configuration is safe,
 // narrow, and independent of the main Peerimeter agent.
 func ValidateConfig(cfg Config, opts ValidationOptions) error {
-	if err := CheckPlatformSupport(opts.TargetOS, opts.TermuxPackage); err != nil {
+	targetOS := opts.TargetOS
+	if targetOS == "" {
+		targetOS = runtime.GOOS
+	}
+	if err := CheckPlatformSupport(targetOS, opts.TermuxPackage); err != nil {
 		return err
 	}
 	if err := validateInterfaceName(cfg.InterfaceName); err != nil {
@@ -271,6 +276,9 @@ func ValidateConfig(cfg Config, opts ValidationOptions) error {
 	ifaceKey, err := wgtypes.ParseKey(strings.TrimSpace(cfg.PrivateKey))
 	if err != nil {
 		return errors.New("maintenance [Interface] PrivateKey must be a valid 32-byte base64 WireGuard key")
+	}
+	if ifaceKey == (wgtypes.Key{}) {
+		return errors.New("maintenance [Interface] PrivateKey must not be all zeroes")
 	}
 	if opts.MainAgentPublicKey != "" && ifaceKey.PublicKey().String() == opts.MainAgentPublicKey {
 		return errors.New("maintenance [Interface] key must be independent of main agent key")
@@ -322,6 +330,9 @@ func ValidateConfig(cfg Config, opts ValidationOptions) error {
 		if !isValidWGKey(peer.PublicKey) {
 			return fmt.Errorf("maintenance [Peer] #%d PublicKey must be a valid 32-byte base64 WireGuard key", i+1)
 		}
+		if peer.PublicKey == ifaceKey.PublicKey().String() {
+			return fmt.Errorf("maintenance [Peer] #%d PublicKey must differ from the interface key", i+1)
+		}
 		if publicKeys[peer.PublicKey] {
 			return fmt.Errorf("maintenance [Peer] #%d PublicKey duplicates another peer", i+1)
 		}
@@ -371,6 +382,61 @@ func ValidateConfig(cfg Config, opts ValidationOptions) error {
 				}
 			}
 		}
+	}
+	return validateNativeMaintenanceConfig(cfg, targetOS)
+}
+
+func validateNativeMaintenanceConfig(cfg Config, targetOS string) error {
+	listenPort := int(cfg.ListenPort)
+	if listenPort == 0 {
+		listenPort = 1
+	}
+	privateKeyFile := cfg.Path
+	if strings.TrimSpace(privateKeyFile) == "" {
+		privateKeyFile = "maintenance.key"
+	}
+	native := staticconfig.Config{
+		Version: 1,
+		Mode:    "static",
+		Network: staticconfig.Network{
+			ID:   "maintenance-" + MaintenanceServiceID(cfg),
+			Name: "Peerimeter maintenance",
+		},
+		Interface: staticconfig.Interface{
+			PrivateKeyFile: privateKeyFile,
+			Address:        make([]string, 0, len(cfg.Addresses)),
+			ListenPort:     listenPort,
+			MTU:            cfg.MTU,
+		},
+		Peers: make([]staticconfig.Peer, 0, len(cfg.Peers)),
+	}
+	if targetOS == "linux" {
+		native.Interface.Name = cfg.InterfaceName
+	}
+	for _, address := range cfg.Addresses {
+		native.Interface.Address = append(native.Interface.Address, address.String())
+	}
+	for _, peer := range cfg.Peers {
+		endpoint, err := net.ResolveUDPAddr("udp", peer.Endpoint)
+		if err != nil {
+			return fmt.Errorf("resolve maintenance endpoint %q: %w", peer.Endpoint, err)
+		}
+		if endpoint == nil || endpoint.IP == nil {
+			return fmt.Errorf("resolve maintenance endpoint %q: no IP address found", peer.Endpoint)
+		}
+		allowedIPs := make([]string, 0, len(peer.AllowedIPs))
+		for _, prefix := range peer.AllowedIPs {
+			allowedIPs = append(allowedIPs, prefix.String())
+		}
+		native.Peers = append(native.Peers, staticconfig.Peer{
+			PublicKey:                  peer.PublicKey,
+			AllowedIPs:                 allowedIPs,
+			Endpoint:                   net.JoinHostPort(endpoint.IP.String(), strconv.Itoa(endpoint.Port)),
+			PersistentKeepaliveSeconds: peer.PersistentKeepalive,
+		})
+	}
+	if err := staticconfig.Validate(native, targetOS); err != nil {
+		return fmt.Errorf("validate embedded maintenance tunnel config: %w", err)
 	}
 	return nil
 }
