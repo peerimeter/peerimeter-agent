@@ -335,11 +335,11 @@ func (w *managedUpdateWorker) recoverInstallationUpdate(ctx context.Context) err
 	stateDir := reservation.StateDir
 	keyPath := filepath.Join(stateDir, "managed", reservation.NetworkID+".revoke")
 	if _, keyErr := revocation.LoadPrivateKey(keyPath); keyErr != nil {
-		return w.recoverOrphanedUpdateWithoutCredentials(reservation, keyErr)
+		return w.recoverOrphanedUpdateWithoutCredentials(reservation, keyErr, true)
 	}
 	client, err := managedServiceClient(serviceConfigOptions{networkID: reservation.NetworkID}, paths.Layout{StateDir: stateDir})
 	if err != nil {
-		return w.recoverOrphanedUpdateWithoutCredentials(reservation, err)
+		return w.recoverOrphanedUpdateWithoutCredentials(reservation, err, false)
 	}
 	worker := &managedUpdateWorker{
 		clients: &managedUpdateClientSlot{client: client}, networkID: reservation.NetworkID, nodeID: reservation.NodeID,
@@ -357,7 +357,7 @@ func (w *managedUpdateWorker) recoverInstallationUpdate(ctx context.Context) err
 	return worker.recoverReceipt(ctx)
 }
 
-func (w *managedUpdateWorker) recoverOrphanedUpdateWithoutCredentials(reservation managedUpdateReservation, credentialErr error) error {
+func (w *managedUpdateWorker) recoverOrphanedUpdateWithoutCredentials(reservation managedUpdateReservation, credentialErr error, keyUnreadable bool) error {
 	worker := &managedUpdateWorker{
 		networkID: reservation.NetworkID, nodeID: reservation.NodeID, stateDir: reservation.StateDir, installDir: w.installDir,
 	}
@@ -410,7 +410,11 @@ func (w *managedUpdateWorker) recoverOrphanedUpdateWithoutCredentials(reservatio
 	if !receipt.HelperFinished {
 		jobState = "expired"
 	}
-	slog.Warn("cleaning up a "+jobState+" managed update job because its credential is unavailable; reauthorize the network before its next update", "network_id", reservation.NetworkID, "credential_error", credentialErr)
+	if keyUnreadable {
+		slog.Warn("cleaning up a managed update job because the local revocation signing key is unreadable; inspect or restore the revocation key, or leave --local-only and rejoin", "network_id", reservation.NetworkID, "job_state", jobState, "credential_error", credentialErr)
+	} else {
+		slog.Warn("cleaning up a managed update job because its credential is unavailable; reauthorize the network before its next update", "network_id", reservation.NetworkID, "job_state", jobState, "credential_error", credentialErr)
+	}
 	runnerLock, err := lockManagedUpdateRunner(receiptPath, receipt.HelperID)
 	if errors.Is(err, installstate.ErrLockBusy) {
 		return nil

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"github.com/peerimeter/peerimeter-agent/internal/hostfile"
 	"github.com/peerimeter/peerimeter-agent/internal/local"
 	"github.com/peerimeter/peerimeter-agent/internal/platform"
@@ -859,6 +860,9 @@ func (runner *managedRunner) runHostsLoop(ctx context.Context) {
 			syncCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			if err := runner.syncHosts(syncCtx); err != nil && !errors.Is(err, context.Canceled) {
 				slog.Warn("local peer name entries could not be refreshed; names may resolve to old addresses", "network_id", runner.desired.Config.Network.ID, "error", err)
+				if resource, detail, ok := diagnostic.Resource(err); ok {
+					slog.Debug("hosts refresh failure details", "network_id", runner.desired.Config.Network.ID, "resource", resource, "detail", detail)
+				}
 			}
 			cancel()
 		}

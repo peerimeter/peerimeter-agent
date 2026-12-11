@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,6 +40,9 @@ func newStunCommand(app *application) *cobra.Command {
 				result, err = runSTUN(cmd.Context(), app.out, port, server)
 			}
 			if err != nil {
+				if errors.Is(err, context.Canceled) {
+					return err
+				}
 				return fmt.Errorf("STUN probe failed: %w; check outbound UDP connectivity or --server (STUN discovers a mapped address only and does not guarantee NAT traversal)", err)
 			}
 			if app.jsonOutput {

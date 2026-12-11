@@ -304,11 +304,15 @@ func TestHostfileExplainsStaleEntryAndPermissionRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := SyncAt(path, "net-b", "home", []Entry{{Name: "peer", Address: "10.80.0.3"}})
-	if err == nil || !strings.Contains(err.Error(), "net-a") || !strings.Contains(err.Error(), "stop or leave that network") || !strings.Contains(err.Error(), "--disable-hosts") {
+	if err == nil || !strings.Contains(err.Error(), "net-a") || !strings.Contains(err.Error(), "stop or leave that network") || !strings.Contains(err.Error(), "--manage-hosts=false") {
 		t.Fatalf("stale/conflicting entry error = %v", err)
 	}
-	permErr := hostfileAccessError("save", path, os.ErrPermission)
-	if !strings.Contains(permErr.Error(), "permission denied") || !strings.Contains(permErr.Error(), "--hosts-file") || !strings.Contains(permErr.Error(), "--disable-hosts") {
-		t.Fatalf("permission error = %v", permErr)
+	permErr := hostfileAccessError("save", path, true, os.ErrPermission)
+	if !strings.Contains(permErr.Error(), "permission denied") || !strings.Contains(permErr.Error(), "--hosts-file") || !strings.Contains(permErr.Error(), "--manage-hosts=false") {
+		t.Fatalf("sync permission error = %v", permErr)
+	}
+	cleanupPermErr := hostfileAccessError("save", path, false, os.ErrPermission)
+	if !strings.Contains(cleanupPermErr.Error(), "permission denied") || !strings.Contains(cleanupPermErr.Error(), "--hosts-file") || strings.Contains(cleanupPermErr.Error(), "--manage-hosts=false") {
+		t.Fatalf("cleanup permission error = %v", cleanupPermErr)
 	}
 }
