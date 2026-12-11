@@ -70,6 +70,46 @@ func TestValidateConfigSuccess(t *testing.T) {
 	}
 }
 
+func TestParseConfigRejectsUnsupportedFields(t *testing.T) {
+	base := "[Interface]\nPrivateKey = " + testWGKey(t) + "\nAddress = 10.250.0.2/24\n"
+	cases := []struct {
+		name string
+		text string
+	}{
+		{name: "DNS", text: base + "DNS = 1.1.1.1\n"},
+		{name: "PostUp", text: base + "PostUp = echo unsafe\n"},
+		{name: "peer preshared key", text: base + "[Peer]\nPresharedKey = " + testWGKey(t) + "\n"},
+		{name: "peer PostDown", text: base + "[Peer]\nPostDown = echo unsafe\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ParseConfig("/tmp/pm-support.conf", tc.text); err == nil || !strings.Contains(err.Error(), "unsupported maintenance") {
+				t.Fatalf("expected unsupported maintenance field error, got %v", err)
+			}
+		})
+	}
+}
+
+func TestValidateConfigRejectsNativeWireGuardLimits(t *testing.T) {
+	cfg := validTestConfig(t)
+	cfg.Peers[0].PersistentKeepalive = 65536
+	if err := ValidateConfig(cfg, ValidationOptions{TargetOS: "linux"}); err == nil || !strings.Contains(err.Error(), "65535") {
+		t.Fatalf("expected keepalive upper bound error, got %v", err)
+	}
+}
+
+func TestValidateConfigReportsDuplicatePeerEndpoints(t *testing.T) {
+	cfg := validTestConfig(t)
+	duplicate := cfg.Peers[0]
+	duplicate.PublicKey = testWGKey(t)
+	duplicate.AllowedIPs = []netip.Prefix{netip.MustParsePrefix("10.250.0.3/32")}
+	cfg.Peers = append(cfg.Peers, duplicate)
+	err := ValidateConfig(cfg, ValidationOptions{TargetOS: "linux"})
+	if err == nil || !strings.Contains(err.Error(), "[Peer] #2 Endpoint 203.0.113.10:51829 duplicates [Peer] #1") {
+		t.Fatalf("expected duplicate endpoint details, got %v", err)
+	}
+}
+
 func TestValidateConfigRejectsTermuxAndAndroid(t *testing.T) {
 	cfg := validTestConfig(t)
 	for _, tc := range []struct {

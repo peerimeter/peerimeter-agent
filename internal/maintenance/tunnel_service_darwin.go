@@ -24,9 +24,11 @@ func startDarwinEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) error
 		return nil
 	}
 	label := darwinMaintenanceLabel(cfg)
-	if _, err := (ExecRunner{}).Run(ctx, "/bin/launchctl", "print", "system/"+label); err == nil {
+	if _, err := (ExecRunner{}).Run(ctx, darwinLaunchctlCommand(), "print", "system/"+label); err == nil {
 		if waitErr := waitForMaintenanceTunnelReady(ctx, cfg); waitErr == nil {
-			return nil
+			if active, statusErr := statusDarwinEmbeddedMaintenanceTunnel(ctx, cfg); statusErr == nil && active {
+				return nil
+			}
 		}
 		if err := stopDarwinEmbeddedMaintenanceTunnel(ctx, cfg); err != nil {
 			return err
@@ -47,7 +49,7 @@ func startDarwinEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) error
 	if err := writeDarwinMaintenancePlist(plistPath, darwinMaintenanceLabel(cfg), executable, configPath); err != nil {
 		return err
 	}
-	if _, err := (ExecRunner{}).Run(ctx, "/bin/launchctl", "bootstrap", "system", plistPath); err != nil {
+	if _, err := (ExecRunner{}).Run(ctx, darwinLaunchctlCommand(), "bootstrap", "system", plistPath); err != nil {
 		bootstrapErr := fmt.Errorf("bootstrap launchd maintenance helper: %w", err)
 		return errors.Join(bootstrapErr, stopDarwinEmbeddedMaintenanceTunnel(context.Background(), cfg))
 	}
@@ -60,7 +62,7 @@ func startDarwinEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) error
 
 func stopDarwinEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) error {
 	label := darwinMaintenanceLabel(cfg)
-	out, err := (ExecRunner{}).Run(ctx, "/bin/launchctl", "bootout", "system/"+label)
+	out, err := (ExecRunner{}).Run(ctx, darwinLaunchctlCommand(), "bootout", "system/"+label)
 	if err != nil && !launchdServiceNotFound(out) {
 		return fmt.Errorf("stop launchd maintenance helper: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
@@ -73,7 +75,7 @@ func stopDarwinEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) error 
 }
 
 func statusDarwinEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) (bool, error) {
-	out, err := (ExecRunner{}).Run(ctx, "/bin/launchctl", "print", "system/"+darwinMaintenanceLabel(cfg))
+	out, err := (ExecRunner{}).Run(ctx, darwinLaunchctlCommand(), "print", "system/"+darwinMaintenanceLabel(cfg))
 	if err != nil {
 		if launchdServiceNotFound(out) {
 			return false, nil
@@ -96,7 +98,7 @@ func statusDarwinEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) (boo
 }
 
 func maintenanceTunnelSupervisorPID(ctx context.Context, cfg Config) (int, error) {
-	out, err := (ExecRunner{}).Run(ctx, "/bin/launchctl", "print", "system/"+darwinMaintenanceLabel(cfg))
+	out, err := (ExecRunner{}).Run(ctx, darwinLaunchctlCommand(), "print", "system/"+darwinMaintenanceLabel(cfg))
 	if err != nil {
 		if launchdServiceNotFound(out) {
 			return 0, errMaintenanceTunnelNotRunning
@@ -129,7 +131,18 @@ func darwinMaintenanceLabel(cfg Config) string {
 }
 
 func darwinMaintenancePlistPath(cfg Config) string {
-	return filepath.Join("/Library/LaunchDaemons", darwinMaintenanceLabel(cfg)+".plist")
+	directory := os.Getenv("PEERIMETER_MAINT_LAUNCHD_DIR")
+	if directory == "" || os.Getenv("PEERIMETER_MAINTENANCE_E2E") != "1" || os.Geteuid() == 0 {
+		directory = "/Library/LaunchDaemons"
+	}
+	return filepath.Join(directory, darwinMaintenanceLabel(cfg)+".plist")
+}
+
+func darwinLaunchctlCommand() string {
+	if os.Getenv("PEERIMETER_MAINTENANCE_E2E") == "1" && os.Geteuid() != 0 {
+		return "launchctl"
+	}
+	return "/bin/launchctl"
 }
 
 func darwinMaintenanceExecutablePath(cfg Config) string {

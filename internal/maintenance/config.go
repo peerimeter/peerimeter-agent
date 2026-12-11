@@ -209,6 +209,8 @@ func applyInterfaceField(cfg *Config, key, val string, lineNo int) error {
 			return fmt.Errorf("line %d: invalid MTU %q", lineNo, val)
 		}
 		cfg.MTU = mtu
+	default:
+		return fmt.Errorf("line %d: unsupported maintenance [Interface] field %q; embedded tunnels support PrivateKey, Address, ListenPort, and MTU", lineNo, key)
 	}
 	return nil
 }
@@ -231,6 +233,8 @@ func applyPeerField(peer *PeerConfig, key, val string, lineNo int) error {
 			return fmt.Errorf("line %d: invalid PersistentKeepalive %q", lineNo, val)
 		}
 		peer.PersistentKeepalive = keepalive
+	default:
+		return fmt.Errorf("line %d: unsupported maintenance [Peer] field %q; embedded tunnels support PublicKey, AllowedIPs, Endpoint, and PersistentKeepalive", lineNo, key)
 	}
 	return nil
 }
@@ -271,12 +275,17 @@ func ValidateConfig(cfg Config, opts ValidationOptions) error {
 	if opts.MainAgentPublicKey != "" && ifaceKey.PublicKey().String() == opts.MainAgentPublicKey {
 		return errors.New("maintenance [Interface] key must be independent of main agent key")
 	}
-	if len(cfg.Addresses) == 0 {
-		return errors.New("maintenance [Interface] must define at least one Address")
+	if len(cfg.Addresses) == 0 || len(cfg.Addresses) > 16 {
+		return errors.New("maintenance [Interface] must define 1–16 Address prefixes")
 	}
-	for _, addr := range cfg.Addresses {
+	for i, addr := range cfg.Addresses {
 		if !addr.IsValid() || addr.Addr().IsUnspecified() {
 			return fmt.Errorf("invalid maintenance interface address %q", addr)
+		}
+		for _, previous := range cfg.Addresses[:i] {
+			if addr.Overlaps(previous) {
+				return fmt.Errorf("maintenance interface address %s overlaps another local address", addr)
+			}
 		}
 		for _, mainCIDR := range opts.MainAgentCIDRs {
 			if addr.Overlaps(mainCIDR) {
@@ -287,19 +296,38 @@ func ValidateConfig(cfg Config, opts ValidationOptions) error {
 	if len(cfg.Peers) == 0 {
 		return errors.New("maintenance config must define at least one [Peer]")
 	}
+	if len(cfg.Peers) > 1024 {
+		return errors.New("maintenance config supports at most 1024 peers")
+	}
 	var allEndpointIPs []netip.Addr
+	endpoints := make(map[string]int, len(cfg.Peers))
 	for i, peer := range cfg.Peers {
 		if err := validateEndpoint(peer.Endpoint); err != nil {
 			return fmt.Errorf("maintenance [Peer] #%d Endpoint: %w", i+1, err)
 		}
-		epHost, _, _ := net.SplitHostPort(peer.Endpoint)
+		epHost, epPort, _ := net.SplitHostPort(peer.Endpoint)
+		endpointKey := strings.ToLower(net.JoinHostPort(epHost, epPort))
+		if previousPeer, exists := endpoints[endpointKey]; exists {
+			return fmt.Errorf("maintenance [Peer] #%d Endpoint %s duplicates [Peer] #%d", i+1, peer.Endpoint, previousPeer)
+		}
+		endpoints[endpointKey] = i + 1
 		if epAddr, err := netip.ParseAddr(epHost); err == nil {
 			allEndpointIPs = append(allEndpointIPs, epAddr)
 		}
 	}
+	publicKeys := make(map[string]bool, len(cfg.Peers))
+	var allAllowedIPs []netip.Prefix
+	totalRoutes := 0
 	for i, peer := range cfg.Peers {
 		if !isValidWGKey(peer.PublicKey) {
 			return fmt.Errorf("maintenance [Peer] #%d PublicKey must be a valid 32-byte base64 WireGuard key", i+1)
+		}
+		if publicKeys[peer.PublicKey] {
+			return fmt.Errorf("maintenance [Peer] #%d PublicKey duplicates another peer", i+1)
+		}
+		publicKeys[peer.PublicKey] = true
+		if peer.PersistentKeepalive < 0 || peer.PersistentKeepalive > 65535 {
+			return fmt.Errorf("maintenance [Peer] #%d PersistentKeepalive must be between 0 and 65535", i+1)
 		}
 		if opts.MainAgentPublicKey != "" && peer.PublicKey == opts.MainAgentPublicKey {
 			return fmt.Errorf("maintenance [Peer] #%d PublicKey must be independent of main agent key", i+1)
@@ -307,15 +335,36 @@ func ValidateConfig(cfg Config, opts ValidationOptions) error {
 		if len(peer.AllowedIPs) == 0 {
 			return fmt.Errorf("maintenance [Peer] #%d must define narrow AllowedIPs", i+1)
 		}
+		if len(peer.AllowedIPs) > 256 {
+			return fmt.Errorf("maintenance [Peer] #%d supports at most 256 AllowedIPs", i+1)
+		}
 		for _, allowed := range peer.AllowedIPs {
 			if allowed.Bits() <= 1 {
 				return fmt.Errorf("maintenance [Peer] #%d AllowedIPs %s is too broad; default and split-default routes are forbidden", i+1, allowed)
+			}
+			if !allowed.IsValid() || allowed != allowed.Masked() || !allowed.Addr().IsGlobalUnicast() || allowed.Addr().Is4In6() {
+				return fmt.Errorf("maintenance [Peer] #%d AllowedIPs %s must be a canonical unicast prefix", i+1, allowed)
 			}
 			for _, epAddr := range allEndpointIPs {
 				if allowed.Contains(epAddr) {
 					return fmt.Errorf("maintenance [Peer] #%d AllowedIPs %s must not capture endpoint %s", i+1, allowed, epAddr)
 				}
 			}
+			for _, local := range cfg.Addresses {
+				if allowed.Contains(local.Addr()) {
+					return fmt.Errorf("maintenance [Peer] #%d AllowedIPs %s contains a local interface address", i+1, allowed)
+				}
+			}
+			for _, previous := range allAllowedIPs {
+				if allowed.Overlaps(previous) {
+					return fmt.Errorf("maintenance [Peer] #%d AllowedIPs %s overlaps another peer route", i+1, allowed)
+				}
+			}
+			totalRoutes++
+			if totalRoutes > 4096 {
+				return errors.New("maintenance config supports at most 4096 total AllowedIPs routes")
+			}
+			allAllowedIPs = append(allAllowedIPs, allowed)
 			for _, mainCIDR := range opts.MainAgentCIDRs {
 				if allowed.Overlaps(mainCIDR) {
 					return fmt.Errorf("maintenance [Peer] #%d AllowedIPs %s overlaps with main agent CIDR %s", i+1, allowed, mainCIDR)

@@ -136,7 +136,15 @@ func embeddedMaintenanceDesired(cfg Config) (platform.Desired, error) {
 			PersistentKeepaliveSeconds: peer.PersistentKeepalive,
 		})
 	}
-	return platform.Desired{Config: configuration, PrivateKey: [32]byte(privateKey)}, nil
+	interfaceName := ""
+	if runtime.GOOS == "linux" {
+		configuration.Interface.Name = cfg.InterfaceName
+		interfaceName = cfg.InterfaceName
+	}
+	if err := config.Validate(configuration, runtime.GOOS); err != nil {
+		return platform.Desired{}, fmt.Errorf("validate embedded maintenance tunnel config: %w", err)
+	}
+	return platform.Desired{InterfaceName: interfaceName, Config: configuration, PrivateKey: [32]byte(privateKey)}, nil
 }
 
 func reserveMaintenancePort() (int, error) {
