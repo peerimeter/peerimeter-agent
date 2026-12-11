@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -34,7 +33,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, _ = io.WriteString(stderr, err.Error()+"\n")
 		return 2
 	}
-	windowsService := runtime.GOOS == "windows" && service.IsNativeServiceProcess()
 	handler, err := logging.NewHandler(settings.LogFormat, stderr)
 	if err != nil {
 		_, _ = io.WriteString(stderr, err.Error()+"\n")
@@ -46,6 +44,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	finished := make(chan struct{})
 	defer close(finished)
 	shutdownRequested := make(chan struct{}, 1)
+	windowsService := runtime.GOOS == "windows" && service.IsNativeServiceProcess()
 	if !windowsService {
 		go func() {
 			select {
@@ -83,18 +82,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}()
 	}
 	run := func(ctx context.Context) error {
-		if windowsService && !isMaintenanceTunnelInvocation(args) {
-			serviceLog, err := logging.OpenDaemonLog()
-			if err != nil {
-				return fmt.Errorf("open Windows service startup log: %w", err)
-			}
-			stderr = io.MultiWriter(stderr, serviceLog)
-			handler, err := logging.NewHandler(settings.LogFormat, stderr)
-			if err != nil {
-				return err
-			}
-			slog.SetDefault(slog.New(handler))
-		}
 		stopWatchdog := context.AfterFunc(ctx, func() {
 			select {
 			case shutdownRequested <- struct{}{}:
@@ -102,11 +89,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 		})
 		defer stopWatchdog()
-		if exitCode := cli.ExecuteWithEnvironment(ctx, args, stdout, stderr, settings); exitCode != 0 {
-			if windowsService {
-				slog.Error("Windows service command failed", "exit_code", exitCode)
-				return fmt.Errorf("Windows service command exited with status %d", exitCode)
-			}
+		if cli.ExecuteWithEnvironment(ctx, args, stdout, stderr, settings) != 0 {
 			return syscall.EINVAL
 		}
 		return nil

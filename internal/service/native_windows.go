@@ -15,7 +15,6 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
-	"golang.org/x/sys/windows/svc/eventlog"
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
@@ -151,9 +150,6 @@ func serviceArguments(cfg Config) []string {
 
 func waitWindowsService(s *mgr.Service, wanted svc.State) error {
 	deadline := time.Now().Add(45 * time.Second)
-	var lastExitCode uint32
-	var lastServiceExitCode uint32
-	serviceStopped := false
 	for time.Now().Before(deadline) {
 		status, err := s.Query()
 		if err != nil {
@@ -163,14 +159,9 @@ func waitWindowsService(s *mgr.Service, wanted svc.State) error {
 			return nil
 		}
 		if wanted == svc.Running && status.State == svc.Stopped {
-			lastExitCode = status.Win32ExitCode
-			lastServiceExitCode = status.ServiceSpecificExitCode
-			serviceStopped = true
+			return fmt.Errorf("Windows service exited before running (exit code %d)", status.Win32ExitCode)
 		}
 		time.Sleep(100 * time.Millisecond)
-	}
-	if serviceStopped && wanted == svc.Running {
-		return fmt.Errorf("Windows service exited before running (exit code %d, service-specific exit code %d) and did not recover within 45 seconds", lastExitCode, lastServiceExitCode)
 	}
 	return errors.New("Windows service did not reach the requested state within 45 seconds")
 }
@@ -368,7 +359,6 @@ func (h windowsHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, s
 		case err := <-done:
 			if err != nil {
 				slog.Error("Windows service agent stopped", "error", err)
-				writeWindowsServiceFailureEvent(err)
 				return true, 1
 			}
 			return false, 0
@@ -406,18 +396,6 @@ func (h windowsHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, s
 			slog.Error("Peerimeter Agent service cleanup exceeded 40 seconds; a tunnel may remain active; check 'peerimeter-agent status'")
 			return true, 2
 		}
-	}
-}
-
-func writeWindowsServiceFailureEvent(err error) {
-	logger, logErr := eventlog.Open(windowsServiceName)
-	if logErr != nil {
-		slog.Error("could not open Windows service event log", "error", logErr, "service_error", err)
-		return
-	}
-	defer logger.Close()
-	if logErr := logger.Error(1, err.Error()); logErr != nil {
-		slog.Error("could not write Windows service failure event", "error", logErr, "service_error", err)
 	}
 }
 

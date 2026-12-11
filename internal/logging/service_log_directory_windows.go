@@ -2,9 +2,20 @@
 
 package logging
 
-import "golang.org/x/sys/windows"
+import (
+	"path/filepath"
+
+	"golang.org/x/sys/windows"
+)
 
 func secureServiceLogDirectory(path string) error {
+	if err := secureServiceLogDirectoryEntry(filepath.Dir(path)); err != nil {
+		return err
+	}
+	return secureServiceLogDirectoryEntry(path)
+}
+
+func secureServiceLogDirectoryEntry(path string) error {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return err

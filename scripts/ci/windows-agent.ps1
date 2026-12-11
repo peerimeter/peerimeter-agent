@@ -680,13 +680,6 @@ peers:
         Write-Output "Recent Windows service log entries: $serviceLog"
         Get-Content -LiteralPath $serviceLog -Tail 80
     }
-    Get-WinEvent -FilterHashtable @{ LogName='Application'; StartTime=[DateTime]::UtcNow.AddMinutes(-5) } -ErrorAction SilentlyContinue |
-        Where-Object { $_.ProviderName -eq 'PeerimeterAgent' } |
-        Select-Object -First 10 |
-        ForEach-Object {
-            $eventData = @($_.Properties | ForEach-Object { $_.Value }) -join ' | '
-            Write-Output "Windows service event $($_.Id) at $($_.TimeCreated): $($_.Message) $eventData"
-        }
     throw
 } finally {
     $machineEnvironment = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment',$true)
