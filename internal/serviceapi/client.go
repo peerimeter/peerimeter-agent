@@ -50,10 +50,12 @@ type PeerSet struct {
 }
 
 type NetworkResource struct {
-	Version int    `json:"version"`
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	CIDR    string `json:"cidr"`
+	Version         int    `json:"version"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	CIDR            string `json:"cidr"`
+	Kind            string `json:"kind,omitempty"`
+	ParentNetworkID string `json:"parent_network_id,omitempty"`
 }
 
 type NodeIPv6Status struct {
@@ -337,7 +339,9 @@ func validCLICredentialToken(token string) bool {
 
 func validNetworkResource(n NetworkResource) bool {
 	prefix, err := netip.ParsePrefix(n.CIDR)
-	return n.Version == 1 && config.ValidIdentifier(n.ID) && strings.TrimSpace(n.Name) != "" && len(n.Name) <= 128 && err == nil && prefix.Addr().Is4() && prefix == prefix.Masked() && prefix.Bits() >= 8 && prefix.Bits() <= 30 && config.IsPrivateIPv4Prefix(prefix)
+	validKind := n.Kind == "" || n.Kind == "mesh" || n.Kind == "maintenance"
+	validParent := n.ParentNetworkID == "" || config.ValidIdentifier(n.ParentNetworkID)
+	return n.Version == 1 && config.ValidIdentifier(n.ID) && strings.TrimSpace(n.Name) != "" && len(n.Name) <= 128 && validKind && validParent && err == nil && prefix.Addr().Is4() && prefix == prefix.Masked() && prefix.Bits() >= 8 && prefix.Bits() <= 30 && config.IsPrivateIPv4Prefix(prefix)
 }
 
 // PullPeers returns the other node documents registered for a network.
