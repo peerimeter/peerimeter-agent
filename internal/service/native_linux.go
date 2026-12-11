@@ -22,7 +22,10 @@ const linuxServiceMarker = "# Managed by peerimeter-agent; do not replace with a
 // Dispatch is used only by Windows' service dispatcher. Unix runs foreground
 // under its native supervisor so signals reach the same runtime used by run.
 func Dispatch(context.Context, func(context.Context) error) (bool, error) { return false, nil }
-func nativeSecureFiles(...string) error                                   { return nil }
+func DispatchNamed(context.Context, string, func(context.Context) error) (bool, error) {
+	return false, nil
+}
+func nativeSecureFiles(...string) error { return nil }
 
 // IsNativeServiceProcess detects this systemd unit, including older registrations.
 func IsNativeServiceProcess() bool {

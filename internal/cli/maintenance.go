@@ -51,8 +51,34 @@ func newMaintenanceCommand(app *application) *cobra.Command {
 		newMaintenanceConfirmSSHCommand(app),
 		newMaintenanceUpdateCommand(app),
 		newMaintenanceRunPendingCommand(app),
+		newMaintenanceRunTunnelCommand(app),
 		newMaintenanceRecoverCommand(app),
 	)
+	return cmd
+}
+
+func newMaintenanceRunTunnelCommand(app *application) *cobra.Command {
+	var configPath string
+	var serviceName string
+	cmd := &cobra.Command{
+		Use:    "run-tunnel",
+		Short:  "Run the embedded maintenance tunnel helper",
+		Hidden: true,
+		Args:   noArguments,
+		RunE: app.handle(func(cmd *cobra.Command) error {
+			cfg, err := maintenance.LoadConfig(configPath)
+			if err != nil {
+				return err
+			}
+			if serviceName != "" && runtime.GOOS == "windows" && serviceName != maintenance.MaintenanceWindowsServiceName(cfg) {
+				return errors.New("Windows maintenance service name does not match the selected config")
+			}
+			return maintenance.RunEmbeddedTunnel(cmd.Context(), cfg)
+		}),
+	}
+	cmd.Flags().StringVar(&configPath, "config", "", "Protected maintenance tunnel config")
+	cmd.Flags().StringVar(&serviceName, "service-name", "", "Windows service name")
+	_ = cmd.MarkFlagRequired("config")
 	return cmd
 }
 

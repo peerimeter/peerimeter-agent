@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -21,9 +22,11 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	if err := service.LoadServiceEnvironment(); err != nil {
-		_, _ = io.WriteString(stderr, err.Error()+"\n")
-		return 2
+	if !isMaintenanceTunnelInvocation(args) {
+		if err := service.LoadServiceEnvironment(); err != nil {
+			_, _ = io.WriteString(stderr, err.Error()+"\n")
+			return 2
+		}
 	}
 	settings, err := config.LoadEnvironment()
 	if err != nil {
@@ -78,7 +81,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 		}()
 	}
-	handled, err := service.Dispatch(ctx, func(ctx context.Context) error {
+	handled, err := service.DispatchNamed(ctx, windowsServiceNameForArgs(args), func(ctx context.Context) error {
 		stopWatchdog := context.AfterFunc(ctx, func() {
 			select {
 			case shutdownRequested <- struct{}{}:
@@ -98,4 +101,26 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	return cli.ExecuteWithEnvironment(ctx, args, stdout, stderr, settings)
+}
+
+func windowsServiceNameForArgs(args []string) string {
+	if !isMaintenanceTunnelInvocation(args) {
+		return "PeerimeterAgent"
+	}
+	for index := 2; index < len(args); index++ {
+		if args[index] == "--service-name" {
+			if index+1 < len(args) {
+				return args[index+1]
+			}
+			return "PeerimeterAgent"
+		}
+		if value, found := strings.CutPrefix(args[index], "--service-name="); found {
+			return value
+		}
+	}
+	return "PeerimeterAgent"
+}
+
+func isMaintenanceTunnelInvocation(args []string) bool {
+	return len(args) >= 2 && args[0] == "maintenance" && args[1] == "run-tunnel"
 }

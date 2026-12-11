@@ -403,11 +403,20 @@ func (h windowsHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, s
 // commands continue through the CLI. Stop/Shutdown cancels the same runtime
 // context and waits for tunnel teardown before reporting service completion.
 func Dispatch(ctx context.Context, run func(context.Context) error) (bool, error) {
+	return DispatchNamed(ctx, windowsServiceName, run)
+}
+
+// DispatchNamed runs a process under the requested Service Control Manager
+// service name. The default agent service uses Dispatch above.
+func DispatchNamed(ctx context.Context, name string, run func(context.Context) error) (bool, error) {
 	isService, err := svc.IsWindowsService()
 	if err != nil || !isService {
 		return false, err
 	}
-	return true, svc.Run(windowsServiceName, windowsHandler{ctx: ctx, run: run})
+	if name == "" {
+		name = windowsServiceName
+	}
+	return true, svc.Run(name, windowsHandler{ctx: ctx, run: run})
 }
 
 // IsNativeServiceProcess detects execution under the Windows service manager.

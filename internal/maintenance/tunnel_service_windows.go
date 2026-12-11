@@ -1,0 +1,229 @@
+//go:build windows
+
+package maintenance
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/peerimeter/peerimeter-agent/internal/installstate"
+)
+
+func startWindowsEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) error {
+	runner := ExecRunner{}
+	serviceName := windowsMaintenanceServiceName(cfg)
+	if active, err := statusWindowsEmbeddedMaintenanceTunnel(ctx, cfg); err != nil {
+		return err
+	} else if active {
+		return nil
+	}
+	output, queryErr := runner.Run(ctx, "sc.exe", "query", serviceName)
+	serviceMissing := windowsServiceNotFound(output, queryErr)
+	if queryErr == nil && (strings.Contains(string(output), "RUNNING") || strings.Contains(string(output), "START_PENDING")) {
+		if err := waitForMaintenanceTunnelReady(ctx, cfg); err != nil {
+			return errors.Join(err, stopWindowsEmbeddedMaintenanceTunnel(context.Background(), cfg))
+		}
+		return nil
+	}
+	if queryErr == nil && strings.Contains(string(output), "STOP_PENDING") {
+		if err := waitWindowsMaintenanceServiceStopped(ctx, runner, serviceName); err != nil {
+			return err
+		}
+		output, queryErr = runner.Run(ctx, "sc.exe", "query", serviceName)
+		serviceMissing = windowsServiceNotFound(output, queryErr)
+	}
+	if queryErr != nil && !serviceMissing {
+		return fmt.Errorf("query Windows maintenance service: %w (%s)", queryErr, strings.TrimSpace(string(output)))
+	}
+	configPath, err := writePersistentMaintenanceConfig(cfg)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(persistentMaintenanceReadyPath(cfg)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("clear stale maintenance readiness marker: %w", err)
+	}
+	executable, err := stageWindowsMaintenanceExecutable(cfg)
+	if err != nil {
+		return err
+	}
+	if err := stageWindowsWireGuardDLL(cfg); err != nil {
+		return err
+	}
+	commandLine := windowsCommandLine(executable, "maintenance", "run-tunnel", "--config", configPath, "--service-name", serviceName)
+	if serviceMissing {
+		output, err = runner.Run(ctx, "sc.exe", "create", serviceName, "binPath=", commandLine, "start=", "auto", "obj=", "LocalSystem", "DisplayName=", "Peerimeter maintenance tunnel "+cfg.InterfaceName)
+	} else {
+		output, err = runner.Run(ctx, "sc.exe", "config", serviceName, "binPath=", commandLine, "start=", "auto", "obj=", "LocalSystem")
+	}
+	if err != nil {
+		return fmt.Errorf("register Windows maintenance service: %w (%s)", err, strings.TrimSpace(string(output)))
+	}
+	output, err = runner.Run(ctx, "sc.exe", "failure", serviceName, "reset=", "60", "actions=", "restart/5000/restart/10000/restart/30000")
+	if err != nil {
+		cause := fmt.Errorf("configure Windows maintenance service recovery: %w (%s)", err, strings.TrimSpace(string(output)))
+		return errors.Join(cause, stopWindowsEmbeddedMaintenanceTunnel(context.Background(), cfg))
+	}
+	output, err = runner.Run(ctx, "sc.exe", "start", serviceName)
+	if err != nil {
+		cause := fmt.Errorf("start Windows maintenance service: %w (%s)", err, strings.TrimSpace(string(output)))
+		return errors.Join(cause, stopWindowsEmbeddedMaintenanceTunnel(context.Background(), cfg))
+	}
+	if err := waitForMaintenanceTunnelReady(ctx, cfg); err != nil {
+		stopErr := stopWindowsEmbeddedMaintenanceTunnel(context.Background(), cfg)
+		return errors.Join(err, stopErr)
+	}
+	return nil
+}
+
+func stopWindowsEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) error {
+	runner := ExecRunner{}
+	serviceName := windowsMaintenanceServiceName(cfg)
+	output, err := runner.Run(ctx, "sc.exe", "query", serviceName)
+	if windowsServiceNotFound(output, err) {
+		return removeWindowsMaintenanceFiles(cfg)
+	}
+	if err != nil {
+		return fmt.Errorf("query Windows maintenance service: %w (%s)", err, strings.TrimSpace(string(output)))
+	}
+	if strings.Contains(string(output), "RUNNING") || strings.Contains(string(output), "START_PENDING") || strings.Contains(string(output), "STOP_PENDING") {
+		output, err = runner.Run(ctx, "sc.exe", "stop", serviceName)
+		if err != nil && !windowsServiceNotActive(output, err) {
+			return fmt.Errorf("stop Windows maintenance service: %w (%s)", err, strings.TrimSpace(string(output)))
+		}
+		if err := waitWindowsMaintenanceServiceStopped(ctx, runner, serviceName); err != nil {
+			return err
+		}
+	}
+	output, err = runner.Run(ctx, "sc.exe", "delete", serviceName)
+	if err != nil && !windowsServiceNotFound(output, err) {
+		return fmt.Errorf("remove Windows maintenance service: %w (%s)", err, strings.TrimSpace(string(output)))
+	}
+	return removeWindowsMaintenanceFiles(cfg)
+}
+
+func statusWindowsEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) (bool, error) {
+	output, err := (ExecRunner{}).Run(ctx, "sc.exe", "query", windowsMaintenanceServiceName(cfg))
+	if err != nil {
+		if windowsServiceNotFound(output, err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("query Windows maintenance service: %w (%s)", err, strings.TrimSpace(string(output)))
+	}
+	if !strings.Contains(string(output), "RUNNING") {
+		return false, nil
+	}
+	ready, err := os.ReadFile(persistentMaintenanceReadyPath(cfg))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read maintenance readiness marker: %w", err)
+	}
+	return strings.TrimSpace(string(ready)) == "ready", nil
+}
+
+func windowsServiceNotFound(output []byte, err error) bool {
+	return err != nil && strings.Contains(strings.ToUpper(string(output)), "FAILED 1060")
+}
+
+func windowsServiceNotActive(output []byte, err error) bool {
+	return err != nil && strings.Contains(strings.ToUpper(string(output)), "FAILED 1062")
+}
+
+func waitWindowsMaintenanceServiceStopped(ctx context.Context, runner Runner, serviceName string) error {
+	timer := time.NewTimer(45 * time.Second)
+	defer timer.Stop()
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		output, err := runner.Run(ctx, "sc.exe", "query", serviceName)
+		if err != nil {
+			return fmt.Errorf("verify Windows maintenance service stopped: %w (%s)", err, strings.TrimSpace(string(output)))
+		}
+		if strings.Contains(string(output), "STOPPED") {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return errors.New("timed out waiting for Windows maintenance service to stop")
+		case <-ticker.C:
+		}
+	}
+}
+
+func windowsMaintenanceServiceName(cfg Config) string {
+	return MaintenanceWindowsServiceName(cfg)
+}
+
+func windowsMaintenanceExecutablePath(cfg Config) string {
+	return filepath.Join(persistentMaintenanceServiceDir(cfg), windowsMaintenanceServiceName(cfg)+".exe")
+}
+
+func stageWindowsMaintenanceExecutable(cfg Config) (string, error) {
+	executable, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("resolve Peerimeter executable: %w", err)
+	}
+	data, err := os.ReadFile(executable)
+	if err != nil {
+		return "", fmt.Errorf("read Peerimeter executable for maintenance service: %w", err)
+	}
+	directory := persistentMaintenanceServiceDir(cfg)
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		return "", fmt.Errorf("create protected Windows maintenance service directory: %w", err)
+	}
+	if err := installstate.CheckDirectory(directory); err != nil {
+		return "", fmt.Errorf("verify protected Windows maintenance service directory: %w", err)
+	}
+	path := windowsMaintenanceExecutablePath(cfg)
+	if err := installstate.WritePrivate(path, data); err != nil {
+		return "", fmt.Errorf("stage protected Windows maintenance executable: %w", err)
+	}
+	return path, nil
+}
+
+func stageWindowsWireGuardDLL(cfg Config) error {
+	executable, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("resolve WireGuardNT source directory: %w", err)
+	}
+	source := filepath.Join(filepath.Dir(executable), "wireguard.dll")
+	data, err := os.ReadFile(source)
+	if err != nil {
+		return fmt.Errorf("read installed WireGuardNT DLL: %w", err)
+	}
+	destination := filepath.Join(persistentMaintenanceServiceDir(cfg), "wireguard.dll")
+	if err := installstate.CheckDirectory(filepath.Dir(destination)); err != nil {
+		return fmt.Errorf("verify protected Windows maintenance service directory: %w", err)
+	}
+	if err := installstate.WritePrivate(destination, data); err != nil {
+		return fmt.Errorf("stage protected WireGuardNT DLL: %w", err)
+	}
+	return nil
+}
+
+func windowsCommandLine(executable string, args ...string) string {
+	parts := make([]string, 0, len(args)+1)
+	parts = append(parts, syscall.EscapeArg(executable))
+	for _, arg := range args {
+		parts = append(parts, syscall.EscapeArg(arg))
+	}
+	return strings.Join(parts, " ")
+}
+
+func removeWindowsMaintenanceFiles(cfg Config) error {
+	return errors.Join(
+		removeMaintenanceFile(persistentMaintenanceConfigPath(cfg)),
+		removeMaintenanceFile(persistentMaintenanceReadyPath(cfg)),
+		removeMaintenanceFile(windowsMaintenanceExecutablePath(cfg)),
+		removeMaintenanceFile(filepath.Join(persistentMaintenanceServiceDir(cfg), "wireguard.dll")),
+	)
+}
