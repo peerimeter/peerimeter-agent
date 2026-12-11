@@ -34,15 +34,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	windowsService := runtime.GOOS == "windows" && service.IsNativeServiceProcess()
-	if windowsService && !isMaintenanceTunnelInvocation(args) {
-		serviceLog, err := logging.OpenDaemonLog()
-		if err != nil {
-			_, _ = io.WriteString(stderr, err.Error()+"\n")
-			return 2
-		}
-		defer serviceLog.Close()
-		stderr = io.MultiWriter(stderr, serviceLog)
-	}
 	handler, err := logging.NewHandler(settings.LogFormat, stderr)
 	if err != nil {
 		_, _ = io.WriteString(stderr, err.Error()+"\n")
@@ -91,6 +82,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}()
 	}
 	run := func(ctx context.Context) error {
+		if windowsService && !isMaintenanceTunnelInvocation(args) {
+			serviceLog, err := logging.OpenDaemonLog()
+			if err != nil {
+				return err
+			}
+			stderr = io.MultiWriter(stderr, serviceLog)
+			handler, err := logging.NewHandler(settings.LogFormat, stderr)
+			if err != nil {
+				return err
+			}
+			slog.SetDefault(slog.New(handler))
+		}
 		stopWatchdog := context.AfterFunc(ctx, func() {
 			select {
 			case shutdownRequested <- struct{}{}:
