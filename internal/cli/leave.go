@@ -31,14 +31,32 @@ func newLeaveCommand(app *application) *cobra.Command {
 	var allowInsecureHTTP bool
 	var localOnly bool
 	cmd := &cobra.Command{
-		Use:   "leave <network-id>",
-		Short: "Stop and remove this agent's local enrollment for a network",
-		Long:  "Stop the selected network, unregister this node from the service, and remove its local configuration, private key, and enrollment credentials. Use --local-only to remove local files without contacting the service; check the dashboard to confirm whether the server peer record still needs removal.",
-		Args:  cobra.ExactArgs(1),
+		Use:   "leave [network-id]",
+		Short: "Stop and remove this agent's enrollment for selected networks",
+		Long:  "Stop the selected networks, unregister this node from the service, and remove their local configuration, private keys, and enrollment credentials. Omit the network ID in a terminal to select one or more joined networks. Scripts and --json require a network ID. Use --local-only to remove local files without contacting the service; check the dashboard to confirm whether the server peer record still needs removal.",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return app.handleResponse(func(cmd *cobra.Command) error {
-				return runLeave(cmd.Context(), args[0], nodeID, apiURL, allowInsecureHTTP, localOnly, dirs, app.out, app.debug)
-			})(cmd, args)
+			return app.handle(func(cmd *cobra.Command) error {
+				leave := func(networkID string) error {
+					return app.handleResponse(func(cmd *cobra.Command) error {
+						return runLeave(cmd.Context(), networkID, nodeID, apiURL, allowInsecureHTTP, localOnly, dirs, app.out, app.debug)
+					})(cmd, nil)
+				}
+				if len(args) == 1 {
+					return leave(args[0])
+				}
+				if app.jsonOutput || !interactiveTerminal(cmd, app.promptOut) {
+					return errors.New("specify a network ID with 'peerimeter-agent leave <network-id>' when running without an interactive terminal or with --json")
+				}
+				networkIDs, err := selectNetworksToLeave(cmd.Context(), cmd.InOrStdin(), app.promptOut, dirs, localOnly)
+				if err != nil {
+					return err
+				}
+				if len(networkIDs) > 1 && (nodeID != "" || apiURL != "") {
+					return errors.New("select a single network when using --node-id or --api-url")
+				}
+				return leaveSelectedNetworks(cmd.Context(), networkIDs, leave)
+			})(cmd, nil)
 		},
 	}
 	cmd.Flags().StringVar(&nodeID, "node-id", "", "Node ID (required when legacy enrollment metadata is missing)")
@@ -47,6 +65,19 @@ func newLeaveCommand(app *application) *cobra.Command {
 	cmd.Flags().BoolVar(&localOnly, "local-only", false, "Remove local network files without contacting the service; remove the peer in the dashboard")
 	directoryFlags(cmd, &dirs)
 	return cmd
+}
+
+func leaveSelectedNetworks(ctx context.Context, networkIDs []string, leave func(string) error) error {
+	var failures []error
+	for _, networkID := range networkIDs {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(append(failures, err)...)
+		}
+		if err := leave(networkID); err != nil {
+			failures = append(failures, fmt.Errorf("leave network %q: %w", networkID, err))
+		}
+	}
+	return errors.Join(failures...)
 }
 
 func runLeave(ctx context.Context, networkID, nodeIDOverride, apiURL string, allowInsecureHTTP, localOnly bool, dirs paths.Options, out io.Writer, debug bool) error {

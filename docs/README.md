@@ -525,6 +525,14 @@ administrator and rejoined before `sync` can add the key or `leave` can revoke
 them. Rejoining with the same node ID updates that node's registration.
 Choosing another node ID leaves the old record in place unless it is separately
 removed.
+
+Run `leave` in a terminal to choose one or more joined networks. Use the
+arrow keys to move, Space to select, and Enter to leave the selected networks
+when at least one is selected. Escape, `q`, or Ctrl+C cancels. An error for one
+selected network is reported by ID, and the command continues with the remaining
+selections. Scripts and `--json` require `leave <network-id>`. When using
+`--node-id` or `--api-url`, pass a network ID or select only one network.
+
 If the same network is also present in `service.yaml`, remove or migrate that
 snapshot before leaving so the daemon cannot load it again.
 If `service.yaml` is invalid, repair it or move it out of `config-dir` before
@@ -642,7 +650,7 @@ verification during [managed endpoint recovery](#managed-endpoint-recovery).
 | `stop` | Stop all configured tunnels; `--network` selects one |
 | `sync` | Refresh all joined network registrations and peer lists; `--network-id` selects one |
 | `join` | Enroll with a token or browser authorization; save managed YAML, private key and protected credential |
-| `leave <network-id>` | Stop and remove local enrollment; unregister remotely by default, or skip service contact with `--local-only` |
+| `leave [network-id]` | Stop and remove local enrollment. Omit the ID in a terminal to select networks. Use `--local-only` to skip service contact. |
 | `run` | Run configured tunnels; `--manage-hosts=false` disables hosts-file updates |
 | `daemon` | Run configured tunnels, sync joined networks and watch config-dir for changes |
 
