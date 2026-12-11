@@ -20,6 +20,8 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
+var errMaintenanceTunnelNotRunning = errors.New("maintenance tunnel service is not running")
+
 func runEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) error {
 	if err := ValidateConfig(cfg, ValidationOptions{TargetOS: runtime.GOOS}); err != nil {
 		return fmt.Errorf("validate embedded maintenance tunnel config: %w", err)
@@ -36,7 +38,7 @@ func runEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("start embedded maintenance WireGuard: %w", err)
 	}
-	if err := installstate.WritePrivate(readyPath, []byte("ready\n")); err != nil {
+	if err := installstate.WritePrivate(readyPath, []byte(fmt.Sprintf("ready %d\n", os.Getpid()))); err != nil {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		return errors.Join(fmt.Errorf("publish maintenance tunnel readiness: %w", err), session.Close(closeCtx))
@@ -59,8 +61,15 @@ func waitForMaintenanceTunnelReady(ctx context.Context, cfg Config) error {
 	defer ticker.Stop()
 	for {
 		data, err := os.ReadFile(persistentMaintenanceReadyPath(cfg))
-		if err == nil && strings.TrimSpace(string(data)) == "ready" {
-			return nil
+		if err == nil {
+			readyPID, parseErr := strconv.Atoi(strings.TrimPrefix(strings.TrimSpace(string(data)), "ready "))
+			servicePID, serviceErr := maintenanceTunnelSupervisorPID(ctx, cfg)
+			if parseErr == nil && serviceErr == nil && readyPID == servicePID {
+				return nil
+			}
+			if serviceErr != nil && !errors.Is(serviceErr, errMaintenanceTunnelNotRunning) {
+				return fmt.Errorf("inspect maintenance tunnel process: %w", serviceErr)
+			}
 		}
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("inspect maintenance tunnel readiness: %w", err)

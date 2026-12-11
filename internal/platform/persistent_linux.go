@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/vishvananda/netlink"
@@ -28,6 +30,11 @@ func StartPersistentKernelTunnel(ctx context.Context, desired Desired) error {
 	if err := validateLinuxDesired(desired); err != nil {
 		return err
 	}
+	unlock, err := lockPersistentLinuxInterface(desired.InterfaceName)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	links, err := openPersistentLinuxLinks()
 	if err != nil {
 		return err
@@ -73,6 +80,11 @@ func StopPersistentKernelTunnel(ctx context.Context, interfaceName string, priva
 	if err := validatePersistentLinuxIdentity(interfaceName, privateKey, ownershipToken); err != nil {
 		return err
 	}
+	unlock, err := lockPersistentLinuxInterface(interfaceName)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	links, err := openPersistentLinuxLinks()
 	if err != nil {
 		return err
@@ -101,6 +113,11 @@ func InspectPersistentKernelTunnel(ctx context.Context, interfaceName string, pr
 	if err := validatePersistentLinuxIdentity(interfaceName, privateKey, ownershipToken); err != nil {
 		return false, err
 	}
+	unlock, err := lockPersistentLinuxInterface(interfaceName)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	links, err := openPersistentLinuxLinks()
 	if err != nil {
 		return false, err
@@ -120,9 +137,29 @@ func InspectPersistentKernelTunnel(ctx context.Context, interfaceName string, pr
 	return link.Attrs().Flags&net.FlagUp != 0, nil
 }
 
+func lockPersistentLinuxInterface(interfaceName string) (func(), error) {
+	directory := "/run/lock/peerimeter-agent"
+	if err := os.MkdirAll(directory, 0755); err != nil {
+		return nil, fmt.Errorf("create maintenance tunnel lock directory: %w", err)
+	}
+	path := filepath.Join(directory, "maintenance-"+interfaceName+".lock")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, fmt.Errorf("open maintenance tunnel lock: %w", err)
+	}
+	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX); err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("lock maintenance tunnel operations: %w", err)
+	}
+	return func() {
+		_ = unix.Flock(int(file.Fd()), unix.LOCK_UN)
+		_ = file.Close()
+	}, nil
+}
+
 func validatePersistentLinuxIdentity(interfaceName string, privateKey [32]byte, ownershipToken string) error {
-	if err := validateInterfaceName(interfaceName); err != nil {
-		return err
+	if len(interfaceName) > 15 || !config.ValidIdentifier(interfaceName) {
+		return errors.New("invalid persistent Linux interface name")
 	}
 	ownerBytes, err := hex.DecodeString(ownershipToken)
 	if err != nil || len(ownerBytes) != 32 {
