@@ -120,7 +120,7 @@ func discoverManagedConfigsWithMissing(layout paths.Layout, allowMissing bool) (
 		for _, networkID := range networkIDs {
 			if _, ok := seenPaths[networkID]; !ok {
 				expectedPath := filepath.Join(layout.ConfigDir, networkID+".yaml")
-				return nil, diagnostic.WithResource(fmt.Errorf("registered network %q is missing %s; run 'peerimeter-agent sync --network-id %s' to restore it or 'peerimeter-agent leave %s --local-only' to remove the stale registration", networkID, filepath.Base(expectedPath), networkID, networkID), expectedPath, "network_id="+networkID)
+				return nil, diagnostic.WithResource(fmt.Errorf("registered network %q is missing %s; run 'peerimeter-agent sync --network-id %s' to restore it or 'peerimeter-agent leave %s --local-only' to remove the stale registration (repeat any selected --config-dir, --state-dir, and --runtime-dir flags)", networkID, filepath.Base(expectedPath), networkID, networkID), expectedPath, "network_id="+networkID)
 			}
 		}
 	}
