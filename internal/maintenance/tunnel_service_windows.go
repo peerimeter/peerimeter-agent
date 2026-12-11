@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -91,7 +92,11 @@ func stopWindowsEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) error
 	if err != nil {
 		return fmt.Errorf("query Windows maintenance service: %w (%s)", err, strings.TrimSpace(string(output)))
 	}
-	if strings.Contains(string(output), "RUNNING") || strings.Contains(string(output), "START_PENDING") || strings.Contains(string(output), "STOP_PENDING") {
+	if strings.Contains(string(output), "STOP_PENDING") {
+		if err := waitWindowsMaintenanceServiceStopped(ctx, runner, serviceName); err != nil {
+			return err
+		}
+	} else if strings.Contains(string(output), "RUNNING") || strings.Contains(string(output), "START_PENDING") {
 		output, err = runner.Run(ctx, "sc.exe", "stop", serviceName)
 		if err != nil && !windowsServiceNotActive(output, err) {
 			return fmt.Errorf("stop Windows maintenance service: %w (%s)", err, strings.TrimSpace(string(output)))
@@ -125,7 +130,37 @@ func statusWindowsEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) (bo
 	if err != nil {
 		return false, fmt.Errorf("read maintenance readiness marker: %w", err)
 	}
-	return strings.TrimSpace(string(ready)) == "ready", nil
+	pid, err := windowsMaintenanceServicePID(ctx, cfg)
+	if err != nil {
+		return false, err
+	}
+	readyPID, err := strconv.Atoi(strings.TrimPrefix(strings.TrimSpace(string(ready)), "ready "))
+	return err == nil && readyPID == pid, nil
+}
+
+func maintenanceTunnelSupervisorPID(ctx context.Context, cfg Config) (int, error) {
+	return windowsMaintenanceServicePID(ctx, cfg)
+}
+
+func windowsMaintenanceServicePID(ctx context.Context, cfg Config) (int, error) {
+	output, err := (ExecRunner{}).Run(ctx, "sc.exe", "queryex", windowsMaintenanceServiceName(cfg))
+	if windowsServiceNotActive(output, err) || windowsServiceNotFound(output, err) {
+		return 0, errMaintenanceTunnelNotRunning
+	}
+	if err != nil {
+		return 0, fmt.Errorf("query Windows maintenance service process: %w (%s)", err, strings.TrimSpace(string(output)))
+	}
+	for _, line := range strings.Split(string(output), "\n") {
+		key, value, found := strings.Cut(strings.TrimSpace(line), ":")
+		if found && strings.EqualFold(strings.TrimSpace(key), "PID") {
+			pid, parseErr := strconv.Atoi(strings.TrimSpace(value))
+			if parseErr != nil || pid <= 0 {
+				return 0, errMaintenanceTunnelNotRunning
+			}
+			return pid, nil
+		}
+	}
+	return 0, errMaintenanceTunnelNotRunning
 }
 
 func windowsServiceNotFound(output []byte, err error) bool {

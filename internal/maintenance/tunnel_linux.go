@@ -72,6 +72,9 @@ func linuxMaintenanceDesired(cfg Config) (platform.Desired, error) {
 		if err != nil {
 			return platform.Desired{}, fmt.Errorf("resolve maintenance endpoint %q: %w", peer.Endpoint, err)
 		}
+		if endpoint == nil || endpoint.IP == nil {
+			return platform.Desired{}, fmt.Errorf("resolve maintenance endpoint %q: no IP address found", peer.Endpoint)
+		}
 		allowedIPs := make([]string, 0, len(peer.AllowedIPs))
 		for _, prefix := range peer.AllowedIPs {
 			allowedIPs = append(allowedIPs, prefix.String())

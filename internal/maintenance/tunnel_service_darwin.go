@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/peerimeter/peerimeter-agent/internal/installstate"
@@ -86,15 +87,36 @@ func statusDarwinEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) (boo
 	if err != nil {
 		return false, fmt.Errorf("read maintenance readiness marker: %w", err)
 	}
-	if strings.TrimSpace(string(ready)) != "ready" {
+	pid, err := launchdMaintenancePID(out)
+	if err != nil {
 		return false, nil
 	}
-	for _, line := range strings.Split(string(out), "\n") {
+	readyPID, err := strconv.Atoi(strings.TrimPrefix(strings.TrimSpace(string(ready)), "ready "))
+	return err == nil && readyPID == pid, nil
+}
+
+func maintenanceTunnelSupervisorPID(ctx context.Context, cfg Config) (int, error) {
+	out, err := (ExecRunner{}).Run(ctx, "/bin/launchctl", "print", "system/"+darwinMaintenanceLabel(cfg))
+	if err != nil {
+		if launchdServiceNotFound(out) {
+			return 0, errMaintenanceTunnelNotRunning
+		}
+		return 0, fmt.Errorf("query launchd maintenance helper: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return launchdMaintenancePID(out)
+}
+
+func launchdMaintenancePID(output []byte) (int, error) {
+	for _, line := range strings.Split(string(output), "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), "pid = ") {
-			return true, nil
+			pid, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "pid = ")))
+			if err != nil || pid <= 0 {
+				return 0, errors.New("launchd maintenance helper has no process ID")
+			}
+			return pid, nil
 		}
 	}
-	return false, nil
+	return 0, errMaintenanceTunnelNotRunning
 }
 
 func launchdServiceNotFound(output []byte) bool {
