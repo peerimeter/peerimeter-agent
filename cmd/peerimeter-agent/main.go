@@ -81,13 +81,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 		}()
 	}
-	dispatch := service.Dispatch
-	if isMaintenanceTunnelInvocation(args) {
-		dispatch = func(ctx context.Context, run func(context.Context) error) (bool, error) {
-			return service.DispatchNamed(ctx, windowsServiceNameForArgs(args), run)
-		}
-	}
-	handled, err := dispatch(ctx, func(ctx context.Context) error {
+	run := func(ctx context.Context) error {
 		stopWatchdog := context.AfterFunc(ctx, func() {
 			select {
 			case shutdownRequested <- struct{}{}:
@@ -99,7 +93,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return syscall.EINVAL
 		}
 		return nil
-	})
+	}
+	var handled bool
+	if isMaintenanceTunnelInvocation(args) {
+		handled, err = service.DispatchNamed(ctx, windowsServiceNameForArgs(args), run)
+	} else {
+		handled, err = service.Dispatch(ctx, run)
+	}
 	if handled {
 		if err != nil {
 			return 1
