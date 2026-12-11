@@ -226,7 +226,7 @@ func InspectPersistentKernelTunnel(ctx context.Context, interfaceName string, pr
 }
 
 func lockPersistentLinuxInterface(interfaceName string) (func(), error) {
-	directory := "/run/lock/peerimeter-agent"
+	directory := "/run/lock/peerimeter-agent-maintenance"
 	if err := os.MkdirAll(directory, 0755); err != nil {
 		return nil, fmt.Errorf("create maintenance tunnel lock directory: %w", err)
 	}

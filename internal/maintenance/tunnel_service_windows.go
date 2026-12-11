@@ -12,8 +12,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"github.com/peerimeter/peerimeter-agent/internal/installstate"
 )
 
 func startWindowsEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) error {
@@ -250,7 +248,7 @@ func stageWindowsMaintenanceExecutable(cfg Config) (string, error) {
 		return "", fmt.Errorf("verify protected Windows maintenance service directory: %w", err)
 	}
 	path := windowsMaintenanceExecutablePath(cfg)
-	if err := installstate.WritePrivate(path, data); err != nil {
+	if err := writeMaintenanceServiceFile(path, data); err != nil {
 		return "", fmt.Errorf("stage protected Windows maintenance executable: %w", err)
 	}
 	return path, nil
@@ -270,7 +268,7 @@ func stageWindowsWireGuardDLL(cfg Config) error {
 	if err := checkMaintenanceServiceDirectory(filepath.Dir(destination)); err != nil {
 		return fmt.Errorf("verify protected Windows maintenance service directory: %w", err)
 	}
-	if err := installstate.WritePrivate(destination, data); err != nil {
+	if err := writeMaintenanceServiceFile(destination, data); err != nil {
 		return fmt.Errorf("stage protected WireGuardNT DLL: %w", err)
 	}
 	return nil
