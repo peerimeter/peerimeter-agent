@@ -402,3 +402,26 @@ func TestLinuxReconcileUpdatesMTU(t *testing.T) {
 		t.Fatalf("reconciled MTU = %d, want 1380", links.link.Attrs().MTU)
 	}
 }
+
+func TestValidPersistentLinuxInterfaceName(t *testing.T) {
+	cases := []struct {
+		name  string
+		valid bool
+	}{
+		{name: "pm-agent", valid: true},
+		{name: "pm-agent_1", valid: true},
+		{name: "123456789012345", valid: true},
+		{name: "", valid: false},
+		{name: "1234567890123456", valid: false},
+		{name: "name.with.dot", valid: false},
+		{name: "name with space", valid: false},
+		{name: "túnnel", valid: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := validPersistentLinuxInterfaceName(tc.name); got != tc.valid {
+				t.Fatalf("validPersistentLinuxInterfaceName(%q) = %t, want %t", tc.name, got, tc.valid)
+			}
+		})
+	}
+}

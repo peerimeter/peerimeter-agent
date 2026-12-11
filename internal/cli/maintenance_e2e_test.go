@@ -353,10 +353,71 @@ func main() {
 			_ = os.Remove(marker)
 		}
 	case "sc":
-		if _, err := os.Stat(marker); err != nil {
-			os.Exit(1)
+		serviceName := "maintenance"
+		if len(os.Args) > 2 {
+			serviceName = os.Args[2]
 		}
-		fmt.Println("STATE              : 4  RUNNING")
+		servicePath := marker + "." + serviceName + ".service"
+		pidPath := servicePath + ".pid"
+		commandPath := servicePath + ".cmd"
+		readyPath := ""
+		switch strings.ToLower(os.Args[1]) {
+		case "create", "config":
+			for i, arg := range os.Args[3:] {
+				if strings.HasPrefix(strings.ToLower(arg), "binpath=") {
+					_, commandLine, _ := strings.Cut(arg, "=")
+					if commandLine == "" && i+4 < len(os.Args) {
+						commandLine = os.Args[i+4]
+					}
+					_ = os.WriteFile(commandPath, []byte(commandLine), 0600)
+				}
+			}
+		case "query":
+			state, err := os.ReadFile(servicePath)
+			if err != nil {
+				fmt.Println("[SC] OpenService FAILED 1060:")
+				os.Exit(1)
+			}
+			if _, markerErr := os.Stat(marker); markerErr == nil && strings.TrimSpace(string(state)) == "running" {
+				fmt.Println("STATE              : 4  RUNNING")
+			} else {
+				fmt.Println("STATE              : 1  STOPPED")
+			}
+		case "queryex":
+			state, err := os.ReadFile(servicePath)
+			if err != nil {
+				fmt.Println("[SC] OpenService FAILED 1060:")
+				os.Exit(1)
+			}
+			if strings.TrimSpace(string(state)) != "running" {
+				fmt.Println("[SC] OpenService FAILED 1062:")
+				os.Exit(1)
+			}
+			pid, _ := os.ReadFile(pidPath)
+			fmt.Printf("STATE              : 4  RUNNING\n        PID                : %s\n", strings.TrimSpace(string(pid)))
+		case "start":
+			commandLine, _ := os.ReadFile(commandPath)
+			parts := splitQuoted(string(commandLine))
+			for j := 0; j+1 < len(parts); j++ {
+				if parts[j] == "--config" {
+					readyPath = strings.TrimSuffix(parts[j+1], filepath.Ext(parts[j+1])) + ".ready"
+			}
+			}
+			pid := fmt.Sprint(os.Getpid())
+			_ = os.WriteFile(servicePath, []byte("running\n"), 0600)
+			_ = os.WriteFile(pidPath, []byte(pid), 0600)
+			if readyPath != "" {
+				_ = os.WriteFile(readyPath, []byte("ready "+pid+"\n"), 0600)
+			}
+			_ = os.WriteFile(marker, []byte("up\n"), 0600)
+		case "stop":
+			_ = os.WriteFile(servicePath, []byte("stopped\n"), 0600)
+		case "delete":
+			_ = os.Remove(servicePath)
+			_ = os.Remove(pidPath)
+			_ = os.Remove(commandPath)
+			_ = os.Remove(marker)
+		}
 	case "systemd-run":
 		for i, a := range os.Args[1:] {
 			if !strings.HasPrefix(a, "-") {
@@ -365,7 +426,28 @@ func main() {
 			}
 		}
 	case "launchctl":
-		if len(os.Args) >= 4 && os.Args[1] == "bootstrap" {
+		if len(os.Args) >= 3 && os.Args[1] == "print" {
+			label := filepath.Base(os.Args[2])
+			pidPath := filepath.Join(filepath.Dir(marker), label+".pid")
+			if _, markerErr := os.Stat(marker); markerErr == nil {
+				pid, err := os.ReadFile(pidPath)
+				if err != nil {
+					fmt.Println("Could not find service")
+					os.Exit(1)
+				}
+				fmt.Printf("pid = %s\n", strings.TrimSpace(string(pid)))
+			} else {
+				fmt.Println("Could not find service")
+				os.Exit(1)
+			}
+		} else if len(os.Args) >= 3 && os.Args[1] == "bootout" {
+			label := filepath.Base(os.Args[2])
+			pidPath := filepath.Join(filepath.Dir(marker), label+".pid")
+			if _, err := os.Stat(pidPath); err == nil {
+				_ = os.Remove(pidPath)
+				_ = os.Remove(marker)
+			}
+		} else if len(os.Args) >= 4 && os.Args[1] == "bootstrap" {
 			data, err := os.ReadFile(os.Args[3])
 			if err != nil {
 				os.Exit(1)
@@ -375,7 +457,26 @@ func main() {
 				os.Exit(1)
 			}
 			if len(doc.Dict.Strings) > 0 {
-				spawn(doc.Dict.Strings[0], doc.Dict.Strings[1:])
+				configPath := ""
+				isTunnelHelper := false
+				for i, arg := range doc.Dict.Strings {
+					if arg == "run-tunnel" {
+						isTunnelHelper = true
+					}
+					if arg == "--config" && i+1 < len(doc.Dict.Strings) {
+						configPath = doc.Dict.Strings[i+1]
+					}
+				}
+				if !isTunnelHelper {
+					spawn(doc.Dict.Strings[0], doc.Dict.Strings[1:])
+				} else {
+					pid := fmt.Sprint(os.Getpid())
+					readyPath := strings.TrimSuffix(configPath, filepath.Ext(configPath)) + ".ready"
+					_ = os.WriteFile(readyPath, []byte("ready "+pid+"\n"), 0600)
+					label := filepath.Base(strings.TrimSuffix(os.Args[3], filepath.Ext(os.Args[3])))
+					_ = os.WriteFile(filepath.Join(filepath.Dir(marker), label+".pid"), []byte(pid), 0600)
+					_ = os.WriteFile(marker, []byte("up\n"), 0600)
+				}
 			}
 		}
 	case "schtasks":
@@ -458,4 +559,8 @@ func splitQuoted(s string) []string {
 			t.Fatal(err)
 		}
 	}
+}
+
+func TestBuildMaintenanceShims(t *testing.T) {
+	buildMaintenanceShims(t, t.TempDir())
 }

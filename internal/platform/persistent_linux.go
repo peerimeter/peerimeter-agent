@@ -27,7 +27,11 @@ func StartPersistentKernelTunnel(ctx context.Context, desired Desired) error {
 	if err := validatePersistentLinuxIdentity(desired.InterfaceName, desired.PrivateKey, desired.OwnershipToken); err != nil {
 		return err
 	}
-	if err := validateLinuxDesired(desired); err != nil {
+	validationDesired := desired
+	if validationDesired.Config.Interface.ListenPort == 0 {
+		validationDesired.Config.Interface.ListenPort = 1
+	}
+	if err := validateLinuxDesired(validationDesired); err != nil {
 		return err
 	}
 	unlock, err := lockPersistentLinuxInterface(desired.InterfaceName)
@@ -39,26 +43,98 @@ func StartPersistentKernelTunnel(ctx context.Context, desired Desired) error {
 	if err != nil {
 		return err
 	}
-	existing, err := links.LinkByName(desired.InterfaceName)
-	if err == nil {
+	existing, lookupErr := links.LinkByName(desired.InterfaceName)
+	if lookupErr == nil {
 		if err := adoptPersistentLinuxLink(existing, desired, links); err != nil {
 			links.Close()
 			return err
 		}
-		if existing.Attrs().Flags&net.FlagUp != 0 {
+		if desired.Config.Interface.ListenPort == 0 {
+			wg, err := wgctrl.New()
+			if err != nil {
+				links.Close()
+				return fmt.Errorf("open Linux WireGuard control to preserve maintenance listen port: %w", err)
+			}
+			device, deviceErr := wg.Device(desired.InterfaceName)
+			closeErr := wg.Close()
+			if deviceErr != nil || closeErr != nil {
+				links.Close()
+				if deviceErr != nil {
+					return errors.Join(fmt.Errorf("read existing maintenance listen port: %w", deviceErr), closeErr)
+				}
+				return fmt.Errorf("close Linux WireGuard control after reading maintenance listen port: %w", closeErr)
+			}
+			desired.Config.Interface.ListenPort = int(device.ListenPort)
+		}
+	} else {
+		var notFound netlink.LinkNotFoundError
+		if !errors.As(lookupErr, &notFound) {
 			links.Close()
-			return nil
+			return fmt.Errorf("inspect maintenance interface: %w", lookupErr)
+		}
+	}
+	if desired.Config.Interface.ListenPort == 0 {
+		port, err := reservePersistentLinuxPort()
+		if err != nil {
+			links.Close()
+			return err
+		}
+		desired.Config.Interface.ListenPort = port
+	}
+	if err := validateLinuxDesired(desired); err != nil {
+		links.Close()
+		return err
+	}
+	if lookupErr == nil && existing.Attrs().Flags&net.FlagUp == 0 {
+		if _, _, err := planLinuxNetwork(links, existing, desired); err != nil {
+			links.Close()
+			return err
 		}
 		if err := links.LinkDel(existing); err != nil {
 			links.Close()
 			return fmt.Errorf("remove stopped maintenance interface before restart: %w", err)
 		}
-	} else {
-		var notFound netlink.LinkNotFoundError
-		if !errors.As(err, &notFound) {
+		lookupErr = netlink.LinkNotFoundError{}
+	}
+	if lookupErr == nil {
+		wg, err := wgctrl.New()
+		if err != nil {
 			links.Close()
-			return fmt.Errorf("inspect maintenance interface: %w", err)
+			return fmt.Errorf("open Linux WireGuard control for maintenance reconciliation: %w", err)
 		}
+		session := &linuxSession{
+			links: links,
+			wg:    wg,
+			link:  existing,
+			desired: Desired{
+				InterfaceName:  desired.InterfaceName,
+				OwnershipToken: desired.OwnershipToken,
+			},
+		}
+		if _, _, err := planLinuxNetwork(links, existing, desired); err != nil {
+			_ = wg.Close()
+			links.Close()
+			return err
+		}
+		wasUp := existing.Attrs().Flags&net.FlagUp != 0
+		if err := session.reconcileLocked(ctx, desired); err != nil {
+			_ = wg.Close()
+			links.Close()
+			return fmt.Errorf("reconcile running maintenance interface: %w", err)
+		}
+		if !wasUp {
+			if err := links.LinkSetUp(existing); err != nil {
+				_ = wg.Close()
+				links.Close()
+				return fmt.Errorf("bring reconciled maintenance interface up: %w", err)
+			}
+		}
+		if err := wg.Close(); err != nil {
+			links.Close()
+			return fmt.Errorf("close Linux WireGuard control after maintenance reconciliation: %w", err)
+		}
+		links.Close()
+		return nil
 	}
 
 	session, err := startLinux(ctx, desired, links, func() (linuxWG, error) { return wgctrl.New() })
@@ -72,6 +148,18 @@ func StartPersistentKernelTunnel(ctx context.Context, desired Desired) error {
 		return errors.Join(err, session.Close(cleanupCtx))
 	}
 	return nil
+}
+
+func reservePersistentLinuxPort() (int, error) {
+	listener, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4zero})
+	if err != nil {
+		return 0, fmt.Errorf("reserve maintenance UDP port: %w", err)
+	}
+	port := listener.LocalAddr().(*net.UDPAddr).Port
+	if err := listener.Close(); err != nil {
+		return 0, fmt.Errorf("release temporary maintenance UDP socket: %w", err)
+	}
+	return port, nil
 }
 
 // StopPersistentKernelTunnel removes only the kernel interface matching the
@@ -158,7 +246,7 @@ func lockPersistentLinuxInterface(interfaceName string) (func(), error) {
 }
 
 func validatePersistentLinuxIdentity(interfaceName string, privateKey [32]byte, ownershipToken string) error {
-	if len(interfaceName) > 15 || !config.ValidIdentifier(interfaceName) {
+	if !validPersistentLinuxInterfaceName(interfaceName) {
 		return errors.New("invalid persistent Linux interface name")
 	}
 	ownerBytes, err := hex.DecodeString(ownershipToken)
@@ -169,6 +257,19 @@ func validatePersistentLinuxIdentity(interfaceName string, privateKey [32]byte, 
 		return errors.New("WireGuard private key is required")
 	}
 	return nil
+}
+
+func validPersistentLinuxInterfaceName(name string) bool {
+	if len(name) == 0 || len(name) > 15 {
+		return false
+	}
+	for _, char := range name {
+		if !((char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') ||
+			(char >= '0' && char <= '9') || char == '-' || char == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 func openPersistentLinuxLinks() (*netlink.Handle, error) {

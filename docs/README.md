@@ -273,6 +273,11 @@ The maintenance tunnel uses the agent's embedded WireGuard implementation on all
 
 On macOS and Windows, the OS-managed helper is started by `maintenance start` and stopped by `maintenance stop`. The hidden `maintenance run-tunnel` command is reserved for launchd and the Windows Service Control Manager. A private config copy is stored under `maintenance-services` in the platform's Peerimeter state directory so the privileged helper does not read a user-writable source file.
 
+Before upgrading from an older agent that started maintenance tunnels with
+`wg-quick` on macOS or the `WireGuardTunnel$<interface>` service on Windows,
+stop that tunnel with the older agent's `maintenance stop --config <path>`.
+The embedded helpers do not adopt those legacy macOS and Windows services.
+
 For a managed node, configure at least one maintenance peer in the Service and
 run `pma sync` first. Sync writes the generated `pm-support.conf` under that
 network's existing `managed/<network-id>` state directory alongside its other

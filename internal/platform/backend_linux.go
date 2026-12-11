@@ -366,13 +366,6 @@ func (s *linuxSession) reconcileLocked(ctx context.Context, d Desired) error {
 	if _, err := s.ownedLink(); err != nil {
 		return err
 	}
-	nextMTU := EffectiveMTU(d.Config.Interface.MTU)
-	if nextMTU != EffectiveMTU(s.desired.Config.Interface.MTU) {
-		if err := s.links.LinkSetMTU(s.link, nextMTU); err != nil {
-			return fmt.Errorf("update Linux interface MTU: %w", err)
-		}
-		s.link.Attrs().MTU = nextMTU
-	}
 	addrs, routes, err := planLinuxNetwork(s.links, s.link, d)
 	if err != nil {
 		return err
@@ -386,10 +379,25 @@ func (s *linuxSession) reconcileLocked(ctx context.Context, d Desired) error {
 		}
 		change = linuxWGDiff(s.desired, d, before)
 	}
-	var undo undoStack
 	currentAddrs, err := s.links.AddrList(s.link, netlink.FAMILY_ALL)
 	if err != nil {
 		return err
+	}
+	var undo undoStack
+	nextMTU := EffectiveMTU(d.Config.Interface.MTU)
+	previousMTU := s.link.Attrs().MTU
+	if nextMTU != previousMTU {
+		if err := s.links.LinkSetMTU(s.link, nextMTU); err != nil {
+			return fmt.Errorf("update Linux interface MTU: %w", err)
+		}
+		s.link.Attrs().MTU = nextMTU
+		undo.push(func() error {
+			if err := s.links.LinkSetMTU(s.link, previousMTU); err != nil {
+				return fmt.Errorf("restore Linux interface MTU: %w", err)
+			}
+			s.link.Attrs().MTU = previousMTU
+			return nil
+		})
 	}
 	addrPresent := map[string]bool{}
 	for _, a := range currentAddrs {

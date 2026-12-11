@@ -92,24 +92,55 @@ func stopWindowsEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) error
 	if err != nil {
 		return fmt.Errorf("query Windows maintenance service: %w (%s)", err, strings.TrimSpace(string(output)))
 	}
-	if strings.Contains(string(output), "STOP_PENDING") {
-		if err := waitWindowsMaintenanceServiceStopped(ctx, runner, serviceName); err != nil {
-			return err
-		}
-	} else if strings.Contains(string(output), "RUNNING") || strings.Contains(string(output), "START_PENDING") {
-		output, err = runner.Run(ctx, "sc.exe", "stop", serviceName)
-		if err != nil && !windowsServiceNotActive(output, err) {
-			return fmt.Errorf("stop Windows maintenance service: %w (%s)", err, strings.TrimSpace(string(output)))
-		}
-		if err := waitWindowsMaintenanceServiceStopped(ctx, runner, serviceName); err != nil {
-			return err
-		}
+	if err := stopWindowsMaintenanceService(ctx, runner, serviceName); err != nil {
+		return err
 	}
 	output, err = runner.Run(ctx, "sc.exe", "delete", serviceName)
 	if err != nil && !windowsServiceNotFound(output, err) {
 		return fmt.Errorf("remove Windows maintenance service: %w (%s)", err, strings.TrimSpace(string(output)))
 	}
 	return removeWindowsMaintenanceFiles(cfg)
+}
+
+func windowsServiceCannotAcceptControl(output []byte, err error) bool {
+	return err != nil && (strings.Contains(string(output), "1061") || strings.Contains(strings.ToLower(string(output)), "cannot accept control"))
+}
+
+func stopWindowsMaintenanceService(ctx context.Context, runner Runner, serviceName string) error {
+	timer := time.NewTimer(45 * time.Second)
+	defer timer.Stop()
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		output, err := runner.Run(ctx, "sc.exe", "query", serviceName)
+		if windowsServiceNotFound(output, err) || windowsServiceNotActive(output, err) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("query Windows maintenance service while stopping: %w (%s)", err, strings.TrimSpace(string(output)))
+		}
+		switch {
+		case strings.Contains(string(output), "STOPPED"):
+			return nil
+		case strings.Contains(string(output), "STOP_PENDING"):
+			return waitWindowsMaintenanceServiceStopped(ctx, runner, serviceName)
+		case strings.Contains(string(output), "RUNNING"):
+			output, err = runner.Run(ctx, "sc.exe", "stop", serviceName)
+			if err != nil && !windowsServiceNotActive(output, err) && !windowsServiceCannotAcceptControl(output, err) {
+				return fmt.Errorf("stop Windows maintenance service: %w (%s)", err, strings.TrimSpace(string(output)))
+			}
+		case strings.Contains(string(output), "START_PENDING"):
+			// The service cannot accept a stop yet. Requery until it reaches a
+			// state where the stop control can be accepted.
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return errors.New("timed out waiting for Windows maintenance service to stop")
+		case <-ticker.C:
+		}
+	}
 }
 
 func statusWindowsEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) (bool, error) {

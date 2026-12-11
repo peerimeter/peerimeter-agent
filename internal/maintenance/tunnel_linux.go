@@ -44,13 +44,6 @@ func linuxMaintenanceDesired(cfg Config) (platform.Desired, error) {
 	if err != nil {
 		return platform.Desired{}, err
 	}
-	listenPort := int(cfg.ListenPort)
-	if listenPort == 0 {
-		listenPort, err = reserveEphemeralMaintenancePort()
-		if err != nil {
-			return platform.Desired{}, err
-		}
-	}
 	desired := config.Config{
 		Version: 1,
 		Mode:    "static",
@@ -58,7 +51,7 @@ func linuxMaintenanceDesired(cfg Config) (platform.Desired, error) {
 		Interface: config.Interface{
 			PrivateKeyFile: cfg.Path,
 			Address:        make([]string, 0, len(cfg.Addresses)),
-			ListenPort:     listenPort,
+			ListenPort:     int(cfg.ListenPort),
 			Name:           cfg.InterfaceName,
 			MTU:            cfg.MTU,
 		},
@@ -102,18 +95,7 @@ func linuxMaintenanceIdentity(cfg Config) ([32]byte, string, error) {
 	privateKey := [32]byte(key)
 	hash := sha256.New()
 	_, _ = hash.Write([]byte("peerimeter-maintenance-interface:"))
-	_, _ = hash.Write(key.PublicKey().Bytes())
+	publicKey := key.PublicKey()
+	_, _ = hash.Write(publicKey[:])
 	return privateKey, hex.EncodeToString(hash.Sum(nil)), nil
-}
-
-func reserveEphemeralMaintenancePort() (int, error) {
-	listener, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4zero})
-	if err != nil {
-		return 0, fmt.Errorf("reserve Linux maintenance UDP port: %w", err)
-	}
-	port := listener.LocalAddr().(*net.UDPAddr).Port
-	if err := listener.Close(); err != nil {
-		return 0, fmt.Errorf("release temporary Linux maintenance UDP socket: %w", err)
-	}
-	return port, nil
 }
