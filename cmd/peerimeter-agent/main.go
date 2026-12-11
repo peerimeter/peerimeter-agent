@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -85,7 +86,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if windowsService && !isMaintenanceTunnelInvocation(args) {
 			serviceLog, err := logging.OpenDaemonLog()
 			if err != nil {
-				return err
+				return fmt.Errorf("open Windows service startup log: %w", err)
 			}
 			stderr = io.MultiWriter(stderr, serviceLog)
 			handler, err := logging.NewHandler(settings.LogFormat, stderr)
@@ -104,6 +105,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if exitCode := cli.ExecuteWithEnvironment(ctx, args, stdout, stderr, settings); exitCode != 0 {
 			if windowsService {
 				slog.Error("Windows service command failed", "exit_code", exitCode)
+				return fmt.Errorf("Windows service command exited with status %d", exitCode)
 			}
 			return syscall.EINVAL
 		}
