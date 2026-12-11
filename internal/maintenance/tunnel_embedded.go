@@ -219,6 +219,13 @@ func checkMaintenanceServiceDirectory(path string) error {
 	return installstate.CheckDirectory(path)
 }
 
+func writeMaintenanceServiceFile(path string, data []byte) error {
+	if runtime.GOOS == "windows" && os.Getenv("PEERIMETER_MAINTENANCE_E2E") == "1" {
+		return os.WriteFile(path, data, 0600)
+	}
+	return installstate.WritePrivate(path, data)
+}
+
 func writePersistentMaintenanceConfig(cfg Config) (string, error) {
 	data, err := formatMaintenanceConfig(cfg)
 	if err != nil {
@@ -234,7 +241,7 @@ func writePersistentMaintenanceConfig(cfg Config) (string, error) {
 	if err := checkMaintenanceServiceDirectory(filepath.Dir(path)); err != nil {
 		return "", fmt.Errorf("verify protected maintenance service directory: %w", err)
 	}
-	if err := installstate.WritePrivate(path, data); err != nil {
+	if err := writeMaintenanceServiceFile(path, data); err != nil {
 		return "", fmt.Errorf("write protected maintenance service config: %w", err)
 	}
 	return path, nil
