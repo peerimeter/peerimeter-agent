@@ -643,7 +643,7 @@ func TestServiceActionConsoleOutputUsesCompleteSentences(t *testing.T) {
 func TestSTUNConsoleAndJSON(t *testing.T) {
 	previous := probeSTUN
 	defer func() { probeSTUN = previous }()
-	probeSTUN = func(port int, server string) (stunprobe.Result, error) {
+	probeSTUN = func(_ context.Context, port int, server string) (stunprobe.Result, error) {
 		return stunprobe.Result{Server: server, LocalAddress: "0.0.0.0:51820", MappedAddress: "203.0.113.1:62000"}, nil
 	}
 	for _, machine := range []bool{false, true} {

@@ -203,14 +203,14 @@ func TestSTUNFailureMessagesExplainLANFallbackAndNATLimit(t *testing.T) {
 	}
 	previous := probeSTUN
 	defer func() { probeSTUN = previous }()
-	probeSTUN = func(int, string) (stunprobe.Result, error) {
+	probeSTUN = func(_ context.Context, _ int, _ string) (stunprobe.Result, error) {
 		return stunprobe.Result{}, errors.New("udp timeout")
 	}
 	code, _, stderr := invoke(t, "stun", "--json")
 	if code == 0 || !strings.Contains(stderr, "does not guarantee NAT traversal") || !strings.Contains(stderr, "udp timeout") {
 		t.Fatalf("stun failure = %d %q", code, stderr)
 	}
-	probeSTUN = func(int, string) (stunprobe.Result, error) {
+	probeSTUN = func(_ context.Context, _ int, _ string) (stunprobe.Result, error) {
 		return stunprobe.Result{}, context.Canceled
 	}
 	code, _, stderr = invoke(t, "stun", "--json")
