@@ -115,7 +115,7 @@ func TestRunManagedConfigsRequiresNetworkForInterfaceOverride(t *testing.T) {
 	}
 }
 
-func TestAllocateListenPortPreservesExistingAndFindsNextFree(t *testing.T) {
+func TestAllocateListenPortPreservesExistingAndFindsRandomFreePort(t *testing.T) {
 	root := t.TempDir()
 	layout := paths.Layout{ConfigDir: filepath.Join(root, "config"), StateDir: filepath.Join(root, "state"), RuntimeDir: filepath.Join(root, "runtime")}
 	if err := os.MkdirAll(layout.ConfigDir, 0700); err != nil {
@@ -124,8 +124,8 @@ func TestAllocateListenPortPreservesExistingAndFindsNextFree(t *testing.T) {
 	writeManagedConfigFixture(t, layout, "network-a", 51820, []string{configAddress(0)})
 	writeManagedConfigFixture(t, layout, "network-b", 51821, []string{configAddress(1)})
 	port, err := allocateListenPort(layout.ConfigDir, layout.StateDir, "network-c")
-	if err != nil || port != 51822 {
-		t.Fatalf("allocateListenPort() = %d, %v; want 51822", port, err)
+	if err != nil || port == 0 || port == 51820 || port == 51821 {
+		t.Fatalf("allocateListenPort() = %d, %v; want an unassigned random port", port, err)
 	}
 	port, err = allocateListenPort(layout.ConfigDir, layout.StateDir, "network-a")
 	if err != nil || port != 51820 {

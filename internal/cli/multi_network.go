@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -52,8 +53,7 @@ func (e configFilenameMismatchError) Error() string {
 }
 
 const (
-	defaultWireGuardPortStart = 51820
-	maxUDPPort                = 65535
+	maxUDPPort = 65535
 )
 
 var errListenPortAssigned = errors.New("WireGuard listen port is already assigned")
@@ -1008,12 +1008,20 @@ func allocateListenPort(configDir, stateDir, networkID string) (int, error) {
 	if existingPort != 0 {
 		return existingPort, nil
 	}
-	for port := defaultWireGuardPortStart; port <= maxUDPPort; port++ {
+	for range 32 {
+		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero})
+		if err != nil {
+			return 0, fmt.Errorf("allocate random WireGuard listen port: %w", err)
+		}
+		port := conn.LocalAddr().(*net.UDPAddr).Port
+		if err := conn.Close(); err != nil {
+			return 0, fmt.Errorf("release temporary WireGuard UDP port: %w", err)
+		}
 		if _, used := usedPorts[port]; !used {
 			return port, nil
 		}
 	}
-	return 0, errors.New("no available WireGuard listen port remains")
+	return 0, errors.New("could not select an unassigned random WireGuard listen port")
 }
 
 func ensureListenPortAvailable(configDir, stateDir, networkID string, port int) error {

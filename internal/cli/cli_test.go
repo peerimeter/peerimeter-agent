@@ -662,11 +662,6 @@ func TestSTUNConsoleAndJSON(t *testing.T) {
 			t.Fatal(out)
 		}
 	}
-	m := stunModel{}
-	next, cmd := m.Update(stunResultMsg{result: stunprobe.Result{MappedAddress: "203.0.113.1:62000"}})
-	if !next.(stunModel).done || cmd == nil {
-		t.Fatal("STUN completion did not exit UI")
-	}
 }
 
 func TestDebugIncludesResourceDetailsOnPermissionError(t *testing.T) {

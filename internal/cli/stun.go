@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/peerimeter/peerimeter-agent/internal/presentation"
-	"github.com/peerimeter/peerimeter-agent/internal/stunprobe"
 	"strconv"
 
+	"github.com/peerimeter/peerimeter-agent/internal/presentation"
+	"github.com/peerimeter/peerimeter-agent/internal/stunprobe"
 	"github.com/spf13/cobra"
 )
+
+var probeSTUN = stunprobe.Probe
 
 func newStunCommand(app *application) *cobra.Command {
 	var server string
@@ -31,14 +33,8 @@ func newStunCommand(app *application) *cobra.Command {
 			}
 			return nil
 		},
-		RunE: app.handle(func(cmd *cobra.Command) error {
-			var result stunprobe.Result
-			var err error
-			if app.jsonOutput {
-				result, err = probeSTUN(port, server)
-			} else {
-				result, err = runSTUN(cmd.Context(), app.out, port, server)
-			}
+		RunE: app.handle(func(_ *cobra.Command) error {
+			result, err := probeSTUN(port, server)
 			if err != nil {
 				if errors.Is(err, context.Canceled) {
 					return err
