@@ -73,7 +73,8 @@ jobs:
           PEERIMETER_MAINTENANCE_E2E: '1'
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
-            sudo -E go test ./internal/cli -run '^TestMaintenanceBinaryEndToEnd$' -count=1
+            go_binary="$(command -v go)"
+            sudo -E env "PATH=$PATH" "GOTOOLCHAIN=$GOTOOLCHAIN" "$go_binary" test ./internal/cli -run '^TestMaintenanceBinaryEndToEnd$' -count=1
           else
             go test ./internal/cli -run '^TestMaintenanceBinaryEndToEnd$' -count=1
           fi
