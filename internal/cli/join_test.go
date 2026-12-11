@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -208,5 +209,19 @@ func TestSTUNFailureMessagesExplainLANFallbackAndNATLimit(t *testing.T) {
 	code, _, stderr := invoke(t, "stun", "--json")
 	if code == 0 || !strings.Contains(stderr, "does not guarantee NAT traversal") || !strings.Contains(stderr, "udp timeout") {
 		t.Fatalf("stun failure = %d %q", code, stderr)
+	}
+	probeSTUN = func(int, string) (stunprobe.Result, error) {
+		return stunprobe.Result{}, context.Canceled
+	}
+	code, _, stderr = invoke(t, "stun", "--json")
+	if code == 0 || strings.Contains(stderr, "check outbound UDP connectivity") {
+		t.Fatalf("canceled stun should not report network advice: %d %q", code, stderr)
+	}
+}
+
+func TestJoinRejectsExplicitWhitespaceTokenWithoutBrowserFallback(t *testing.T) {
+	code, _, stderr := invoke(t, "join", "--token", " ", "--api-url", "https://api.example")
+	if code == 0 || !strings.Contains(stderr, "explicit --token cannot be empty") {
+		t.Fatalf("join with whitespace --token = %d %q", code, stderr)
 	}
 }

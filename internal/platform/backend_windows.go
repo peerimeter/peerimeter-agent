@@ -628,7 +628,7 @@ func windowsCollisionCheck(d Desired, own winipcfg.LUID) error {
 		address := netip.MustParsePrefix(raw).Addr()
 		for i := range addresses {
 			if addresses[i].InterfaceLUID != own && addresses[i].Address.Addr() == address {
-				message := fmt.Errorf("static tunnel address %s is already assigned to another Windows interface; choose a different tunnel address", address)
+				message := fmt.Errorf("tunnel address %s is already assigned to another Windows interface; resolve the conflicting interface or request a service-side reassignment for managed networks (for static configs, choose a different tunnel address)", address)
 				resource := fmt.Sprintf("Windows interface LUID %d", addresses[i].InterfaceLUID)
 				return diagnostic.WithResource(message, resource, "operation=inspect; conflict=address; address="+address.String())
 			}

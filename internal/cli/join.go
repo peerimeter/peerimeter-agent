@@ -157,7 +157,7 @@ func newJoinCommand(app *application) *cobra.Command {
 	var dirs paths.Options
 	cmd := &cobra.Command{Use: "join", Short: "Register this agent with a service-managed network", Args: noArguments, RunE: app.handleResponse(func(cmd *cobra.Command) error {
 		tokenFileSet := cmd.Flags().Changed("token-file")
-		if cmd.Flags().Changed("token") && token == "" {
+		if cmd.Flags().Changed("token") && strings.TrimSpace(token) == "" {
 			return errors.New("explicit --token cannot be empty")
 		}
 		if token != "" && tokenFileSet {
@@ -218,6 +218,9 @@ func runJoin(ctx context.Context, app *application, opts joinOptions) error {
 	token, err := readJoinToken(opts.token, opts.tokenFile, app.in)
 	if err != nil {
 		if errors.Is(err, errEmptyJoinToken) {
+			if opts.token != "" {
+				return errors.New("explicit --token cannot be empty")
+			}
 			if opts.tokenFileSet {
 				return errors.New("explicit join token file is empty")
 			}
