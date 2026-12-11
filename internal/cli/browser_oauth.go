@@ -223,7 +223,6 @@ func runBrowserJoin(ctx context.Context, app *application, options joinOptions) 
 			return credentialExchangeRecoveryError(err)
 		}
 		joinOptions := options
-		joinOptions.listenPortSet = false
 		allBundles = append(allBundles, bundle)
 		allOptions = append(allOptions, joinOptions)
 	}

@@ -508,9 +508,9 @@ does not include response details; `--debug` adds the sanitized service URL,
 request method, status, or transport failure category without printing the
 token or 401 response body.
 Without `--node-id`, the node ID defaults to the machine hostname; without
-`--listen-port`, the first network gets port 51820 and later networks get the
-next unused port starting at 51820. Rejoining a network preserves its current
-port unless `--listen-port` is supplied. Changing either on a later Join
+`--listen-port`, a new network gets a free UDP port selected by the operating
+system. Rejoining a network preserves its current port unless `--listen-port`
+is supplied. Changing either on a later Join
 can register a different node or update the peer port. The shared token remains
 stored after the command exits. If a `run` process is active, restart it after
 changing `--node-id` or `--listen-port`; a running process keeps its loaded
@@ -1094,7 +1094,6 @@ it does not change the agent's normal stdout output. `PEERIMETER_LOG_FORMAT`
 controls diagnostic logs unless `--json` is supplied. Config files use YAML; the
 local control protocol remains JSON.
 
-STUN uses a Bubble Tea progress indicator in an interactive terminal and prints
-a table containing the STUN server, local address and mapped address on completion.
-Press `q`, Escape or Ctrl+C to cancel. Redirected output and `TERM=dumb` use a
-plain table without terminal control sequences; `stun --json` skips the UI.
+STUN runs as a one-shot probe and prints its result table when complete. It does
+not open an interactive progress screen; `stun --json` prints the same result as
+machine-readable JSON.
