@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/eventlog"
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
@@ -367,6 +368,7 @@ func (h windowsHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, s
 		case err := <-done:
 			if err != nil {
 				slog.Error("Windows service agent stopped", "error", err)
+				writeWindowsServiceFailureEvent(err)
 				return true, 1
 			}
 			return false, 0
@@ -404,6 +406,18 @@ func (h windowsHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, s
 			slog.Error("Peerimeter Agent service cleanup exceeded 40 seconds; a tunnel may remain active; check 'peerimeter-agent status'")
 			return true, 2
 		}
+	}
+}
+
+func writeWindowsServiceFailureEvent(err error) {
+	logger, logErr := eventlog.Open(windowsServiceName)
+	if logErr != nil {
+		slog.Error("could not open Windows service event log", "error", logErr, "service_error", err)
+		return
+	}
+	defer logger.Close()
+	if logErr := logger.Error(1, err.Error()); logErr != nil {
+		slog.Error("could not write Windows service failure event", "error", logErr, "service_error", err)
 	}
 }
 
