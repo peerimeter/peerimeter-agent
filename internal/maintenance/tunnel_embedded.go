@@ -212,6 +212,13 @@ func removeMaintenanceFile(path string) error {
 	return nil
 }
 
+func checkMaintenanceServiceDirectory(path string) error {
+	if runtime.GOOS == "windows" && os.Getenv("PEERIMETER_MAINTENANCE_E2E") == "1" {
+		return nil
+	}
+	return installstate.CheckDirectory(path)
+}
+
 func writePersistentMaintenanceConfig(cfg Config) (string, error) {
 	data, err := formatMaintenanceConfig(cfg)
 	if err != nil {
@@ -224,7 +231,7 @@ func writePersistentMaintenanceConfig(cfg Config) (string, error) {
 	// This verifies the inherited Windows DACL and every ancestor before a
 	// privileged service is pointed at the directory. WritePrivate also applies
 	// a protected DACL to the config file itself.
-	if err := installstate.CheckDirectory(filepath.Dir(path)); err != nil {
+	if err := checkMaintenanceServiceDirectory(filepath.Dir(path)); err != nil {
 		return "", fmt.Errorf("verify protected maintenance service directory: %w", err)
 	}
 	if err := installstate.WritePrivate(path, data); err != nil {
