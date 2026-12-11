@@ -564,7 +564,7 @@ peers:
 
     # Windows may finish releasing WireGuardNT resources after the adapter is
     # gone from the network stack; let that teardown settle before SCM starts it.
-    Start-Sleep -Seconds 3
+    Start-Sleep -Seconds 15
     Invoke-Agent -CommandArgs @('service','install','--config',$configPath,'--state-dir',$serviceState,'--operator',$operatorSID) | Out-Null
     $serviceInstalled = $true
     Invoke-Agent -CommandArgs @('service','start') | Out-Null
