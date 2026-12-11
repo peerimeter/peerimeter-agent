@@ -93,7 +93,7 @@ func newRunCommand(app *application) *cobra.Command {
 }
 
 func runForeground(cmd *cobra.Command, app *application, opts daemonOptions) error {
-	restoreLogger, err := withJSONStderrLogger(app.jsonOutput)
+	restoreLogger, err := withDaemonLoggerLevel(app.jsonOutput, app.debug, os.Stderr)
 	if err != nil {
 		return err
 	}

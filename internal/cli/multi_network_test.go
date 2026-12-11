@@ -270,7 +270,7 @@ func TestDiscoverManagedConfigsReportsActionableFileRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := discoverManagedConfigs(layout)
-	if err == nil || !strings.Contains(err.Error(), "network-a.yaml") || !strings.Contains(err.Error(), "peerimeter-agent sync --network-id network-a") || !strings.Contains(err.Error(), "peerimeter-agent leave network-a --local-only") {
+	if err == nil || !strings.Contains(err.Error(), "network-a.yaml") || !strings.Contains(err.Error(), "peerimeter-agent sync --network-id network-a") || !strings.Contains(err.Error(), "peerimeter-agent leave network-a --local-only") || !strings.Contains(err.Error(), "--config-dir") {
 		t.Fatalf("missing registered network error = %v", err)
 	}
 
