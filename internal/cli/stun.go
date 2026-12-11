@@ -12,7 +12,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var probeSTUN = stunprobe.Probe
+var probeSTUN = stunprobe.ProbeContext
 
 func newStunCommand(app *application) *cobra.Command {
 	var server string
@@ -33,8 +33,8 @@ func newStunCommand(app *application) *cobra.Command {
 			}
 			return nil
 		},
-		RunE: app.handle(func(_ *cobra.Command) error {
-			result, err := probeSTUN(port, server)
+		RunE: app.handle(func(cmd *cobra.Command) error {
+			result, err := probeSTUN(cmd.Context(), port, server)
 			if err != nil {
 				if errors.Is(err, context.Canceled) {
 					return err
