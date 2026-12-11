@@ -672,6 +672,11 @@ peers:
         $path = Join-Path $dir $name
         if (Test-Path -LiteralPath $path) { Get-Content -LiteralPath $path -Tail 20 }
     }
+    $serviceLog = Join-Path (Join-Path $env:ProgramData 'Peerimeter\Logs') 'peerimeter-agent.log'
+    if (Test-Path -LiteralPath $serviceLog) {
+        Write-Output "Recent Windows service log entries: $serviceLog"
+        Get-Content -LiteralPath $serviceLog -Tail 80
+    }
     throw
 } finally {
     $machineEnvironment = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment',$true)
