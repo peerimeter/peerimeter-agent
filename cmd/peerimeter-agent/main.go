@@ -101,7 +101,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 		})
 		defer stopWatchdog()
-		if cli.ExecuteWithEnvironment(ctx, args, stdout, stderr, settings) != 0 {
+		if exitCode := cli.ExecuteWithEnvironment(ctx, args, stdout, stderr, settings); exitCode != 0 {
+			if windowsService {
+				slog.Error("Windows service command failed", "exit_code", exitCode)
+			}
 			return syscall.EINVAL
 		}
 		return nil
