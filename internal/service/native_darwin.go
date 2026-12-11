@@ -24,7 +24,10 @@ const darwinServicePlist = "/Library/LaunchDaemons/" + darwinServiceLabel + ".pl
 
 // Dispatch is needed only by Windows SCM. launchd executes foreground run.
 func Dispatch(context.Context, func(context.Context) error) (bool, error) { return false, nil }
-func nativeSecureFiles(paths ...string) error                             { return nil }
+func DispatchNamed(context.Context, string, func(context.Context) error) (bool, error) {
+	return false, nil
+}
+func nativeSecureFiles(paths ...string) error { return nil }
 
 // IsNativeServiceProcess detects this launchd job, including older plists.
 func IsNativeServiceProcess() bool {

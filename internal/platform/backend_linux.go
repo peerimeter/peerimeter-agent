@@ -248,8 +248,8 @@ func startLinux(ctx context.Context, d Desired, links linuxLinks, openWG func() 
 		return nil, err
 	}
 	if existing, err := links.LinkByName(d.InterfaceName); err == nil {
-		// The caller holds the protected state lock. Only a persisted random token,
-		// never a network label or interface name, permits recovering its stale device.
+		// Reuse is gated by a stable ownership token, never a network label or
+		// interface name. The maintenance manager also verifies the device key.
 		if d.OwnershipToken == "" || existing.Type() != "wireguard" || existing.Attrs().Alias != "peerimeter:"+d.OwnershipToken {
 			return nil, diagnostic.WithResource(errors.New("the existing Linux interface could not be verified as owned by this network; stop the other network or choose a different interface name"), d.InterfaceName, "operation=inspect; reason=ownership_unverified")
 		}
@@ -837,6 +837,31 @@ func (s *linuxSession) Close(context.Context) error {
 	defer s.mu.Unlock()
 	return s.closeLocked()
 }
+
+func (s *linuxSession) detachPersistent(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errors.New("Linux WireGuard session is closed")
+	}
+	if s.device != nil {
+		return errors.New("only kernel WireGuard sessions can be detached")
+	}
+	if err := s.checkRunning(ctx); err != nil {
+		return err
+	}
+	if s.wg != nil {
+		if err := s.wg.Close(); err != nil {
+			return err
+		}
+		s.wg = nil
+	}
+	s.closed = true
+	s.links.Close()
+	s.desired.PrivateKey = [32]byte{}
+	return nil
+}
+
 func (s *linuxSession) closeLocked() error {
 	if s.closed {
 		return nil

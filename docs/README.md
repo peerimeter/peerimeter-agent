@@ -266,9 +266,12 @@ Recovery is operator-triggered rather than an automatic boot action.
 
 `peerimeter-agent maintenance` manages an independent OS-managed WireGuard maintenance tunnel (`pm-support.conf`) so administrators retain SSH access while `self-update` stops and restarts the main agent.
 
-Prerequisites (separate from the main agent's embedded WireGuard runtime):
-- Linux / macOS: external `wg-quick` and `wg` tools (`wireguard-tools`, plus `wireguard-go` on macOS) and `root` privileges (plus `systemd` for `systemd-run` on Linux or `launchd` on macOS).
-- Windows: `wireguard.exe` (WireGuard for Windows) to manage `WireGuardTunnel$<iface>` and Administrator privileges for `schtasks.exe`.
+The maintenance tunnel uses the agent's embedded WireGuard implementation on all supported desktop platforms:
+- Linux: kernel WireGuard support and `root`/`CAP_NET_ADMIN`; the agent manages the interface, addresses and routes through `wgctrl` and netlink. `systemd` is required for `systemd-run`.
+- macOS: `root` privileges and `launchd`; a separate launchd helper keeps the embedded WireGuard/utun session running while the main agent updates.
+- Windows: the bundled WireGuardNT driver and Administrator privileges; a separate LocalSystem service keeps the embedded WireGuardNT tunnel running while the main agent updates. The helper executable, verified driver DLL and config are staged in the protected Peerimeter state directory.
+
+On macOS and Windows, the OS-managed helper is started by `maintenance start` and stopped by `maintenance stop`. The hidden `maintenance run-tunnel` command is reserved for launchd and the Windows Service Control Manager. A private config copy is stored under `maintenance-services` in the platform's Peerimeter state directory so the privileged helper does not read a user-writable source file.
 
 For a managed node, configure at least one maintenance peer in the Service and
 run `pma sync` first. Sync writes the generated `pm-support.conf` under that
