@@ -108,6 +108,10 @@ func StartPersistentKernelTunnel(ctx context.Context, desired Desired) error {
 		lookupErr = netlink.LinkNotFoundError{}
 	}
 	if lookupErr == nil {
+		if err := rejectStalePersistentLinuxNetworkState(links, existing, desired); err != nil {
+			links.Close()
+			return err
+		}
 		wg, err := wgctrl.New()
 		if err != nil {
 			links.Close()
@@ -375,6 +379,40 @@ func adoptPersistentLinuxLink(link netlink.Link, desired Desired, links *netlink
 	if link.Attrs().Alias == "" {
 		if err := links.LinkSetAlias(link, "peerimeter:"+desired.OwnershipToken); err != nil {
 			return fmt.Errorf("claim existing maintenance WireGuard interface: %w", err)
+		}
+	}
+	return nil
+}
+
+func rejectStalePersistentLinuxNetworkState(links *netlink.Handle, link netlink.Link, desired Desired) error {
+	wantedAddresses := map[string]bool{}
+	for _, address := range linuxAddresses(desired) {
+		wantedAddresses[linuxAddrKey(address)] = true
+	}
+	currentAddresses, err := links.AddrList(link, netlink.FAMILY_ALL)
+	if err != nil {
+		return fmt.Errorf("inspect existing maintenance interface addresses: %w", err)
+	}
+	for _, address := range currentAddresses {
+		if !wantedAddresses[linuxAddrKey(address)] {
+			return errors.New("the running maintenance interface has addresses outside the requested config; stop it before applying the replacement config")
+		}
+	}
+
+	wantedRoutes := map[string]bool{}
+	for _, route := range linuxRoutes(desired, link.Attrs().Index) {
+		if route.Dst != nil {
+			wantedRoutes[route.Dst.String()] = true
+		}
+	}
+	filter := &netlink.Route{LinkIndex: link.Attrs().Index, Table: unix.RT_TABLE_MAIN}
+	currentRoutes, err := links.RouteListFiltered(netlink.FAMILY_ALL, filter, netlink.RT_FILTER_OIF|netlink.RT_FILTER_TABLE)
+	if err != nil {
+		return fmt.Errorf("inspect existing maintenance interface routes: %w", err)
+	}
+	for _, route := range currentRoutes {
+		if route.Protocol == unix.RTPROT_STATIC && route.Scope == netlink.SCOPE_LINK && route.Dst != nil && !wantedRoutes[route.Dst.String()] {
+			return errors.New("the running maintenance interface has routes outside the requested config; stop it before applying the replacement config")
 		}
 	}
 	return nil
