@@ -4,6 +4,7 @@ package platform
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -197,10 +198,38 @@ func StopPersistentKernelTunnel(ctx context.Context, interfaceName string, priva
 		return fmt.Errorf("inspect maintenance interface: %w", err)
 	}
 	if err := verifyPersistentLinuxLink(ctx, link, privateKey, ownershipToken); err != nil {
-		return err
+		if ownershipErr := verifyPersistentLinuxLinkByAlias(ctx, link); ownershipErr != nil {
+			return err
+		}
 	}
 	if err := links.LinkDel(link); err != nil {
 		return fmt.Errorf("remove maintenance interface %s: %w", interfaceName, err)
+	}
+	return nil
+}
+
+func verifyPersistentLinuxLinkByAlias(ctx context.Context, link netlink.Link) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if link.Type() != "wireguard" || link.Attrs().Alias == "" {
+		return errors.New("the maintenance interface has no verifiable ownership alias")
+	}
+	wg, err := wgctrl.New()
+	if err != nil {
+		return fmt.Errorf("open Linux WireGuard control: %w", err)
+	}
+	defer wg.Close()
+	device, err := wg.Device(link.Attrs().Name)
+	if err != nil {
+		return fmt.Errorf("inspect maintenance WireGuard device: %w", err)
+	}
+	hash := sha256.New()
+	_, _ = hash.Write([]byte("peerimeter-maintenance-interface:"))
+	_, _ = hash.Write(device.PublicKey[:])
+	expectedAlias := "peerimeter:" + hex.EncodeToString(hash.Sum(nil))
+	if link.Attrs().Alias != expectedAlias {
+		return errors.New("the existing WireGuard interface is not owned by a maintenance config")
 	}
 	return nil
 }

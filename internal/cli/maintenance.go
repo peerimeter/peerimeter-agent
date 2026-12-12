@@ -480,10 +480,8 @@ func newMaintenanceReloadCommand(app *application) *cobra.Command {
 			if err := orch.Preflight(cfg, valOpts); err != nil {
 				return err
 			}
-			if status, stErr := orch.Tunnels.Status(cmd.Context(), cfg); stErr == nil && status.Active {
-				if err := orch.Tunnels.Stop(cmd.Context(), cfg); err != nil {
-					return err
-				}
+			if err := orch.Tunnels.Stop(cmd.Context(), cfg); err != nil {
+				return err
 			}
 			if err := orch.Tunnels.Start(cmd.Context(), cfg); err != nil {
 				return err

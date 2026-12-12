@@ -12,9 +12,11 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/peerimeter/peerimeter-agent/internal/installstate"
 )
 
-func startWindowsEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) error {
+func startWindowsEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) (resultErr error) {
 	runner := ExecRunner{}
 	serviceName := windowsMaintenanceServiceName(cfg)
 	if active, err := statusWindowsEmbeddedMaintenanceTunnel(ctx, cfg); err != nil {
@@ -47,6 +49,16 @@ func startWindowsEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) erro
 	if queryErr != nil && !serviceMissing {
 		return fmt.Errorf("query Windows maintenance service: %w (%s)", queryErr, strings.TrimSpace(string(output)))
 	}
+	snapshots, err := snapshotWindowsMaintenanceFiles(cfg)
+	if err != nil {
+		return err
+	}
+	serviceRegistered := false
+	defer func() {
+		if resultErr != nil && !serviceRegistered {
+			resultErr = errors.Join(resultErr, restoreWindowsMaintenanceFiles(snapshots))
+		}
+	}()
 	configPath, err := writePersistentMaintenanceConfig(cfg)
 	if err != nil {
 		return err
@@ -70,6 +82,7 @@ func startWindowsEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) erro
 	if err != nil {
 		return fmt.Errorf("register Windows maintenance service: %w (%s)", err, strings.TrimSpace(string(output)))
 	}
+	serviceRegistered = true
 	output, err = runner.Run(ctx, "sc.exe", "failure", serviceName, "reset=", "60", "actions=", "restart/5000/restart/10000/restart/30000")
 	if err != nil {
 		cause := fmt.Errorf("configure Windows maintenance service recovery: %w (%s)", err, strings.TrimSpace(string(output)))
@@ -85,6 +98,59 @@ func startWindowsEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) erro
 		return errors.Join(err, stopErr)
 	}
 	return nil
+}
+
+type windowsMaintenanceFileSnapshot struct {
+	path    string
+	data    []byte
+	existed bool
+}
+
+func snapshotWindowsMaintenanceFiles(cfg Config) ([]windowsMaintenanceFileSnapshot, error) {
+	paths := []string{
+		persistentMaintenanceConfigPath(cfg),
+		persistentMaintenanceReadyPath(cfg),
+		windowsMaintenanceExecutablePath(cfg),
+		filepath.Join(persistentMaintenanceServiceDir(cfg), "wireguard.dll"),
+	}
+	snapshots := make([]windowsMaintenanceFileSnapshot, 0, len(paths))
+	for _, path := range paths {
+		snapshot := windowsMaintenanceFileSnapshot{path: path}
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			snapshots = append(snapshots, snapshot)
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("inspect existing Windows maintenance file: %w", err)
+		}
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("existing Windows maintenance file is not a regular file: %s", path)
+		}
+		if err := installstate.CheckFile(path); err != nil {
+			return nil, fmt.Errorf("verify existing Windows maintenance file: %w", err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read existing Windows maintenance file: %w", err)
+		}
+		snapshot.data = data
+		snapshot.existed = true
+		snapshots = append(snapshots, snapshot)
+	}
+	return snapshots, nil
+}
+
+func restoreWindowsMaintenanceFiles(snapshots []windowsMaintenanceFileSnapshot) error {
+	var restoreErr error
+	for _, snapshot := range snapshots {
+		if snapshot.existed {
+			restoreErr = errors.Join(restoreErr, writeMaintenanceServiceFile(snapshot.path, snapshot.data))
+		} else {
+			restoreErr = errors.Join(restoreErr, removeMaintenanceFile(snapshot.path))
+		}
+	}
+	return restoreErr
 }
 
 func stopWindowsEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) error {

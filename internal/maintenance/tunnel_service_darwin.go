@@ -11,11 +11,18 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/peerimeter/peerimeter-agent/internal/installstate"
+	"golang.org/x/sys/unix"
 )
 
-func startDarwinEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) error {
+func startDarwinEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) (resultErr error) {
+	unlock, err := lockDarwinMaintenanceLifecycle(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	active, err := statusDarwinEmbeddedMaintenanceTunnel(ctx, cfg)
 	if err != nil {
 		return err
@@ -37,10 +44,20 @@ func startDarwinEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) error
 				return nil
 			}
 		}
-		if err := stopDarwinEmbeddedMaintenanceTunnel(ctx, cfg); err != nil {
+		if err := stopDarwinEmbeddedMaintenanceTunnelUnlocked(ctx, cfg); err != nil {
 			return err
 		}
 	}
+	snapshots, err := snapshotDarwinMaintenanceFiles(cfg)
+	if err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if resultErr != nil && !committed {
+			resultErr = errors.Join(resultErr, restoreDarwinMaintenanceFiles(snapshots))
+		}
+	}()
 	configPath, err := writePersistentMaintenanceConfig(cfg)
 	if err != nil {
 		return err
@@ -58,16 +75,79 @@ func startDarwinEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) error
 	}
 	if _, err := (ExecRunner{}).Run(ctx, darwinLaunchctlCommand(), "bootstrap", "system", plistPath); err != nil {
 		bootstrapErr := fmt.Errorf("bootstrap launchd maintenance helper: %w", err)
-		return errors.Join(bootstrapErr, stopDarwinEmbeddedMaintenanceTunnel(context.Background(), cfg))
+		return errors.Join(bootstrapErr, stopDarwinEmbeddedMaintenanceTunnelUnlocked(context.Background(), cfg))
 	}
 	if err := waitForMaintenanceTunnelReady(ctx, cfg); err != nil {
-		stopErr := stopDarwinEmbeddedMaintenanceTunnel(context.Background(), cfg)
+		stopErr := stopDarwinEmbeddedMaintenanceTunnelUnlocked(context.Background(), cfg)
 		return errors.Join(err, stopErr)
 	}
+	committed = true
 	return nil
 }
 
+type darwinMaintenanceFileSnapshot struct {
+	path    string
+	data    []byte
+	existed bool
+}
+
+func snapshotDarwinMaintenanceFiles(cfg Config) ([]darwinMaintenanceFileSnapshot, error) {
+	paths := []string{
+		persistentMaintenanceConfigPath(cfg),
+		persistentMaintenanceReadyPath(cfg),
+		darwinMaintenanceExecutablePath(cfg),
+		darwinMaintenancePlistPath(cfg),
+	}
+	snapshots := make([]darwinMaintenanceFileSnapshot, 0, len(paths))
+	for _, path := range paths {
+		snapshot := darwinMaintenanceFileSnapshot{path: path}
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			snapshots = append(snapshots, snapshot)
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("inspect existing macOS maintenance file: %w", err)
+		}
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("existing macOS maintenance file is not a regular file: %s", path)
+		}
+		if err := installstate.CheckFile(path); err != nil {
+			return nil, fmt.Errorf("verify existing macOS maintenance file: %w", err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read existing macOS maintenance file: %w", err)
+		}
+		snapshot.data = data
+		snapshot.existed = true
+		snapshots = append(snapshots, snapshot)
+	}
+	return snapshots, nil
+}
+
+func restoreDarwinMaintenanceFiles(snapshots []darwinMaintenanceFileSnapshot) error {
+	var restoreErr error
+	for _, snapshot := range snapshots {
+		if snapshot.existed {
+			restoreErr = errors.Join(restoreErr, installstate.WritePrivate(snapshot.path, snapshot.data))
+		} else {
+			restoreErr = errors.Join(restoreErr, removeMaintenanceFile(snapshot.path))
+		}
+	}
+	return restoreErr
+}
+
 func stopDarwinEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) error {
+	unlock, err := lockDarwinMaintenanceLifecycle(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return stopDarwinEmbeddedMaintenanceTunnelUnlocked(ctx, cfg)
+}
+
+func stopDarwinEmbeddedMaintenanceTunnelUnlocked(ctx context.Context, cfg Config) error {
 	label := darwinMaintenanceLabel(cfg)
 	out, err := (ExecRunner{}).Run(ctx, darwinLaunchctlCommand(), "bootout", "system/"+label)
 	if err != nil && !launchdServiceNotFound(out) {
@@ -79,6 +159,43 @@ func stopDarwinEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) error 
 		removeMaintenanceFile(persistentMaintenanceReadyPath(cfg)),
 		removeMaintenanceFile(darwinMaintenanceExecutablePath(cfg)),
 	)
+}
+
+func lockDarwinMaintenanceLifecycle(ctx context.Context, cfg Config) (func(), error) {
+	directory := persistentMaintenanceServiceDir(cfg)
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		return nil, fmt.Errorf("create protected macOS maintenance service directory: %w", err)
+	}
+	if err := installstate.CheckDirectory(directory); err != nil {
+		return nil, fmt.Errorf("verify protected macOS maintenance service directory: %w", err)
+	}
+	path := filepath.Join(directory, "lifecycle.lock")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0600)
+	if err != nil {
+		return nil, fmt.Errorf("open macOS maintenance lifecycle lock: %w", err)
+	}
+	for {
+		err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EAGAIN) {
+			_ = file.Close()
+			return nil, fmt.Errorf("lock macOS maintenance lifecycle: %w", err)
+		}
+		timer := time.NewTimer(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			_ = file.Close()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return func() {
+		_ = unix.Flock(int(file.Fd()), unix.LOCK_UN)
+		_ = file.Close()
+	}, nil
 }
 
 func statusDarwinEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) (bool, error) {
