@@ -591,30 +591,35 @@ peers:
     if (Get-Service -Name 'PeerimeterAgent' -ErrorAction SilentlyContinue) { throw 'SCM registration leaked after uninstall' }
     Write-Output 'PASS Windows SCM install/start/status/stop/restart/uninstall, config/key preservation'
 
+    $defaultStateAvailable = $true
     if (Test-Path -LiteralPath $defaultState) {
         $children = @(Get-ChildItem -LiteralPath $defaultState -Force)
         $allowedExistingChildren = @('Installations','Logs')
         $invalidAllowedChildren = @($children | Where-Object { $_.Name -in $allowedExistingChildren -and -not $_.PSIsContainer })
         $unexpectedPreexistingChildren = @($defaultStateInitialChildren | Where-Object { $_ -notin $allowedExistingChildren })
-        if ($invalidAllowedChildren.Count -gt 0 -or $unexpectedPreexistingChildren.Count -gt 0) { throw 'Default Windows data destination contains pre-existing resources; refusing to alter them' }
+        $defaultStateAvailable = $invalidAllowedChildren.Count -eq 0 -and $unexpectedPreexistingChildren.Count -eq 0
     }
-    Invoke-Agent -CommandArgs @('service','install','--config',$configPath,'--operator',$operatorSID) | Out-Null
-    $defaultStateCreated = $true
-    $serviceInstalled = $true
-    Invoke-Agent -CommandArgs @('service','start') | Out-Null
-    $defaultStatus = Wait-Agent $defaultState
-    $adapterName = $defaultStatus.interface_name
-    Verify-Traffic $defaultState | Out-Null
-    $null = Invoke-OperatorAgent 'status' $defaultState $true
-    $null = Invoke-OperatorAgent 'wg' $defaultState $true
-    Assert-OperatorCannotReadKey (Join-Path $defaultState 'service.key')
-    Verify-ConfigurationCollision
-    Invoke-Agent -CommandArgs @('service','uninstall') | Out-Null
-    $serviceInstalled = $false
-    Assert-Removed
-    if (-not (Test-Path -LiteralPath (Join-Path $defaultState 'service.key'))) { throw 'Registration-only uninstall deleted the default installed key' }
-    [IO.File]::WriteAllText((Join-Path $defaultState 'unrelated.txt'),'unrelated operator file')
-    Write-Output 'PASS unchanged Windows ProgramData default layout, actual native traffic, delegated control and protected installed key'
+    if ($defaultStateAvailable) {
+        Invoke-Agent -CommandArgs @('service','install','--config',$configPath,'--operator',$operatorSID) | Out-Null
+        $defaultStateCreated = $true
+        $serviceInstalled = $true
+        Invoke-Agent -CommandArgs @('service','start') | Out-Null
+        $defaultStatus = Wait-Agent $defaultState
+        $adapterName = $defaultStatus.interface_name
+        Verify-Traffic $defaultState | Out-Null
+        $null = Invoke-OperatorAgent 'status' $defaultState $true
+        $null = Invoke-OperatorAgent 'wg' $defaultState $true
+        Assert-OperatorCannotReadKey (Join-Path $defaultState 'service.key')
+        Verify-ConfigurationCollision
+        Invoke-Agent -CommandArgs @('service','uninstall') | Out-Null
+        $serviceInstalled = $false
+        Assert-Removed
+        if (-not (Test-Path -LiteralPath (Join-Path $defaultState 'service.key'))) { throw 'Registration-only uninstall deleted the default installed key' }
+        [IO.File]::WriteAllText((Join-Path $defaultState 'unrelated.txt'),'unrelated operator file')
+        Write-Output 'PASS unchanged Windows ProgramData default layout, actual native traffic, delegated control and protected installed key'
+    } else {
+        Write-Output "SKIP Windows ProgramData default layout test; pre-existing resources must be preserved: $($unexpectedPreexistingChildren -join ', ')"
+    }
 
     # Reinstall the preserved profile and prove full uninstall stops a live
     # service, rather than merely deleting an already stopped package.
