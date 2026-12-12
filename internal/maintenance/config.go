@@ -86,6 +86,16 @@ func DefaultStateDirForOS(targetOS string) string {
 	return layout.StateDir
 }
 
+func validateMaintenanceServiceLayout(targetOS string) error {
+	if targetOS != "darwin" && targetOS != "windows" {
+		return nil
+	}
+	if _, err := paths.ResolveForOS(paths.Options{}, targetOS); err != nil {
+		return fmt.Errorf("resolve maintenance service state directory: %w", err)
+	}
+	return nil
+}
+
 // CheckPlatformSupport verifies that the host OS supports an independent maintenance tunnel.
 func CheckPlatformSupport(targetOS, termuxPackage string) error {
 	if targetOS == "" {
