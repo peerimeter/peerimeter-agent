@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/vishvananda/netlink"
@@ -272,11 +273,7 @@ func lockPersistentLinuxInterface(ctx context.Context, interfaceName string) (fu
 	ownerUID := uint32(os.Geteuid())
 	directory := "/run/peerimeter-agent-maintenance"
 	if ownerUID != 0 {
-		cacheDir, err := os.UserCacheDir()
-		if err != nil {
-			return nil, fmt.Errorf("resolve maintenance tunnel lock directory: %w", err)
-		}
-		directory = filepath.Join(cacheDir, "peerimeter-agent", "maintenance-locks")
+		directory = filepath.Join(os.TempDir(), fmt.Sprintf("peerimeter-agent-maintenance-%d", ownerUID))
 	}
 	if err := os.MkdirAll(directory, 0700); err != nil {
 		return nil, fmt.Errorf("create maintenance tunnel lock directory: %w", err)
@@ -285,7 +282,7 @@ func lockPersistentLinuxInterface(ctx context.Context, interfaceName string) (fu
 	if err != nil {
 		return nil, fmt.Errorf("inspect maintenance tunnel lock directory: %w", err)
 	}
-	stat, ok := info.Sys().(*unix.Stat_t)
+	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0022 != 0 || stat.Uid != ownerUID {
 		return nil, errors.New("maintenance tunnel lock directory is not a trusted owner-only directory")
 	}
