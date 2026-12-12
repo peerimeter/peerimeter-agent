@@ -20,6 +20,13 @@ func startWindowsEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) erro
 	if active, err := statusWindowsEmbeddedMaintenanceTunnel(ctx, cfg); err != nil {
 		return err
 	} else if active {
+		matches, err := persistentMaintenanceConfigMatches(cfg)
+		if err != nil {
+			return err
+		}
+		if !matches {
+			return errors.New("maintenance tunnel is running with a different config; use maintenance reload")
+		}
 		return nil
 	}
 	output, queryErr := runner.Run(ctx, "sc.exe", "query", serviceName)
@@ -105,12 +112,12 @@ func windowsServiceCannotAcceptControl(output []byte, err error) bool {
 }
 
 func stopWindowsMaintenanceService(ctx context.Context, runner Runner, serviceName string) error {
-	timer := time.NewTimer(45 * time.Second)
-	defer timer.Stop()
+	stopCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		output, err := runner.Run(ctx, "sc.exe", "query", serviceName)
+		output, err := runner.Run(stopCtx, "sc.exe", "query", serviceName)
 		if windowsServiceNotFound(output, err) || windowsServiceNotActive(output, err) {
 			return nil
 		}
@@ -121,9 +128,9 @@ func stopWindowsMaintenanceService(ctx context.Context, runner Runner, serviceNa
 		case strings.Contains(string(output), "STOPPED"):
 			return nil
 		case strings.Contains(string(output), "STOP_PENDING"):
-			return waitWindowsMaintenanceServiceStopped(ctx, runner, serviceName)
+			return waitWindowsMaintenanceServiceStopped(stopCtx, runner, serviceName)
 		case strings.Contains(string(output), "RUNNING"):
-			output, err = runner.Run(ctx, "sc.exe", "stop", serviceName)
+			output, err = runner.Run(stopCtx, "sc.exe", "stop", serviceName)
 			if err != nil && !windowsServiceNotActive(output, err) && !windowsServiceCannotAcceptControl(output, err) {
 				return fmt.Errorf("stop Windows maintenance service: %w (%s)", err, strings.TrimSpace(string(output)))
 			}
@@ -132,10 +139,11 @@ func stopWindowsMaintenanceService(ctx context.Context, runner Runner, serviceNa
 			// state where the stop control can be accepted.
 		}
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-			return errors.New("timed out waiting for Windows maintenance service to stop")
+		case <-stopCtx.Done():
+			if errors.Is(stopCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+				return errors.New("timed out waiting for Windows maintenance service to stop")
+			}
+			return stopCtx.Err()
 		case <-ticker.C:
 		}
 	}

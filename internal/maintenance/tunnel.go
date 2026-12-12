@@ -107,6 +107,11 @@ func (m *OSTunnelManager) Start(ctx context.Context, cfg Config) error {
 	if err := CheckPlatformSupport(target, m.TermuxPackage); err != nil {
 		return err
 	}
+	if m.Runner == nil {
+		if err := validateMaintenanceServiceLayout(target); err != nil {
+			return err
+		}
+	}
 	if err := validateInterfaceName(cfg.InterfaceName); err != nil {
 		return err
 	}
@@ -168,6 +173,11 @@ func (m *OSTunnelManager) Stop(ctx context.Context, cfg Config) error {
 	if err := CheckPlatformSupport(target, m.TermuxPackage); err != nil {
 		return err
 	}
+	if m.Runner == nil {
+		if err := validateMaintenanceServiceLayout(target); err != nil {
+			return err
+		}
+	}
 	if err := validateInterfaceName(cfg.InterfaceName); err != nil {
 		return err
 	}
@@ -226,6 +236,11 @@ func (m *OSTunnelManager) Status(ctx context.Context, cfg Config) (TunnelStatus,
 	target := m.targetOS()
 	if err := CheckPlatformSupport(target, m.TermuxPackage); err != nil {
 		return TunnelStatus{}, err
+	}
+	if m.Runner == nil {
+		if err := validateMaintenanceServiceLayout(target); err != nil {
+			return TunnelStatus{}, err
+		}
 	}
 	if cfg.InterfaceName == "" {
 		return TunnelStatus{}, errors.New("maintenance interface name is required")

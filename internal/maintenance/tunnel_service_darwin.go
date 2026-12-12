@@ -21,6 +21,13 @@ func startDarwinEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) error
 		return err
 	}
 	if active {
+		matches, err := persistentMaintenanceConfigMatches(cfg)
+		if err != nil {
+			return err
+		}
+		if !matches {
+			return errors.New("maintenance tunnel is running with a different config; use maintenance reload")
+		}
 		return nil
 	}
 	label := darwinMaintenanceLabel(cfg)

@@ -3,6 +3,7 @@
 package maintenance
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -23,6 +24,9 @@ import (
 var errMaintenanceTunnelNotRunning = errors.New("maintenance tunnel service is not running")
 
 func runEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) error {
+	if err := validateMaintenanceServiceLayout(runtime.GOOS); err != nil {
+		return err
+	}
 	if err := ValidateConfig(cfg, ValidationOptions{TargetOS: runtime.GOOS}); err != nil {
 		return fmt.Errorf("validate embedded maintenance tunnel config: %w", err)
 	}
@@ -246,4 +250,19 @@ func writePersistentMaintenanceConfig(cfg Config) (string, error) {
 		return "", fmt.Errorf("write protected maintenance service config: %w", err)
 	}
 	return path, nil
+}
+
+func persistentMaintenanceConfigMatches(cfg Config) (bool, error) {
+	expected, err := formatMaintenanceConfig(cfg)
+	if err != nil {
+		return false, err
+	}
+	actual, err := os.ReadFile(persistentMaintenanceConfigPath(cfg))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read staged maintenance config: %w", err)
+	}
+	return bytes.Equal(actual, expected), nil
 }
