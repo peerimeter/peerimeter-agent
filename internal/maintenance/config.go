@@ -417,12 +417,16 @@ func validateNativeMaintenanceConfig(cfg Config, targetOS string) error {
 		native.Interface.Address = append(native.Interface.Address, address.String())
 	}
 	for _, peer := range cfg.Peers {
-		endpoint, err := net.ResolveUDPAddr("udp", peer.Endpoint)
+		host, port, err := net.SplitHostPort(peer.Endpoint)
 		if err != nil {
-			return fmt.Errorf("resolve maintenance endpoint %q: %w", peer.Endpoint, err)
+			return fmt.Errorf("parse maintenance endpoint %q: %w", peer.Endpoint, err)
 		}
-		if endpoint == nil || endpoint.IP == nil {
-			return fmt.Errorf("resolve maintenance endpoint %q: no IP address found", peer.Endpoint)
+		if strings.TrimSpace(host) == "" {
+			return fmt.Errorf("maintenance endpoint %q has an empty host", peer.Endpoint)
+		}
+		portNumber, err := strconv.Atoi(port)
+		if err != nil || portNumber < 1 || portNumber > 65535 {
+			return fmt.Errorf("maintenance endpoint %q has an invalid UDP port", peer.Endpoint)
 		}
 		allowedIPs := make([]string, 0, len(peer.AllowedIPs))
 		for _, prefix := range peer.AllowedIPs {
@@ -431,7 +435,7 @@ func validateNativeMaintenanceConfig(cfg Config, targetOS string) error {
 		native.Peers = append(native.Peers, staticconfig.Peer{
 			PublicKey:                  peer.PublicKey,
 			AllowedIPs:                 allowedIPs,
-			Endpoint:                   net.JoinHostPort(endpoint.IP.String(), strconv.Itoa(endpoint.Port)),
+			Endpoint:                   net.JoinHostPort("127.0.0.1", strconv.Itoa(portNumber)),
 			PersistentKeepaliveSeconds: peer.PersistentKeepalive,
 		})
 	}

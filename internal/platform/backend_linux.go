@@ -363,7 +363,8 @@ func (s *linuxSession) reconcileLocked(ctx context.Context, d Desired) error {
 	if s.desired.Config.Network.ID != "" && d.OwnershipToken != s.desired.OwnershipToken {
 		return errors.New("changing the running interface ownership token is unsupported")
 	}
-	if _, err := s.ownedLink(); err != nil {
+	liveLink, err := s.ownedLink()
+	if err != nil {
 		return err
 	}
 	addrs, routes, err := planLinuxNetwork(s.links, s.link, d)
@@ -385,7 +386,7 @@ func (s *linuxSession) reconcileLocked(ctx context.Context, d Desired) error {
 	}
 	var undo undoStack
 	nextMTU := EffectiveMTU(d.Config.Interface.MTU)
-	previousMTU := s.link.Attrs().MTU
+	previousMTU := liveLink.Attrs().MTU
 	if nextMTU != previousMTU {
 		if err := s.links.LinkSetMTU(s.link, nextMTU); err != nil {
 			return fmt.Errorf("update Linux interface MTU: %w", err)

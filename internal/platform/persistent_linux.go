@@ -34,7 +34,7 @@ func StartPersistentKernelTunnel(ctx context.Context, desired Desired) error {
 	if err := validateLinuxDesired(validationDesired); err != nil {
 		return err
 	}
-	unlock, err := lockPersistentLinuxInterface(desired.InterfaceName)
+	unlock, err := lockPersistentLinuxInterface(ctx, desired.InterfaceName)
 	if err != nil {
 		return err
 	}
@@ -49,6 +49,16 @@ func StartPersistentKernelTunnel(ctx context.Context, desired Desired) error {
 			links.Close()
 			return err
 		}
+		refreshed, err := links.LinkByName(desired.InterfaceName)
+		if err != nil {
+			links.Close()
+			return fmt.Errorf("refresh claimed maintenance interface: %w", err)
+		}
+		if refreshed.Type() != "wireguard" || refreshed.Attrs().Index != existing.Attrs().Index || refreshed.Attrs().Alias != "peerimeter:"+desired.OwnershipToken {
+			links.Close()
+			return errors.New("claimed maintenance interface changed while being inspected")
+		}
+		existing = refreshed
 		if desired.Config.Interface.ListenPort == 0 {
 			wg, err := wgctrl.New()
 			if err != nil {
@@ -168,7 +178,7 @@ func StopPersistentKernelTunnel(ctx context.Context, interfaceName string, priva
 	if err := validatePersistentLinuxIdentity(interfaceName, privateKey, ownershipToken); err != nil {
 		return err
 	}
-	unlock, err := lockPersistentLinuxInterface(interfaceName)
+	unlock, err := lockPersistentLinuxInterface(ctx, interfaceName)
 	if err != nil {
 		return err
 	}
@@ -201,7 +211,7 @@ func InspectPersistentKernelTunnel(ctx context.Context, interfaceName string, pr
 	if err := validatePersistentLinuxIdentity(interfaceName, privateKey, ownershipToken); err != nil {
 		return false, err
 	}
-	unlock, err := lockPersistentLinuxInterface(interfaceName)
+	unlock, err := lockPersistentLinuxInterface(ctx, interfaceName)
 	if err != nil {
 		return false, err
 	}
@@ -225,19 +235,41 @@ func InspectPersistentKernelTunnel(ctx context.Context, interfaceName string, pr
 	return link.Attrs().Flags&net.FlagUp != 0, nil
 }
 
-func lockPersistentLinuxInterface(interfaceName string) (func(), error) {
-	directory := "/run/lock/peerimeter-agent-maintenance"
-	if err := os.MkdirAll(directory, 0755); err != nil {
+func lockPersistentLinuxInterface(ctx context.Context, interfaceName string) (func(), error) {
+	directory := "/run/peerimeter-agent-maintenance"
+	if err := os.Mkdir(directory, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return nil, fmt.Errorf("create maintenance tunnel lock directory: %w", err)
 	}
+	info, err := os.Lstat(directory)
+	if err != nil {
+		return nil, fmt.Errorf("inspect maintenance tunnel lock directory: %w", err)
+	}
+	stat, ok := info.Sys().(*unix.Stat_t)
+	if !ok || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0022 != 0 || stat.Uid != 0 {
+		return nil, errors.New("maintenance tunnel lock directory is not a trusted root-owned directory")
+	}
 	path := filepath.Join(directory, "maintenance-"+interfaceName+".lock")
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0600)
 	if err != nil {
 		return nil, fmt.Errorf("open maintenance tunnel lock: %w", err)
 	}
-	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX); err != nil {
-		_ = file.Close()
-		return nil, fmt.Errorf("lock maintenance tunnel operations: %w", err)
+	for {
+		err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EAGAIN) {
+			_ = file.Close()
+			return nil, fmt.Errorf("lock maintenance tunnel operations: %w", err)
+		}
+		timer := time.NewTimer(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			_ = file.Close()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
 	}
 	return func() {
 		_ = unix.Flock(int(file.Fd()), unix.LOCK_UN)

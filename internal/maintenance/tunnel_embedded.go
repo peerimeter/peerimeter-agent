@@ -55,19 +55,19 @@ func runEmbeddedMaintenanceTunnel(ctx context.Context, cfg Config) error {
 }
 
 func waitForMaintenanceTunnelReady(ctx context.Context, cfg Config) error {
-	deadline := time.NewTimer(30 * time.Second)
-	defer deadline.Stop()
+	startupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		data, err := os.ReadFile(persistentMaintenanceReadyPath(cfg))
 		if err == nil {
 			readyPID, parseErr := strconv.Atoi(strings.TrimPrefix(strings.TrimSpace(string(data)), "ready "))
-			servicePID, serviceErr := maintenanceTunnelSupervisorPID(ctx, cfg)
-			if parseErr == nil && serviceErr == nil && readyPID == servicePID {
+			servicePID, serviceErr := maintenanceTunnelSupervisorPID(startupCtx, cfg)
+			if parseErr == nil && serviceErr == nil && readyPID == servicePID && startupCtx.Err() == nil {
 				return nil
 			}
-			if serviceErr != nil && !errors.Is(serviceErr, errMaintenanceTunnelNotRunning) {
+			if serviceErr != nil && startupCtx.Err() == nil && !errors.Is(serviceErr, errMaintenanceTunnelNotRunning) {
 				return fmt.Errorf("inspect maintenance tunnel process: %w", serviceErr)
 			}
 		}
@@ -75,10 +75,11 @@ func waitForMaintenanceTunnelReady(ctx context.Context, cfg Config) error {
 			return fmt.Errorf("inspect maintenance tunnel readiness: %w", err)
 		}
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-deadline.C:
-			return errors.New("timed out waiting for embedded maintenance tunnel startup")
+		case <-startupCtx.Done():
+			if errors.Is(startupCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+				return errors.New("timed out waiting for embedded maintenance tunnel startup")
+			}
+			return startupCtx.Err()
 		case <-ticker.C:
 		}
 	}
