@@ -5,8 +5,16 @@ package logging
 import (
 	"path/filepath"
 
+	"github.com/peerimeter/peerimeter-agent/internal/installstate"
 	"golang.org/x/sys/windows"
 )
+
+func prepareServiceLogDirectory(path string) error {
+	if _, err := installstate.Canonical(path); err != nil {
+		return err
+	}
+	return secureServiceLogDirectory(path)
+}
 
 func secureServiceLogDirectory(path string) error {
 	if err := secureServiceLogDirectoryEntry(filepath.Dir(path)); err != nil {
