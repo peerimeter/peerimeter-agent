@@ -33,6 +33,9 @@ func OpenDaemonLog() (io.WriteCloser, error) {
 	if err := os.MkdirAll(directory, 0700); err != nil {
 		return nil, diagnostic.WithResource(errors.New("cannot create service log directory"), directory, err.Error())
 	}
+	if err := prepareServiceLogDirectory(directory); err != nil {
+		return nil, diagnostic.WithResource(errors.New("service log directory cannot be safely prepared"), directory, err.Error())
+	}
 	if err := installstate.CheckDirectoryWithPolicy(directory, true); err != nil {
 		return nil, diagnostic.WithResource(fmt.Errorf("service log directory cannot be safely prepared: %w", err), directory, err.Error())
 	}
