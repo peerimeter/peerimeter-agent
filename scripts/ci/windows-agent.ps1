@@ -35,6 +35,7 @@ $reuseInstallX = Join-Path $env:ProgramFiles "Peerimeter Reuse X $id"
 $reuseInstallY = Join-Path $env:ProgramFiles "Peerimeter Reuse Y $id"
 $defaultState = Join-Path $env:ProgramData 'Peerimeter'
 $defaultStateRootPreexisting = Test-Path -LiteralPath $defaultState
+$defaultStateInitialChildren = if ($defaultStateRootPreexisting) { @(Get-ChildItem -LiteralPath $defaultState -Force | ForEach-Object { $_.Name }) } else { @() }
 $maxWireGuardStartAttempts = 2
 $wireGuardStartRetryDelaySeconds = 2
 $machineEnvironment = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment',$true)
@@ -592,8 +593,10 @@ peers:
 
     if (Test-Path -LiteralPath $defaultState) {
         $children = @(Get-ChildItem -LiteralPath $defaultState -Force)
-        $unexpectedChildren = @($children | Where-Object { $_.Name -notin @('Installations','Logs') })
-        if ($defaultStateRootPreexisting -or $unexpectedChildren.Count -gt 0) { throw 'Default Windows data destination is already occupied; refusing to alter it' }
+        $allowedExistingChildren = @('Installations','Logs')
+        $invalidAllowedChildren = @($children | Where-Object { $_.Name -in $allowedExistingChildren -and -not $_.PSIsContainer })
+        $unexpectedPreexistingChildren = @($defaultStateInitialChildren | Where-Object { $_ -notin $allowedExistingChildren })
+        if ($invalidAllowedChildren.Count -gt 0 -or $unexpectedPreexistingChildren.Count -gt 0) { throw 'Default Windows data destination contains pre-existing resources; refusing to alter them' }
     }
     Invoke-Agent -CommandArgs @('service','install','--config',$configPath,'--operator',$operatorSID) | Out-Null
     $defaultStateCreated = $true
@@ -704,7 +707,14 @@ peers:
     foreach ($resourceOwner in @($installation,$collisionInstall,$reuseInstallX,$reuseInstallY)) {
         Remove-TestDirectory (Get-InstallResourceRoot $resourceOwner)
     }
-    if ($defaultStateCreated) { Remove-TestDirectory $defaultState }
+    if ($defaultStateCreated -and -not $defaultStateRootPreexisting) { Remove-TestDirectory $defaultState }
+    elseif ($defaultStateCreated) {
+        foreach ($name in @('service.yaml','service.key','network.yaml','network.json','ownership','agent.lock','.profile','.runtime','.config','.peerimeter-agent.profile','.peerimeter-agent.runtime','.peerimeter-agent.config','unrelated.txt')) {
+            if ($name -notin $defaultStateInitialChildren) {
+                Remove-Item -LiteralPath (Join-Path $defaultState $name) -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
     elseif (-not $defaultStateRootPreexisting) {
         $installationsRoot = Join-Path $defaultState 'Installations'
         if ((Test-Path -LiteralPath $installationsRoot) -and -not @(Get-ChildItem -LiteralPath $installationsRoot -Force).Count) { Remove-Item -LiteralPath $installationsRoot -Force }
