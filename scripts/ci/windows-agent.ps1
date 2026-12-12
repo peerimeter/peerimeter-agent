@@ -671,7 +671,9 @@ peers:
         if (Test-Path -LiteralPath $path) { throw "Tracked resource survived full uninstall: $path" }
     }
     if (Test-Path -LiteralPath $installResourceRoot) { throw 'Empty ProgramData installation-ID directory survived full uninstall' }
-    foreach ($folder in @($installation,$state,$serviceState,$defaultState)) {
+    $unrelatedFileFolders = @($installation,$state,$serviceState)
+    if ($defaultStateCreated) { $unrelatedFileFolders += $defaultState }
+    foreach ($folder in $unrelatedFileFolders) {
         if ([IO.File]::ReadAllText((Join-Path $folder 'unrelated.txt')) -ne 'unrelated operator file') { throw 'Full uninstall deleted unrelated data' }
     }
     if (-not (Test-Path -LiteralPath $helperExe) -or (Get-FileHash -LiteralPath (Join-Path $dir 'native.key')).Hash -ne $originalKeyHash) { throw 'Full uninstall removed an unrelated helper or original source key' }
