@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/peerimeter/peerimeter-agent/internal/installstate"
 	"github.com/peerimeter/peerimeter-agent/internal/maintenance"
 )
 
@@ -131,6 +132,14 @@ func TestMaintenanceBinaryEndToEnd(t *testing.T) {
 
 	isolatedHome := filepath.Join(temp, "isolated-home")
 	_ = os.MkdirAll(isolatedHome, 0700)
+	programDataRoot := ""
+	if runtime.GOOS == "windows" {
+		var err error
+		programDataRoot, err = installstate.CreatePrivateTempDir(temp, "program-data-")
+		if err != nil {
+			t.Fatalf("create protected ProgramData fixture: %v", err)
+		}
+	}
 	baseEnv := func(env []string) []string {
 		env = withTestEnv(env, "PATH", shimBinDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 		env = withTestEnv(env, "SSL_CERT_FILE", caPath)
@@ -140,6 +149,9 @@ func TestMaintenanceBinaryEndToEnd(t *testing.T) {
 		env = withTestEnv(env, "XDG_CONFIG_HOME", filepath.Join(isolatedHome, "config"))
 		env = withTestEnv(env, "XDG_STATE_HOME", filepath.Join(isolatedHome, "state"))
 		env = withTestEnv(env, "XDG_RUNTIME_DIR", filepath.Join(isolatedHome, "run"))
+		if programDataRoot != "" {
+			env = withTestEnv(env, "ProgramData", programDataRoot)
+		}
 		env = withTestEnv(env, "PEERIMETER_MAINT_E2E_MARKER", tunnelUpMarker)
 		env = withTestEnv(env, "PEERIMETER_MAINT_E2E_LOG", filepath.Join(markerDir, "run-pending.log"))
 		env = withTestEnv(env, "PEERIMETER_MAINT_E2E_LAUNCH_LOG", filepath.Join(markerDir, "updater.log"))

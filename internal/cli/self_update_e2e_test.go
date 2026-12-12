@@ -357,7 +357,7 @@ func buildAgentE2E(t *testing.T, root, output, version, serverURL string) {
 	}, " ")
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "build", "-mod=readonly", "-ldflags", ldflags, "-o", output, "./cmd/peerimeter-agent")
+	cmd := exec.CommandContext(ctx, "go", "build", "-mod=readonly", "-tags", "maintenance_e2e", "-ldflags", ldflags, "-o", output, "./cmd/peerimeter-agent")
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if output, err := cmd.CombinedOutput(); err != nil {

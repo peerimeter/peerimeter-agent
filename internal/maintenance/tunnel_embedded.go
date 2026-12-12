@@ -218,16 +218,10 @@ func removeMaintenanceFile(path string) error {
 }
 
 func checkMaintenanceServiceDirectory(path string) error {
-	if runtime.GOOS == "windows" && os.Getenv("PEERIMETER_MAINTENANCE_E2E") == "1" {
-		return nil
-	}
 	return installstate.CheckDirectory(path)
 }
 
 func writeMaintenanceServiceFile(path string, data []byte) error {
-	if runtime.GOOS == "windows" && os.Getenv("PEERIMETER_MAINTENANCE_E2E") == "1" {
-		return os.WriteFile(path, data, 0600)
-	}
 	return installstate.WritePrivate(path, data)
 }
 
