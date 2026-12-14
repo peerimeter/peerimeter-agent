@@ -2,7 +2,9 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
@@ -65,6 +68,8 @@ type managedNetworkMetadata struct {
 	CLIKeyFingerprint    string `json:"cli_key_fingerprint,omitempty" yaml:"cli_key_fingerprint,omitempty"`
 	AllowInsecureHTTP    bool   `json:"allow_insecure_http,omitempty" yaml:"allow_insecure_http,omitempty"`
 	Unregistered         bool   `json:"unregistered,omitempty" yaml:"unregistered,omitempty"`
+	PeerListETag         string `json:"peer_list_etag,omitempty" yaml:"peer_list_etag,omitempty"`
+	PeerListConfigDigest string `json:"peer_list_config_digest,omitempty" yaml:"peer_list_config_digest,omitempty"`
 }
 
 type joinRemoteRegistrationError struct {
@@ -107,6 +112,7 @@ type managedPeerRefreshOptions struct {
 	client        *serviceapi.Client
 	networkID     string
 	nodeID        string
+	peerListETag  string
 	underlay      []string
 	desired       config.Config
 	tunnelAddress string
@@ -114,40 +120,71 @@ type managedPeerRefreshOptions struct {
 	keepAlive     *int
 }
 
-func refreshManagedPeers(options managedPeerRefreshOptions) (config.Config, error) {
+func refreshManagedPeers(options managedPeerRefreshOptions) (config.Config, string, error) {
 	ctx, client, networkID, nodeID, underlay, desired := options.ctx, options.client, options.networkID, options.nodeID, options.underlay, options.desired
-	peers, err := client.PullPeers(ctx, networkID, nodeID)
+	peers, etag, notModified, err := client.PullPeersConditional(ctx, networkID, nodeID, options.peerListETag)
 	if err != nil {
-		return config.Config{}, err
+		return config.Config{}, "", err
+	}
+	if notModified && etag == "" {
+		etag = options.peerListETag
 	}
 	if options.tunnelAddress != "" {
 		addr, err := netip.ParseAddr(options.tunnelAddress)
 		if err != nil || !addr.Is4() {
-			return config.Config{}, errors.New("service returned an invalid tunnel address")
+			return config.Config{}, "", errors.New("service returned an invalid tunnel address")
 		}
 		desired.Interface.Address = []string{addr.String() + "/32"}
 	}
 	if options.mtu >= 576 && options.mtu <= 65535 {
 		desired.Interface.MTU = options.mtu
 	}
-	keepAlive := defaultPersistentKeepaliveSeconds
-	if options.keepAlive != nil && *options.keepAlive >= 0 && *options.keepAlive <= 65535 {
-		keepAlive = *options.keepAlive
-	}
-	desired.Peers = nil
-	entries, routes := eligiblePeerEntries(underlay, peers.Peers)
-	for _, entry := range entries {
-		peer := entry.peer
-		endpoint := entry.endpoint
-		if discovery.EndpointConflictsWithRoutes(endpoint, routes) {
-			endpoint = peer.PublicEndpoint
-			if endpoint == "" || discovery.EndpointConflictsWithRoutes(endpoint, routes) {
-				continue
+	keepAlive := managedPeerKeepAlive(options.keepAlive)
+	if !notModified {
+		desired.Peers = nil
+		entries, routes := eligiblePeerEntries(underlay, peers.Peers)
+		for _, entry := range entries {
+			peer := entry.peer
+			endpoint := entry.endpoint
+			if discovery.EndpointConflictsWithRoutes(endpoint, routes) {
+				endpoint = peer.PublicEndpoint
+				if endpoint == "" || discovery.EndpointConflictsWithRoutes(endpoint, routes) {
+					continue
+				}
 			}
+			desired.Peers = append(desired.Peers, config.Peer{Name: peer.NodeID, PublicKey: peer.PublicKey, AllowedIPs: []string{peer.TunnelAddress + "/32"}, Endpoint: endpoint, PersistentKeepaliveSeconds: keepAlive})
 		}
-		desired.Peers = append(desired.Peers, config.Peer{Name: peer.NodeID, PublicKey: peer.PublicKey, AllowedIPs: []string{peer.TunnelAddress + "/32"}, Endpoint: endpoint, PersistentKeepaliveSeconds: keepAlive})
 	}
-	return desired, nil
+	return desired, etag, nil
+}
+
+func managedPeerKeepAlive(override *int) int {
+	if override != nil && *override >= 0 && *override <= 65535 {
+		return *override
+	}
+	return defaultPersistentKeepaliveSeconds
+}
+
+func managedPeerConfigDigest(peers []config.Peer, underlay []string, keepAlive int) string {
+	ordered := append([]config.Peer(nil), peers...)
+	sort.Slice(ordered, func(i, j int) bool {
+		if ordered[i].Name != ordered[j].Name {
+			return ordered[i].Name < ordered[j].Name
+		}
+		return ordered[i].PublicKey < ordered[j].PublicKey
+	})
+	orderedUnderlay := append([]string(nil), underlay...)
+	sort.Strings(orderedUnderlay)
+	encoded, err := json.Marshal(struct {
+		Peers     []config.Peer
+		Underlay  []string
+		KeepAlive int
+	}{Peers: ordered, Underlay: orderedUnderlay, KeepAlive: keepAlive})
+	if err != nil {
+		return ""
+	}
+	digest := sha256.Sum256(encoded)
+	return hex.EncodeToString(digest[:])
 }
 
 func newJoinCommand(app *application) *cobra.Command {
@@ -418,7 +455,7 @@ func runJoinBundleWithLock(ctx context.Context, app *application, opts joinOptio
 		return &joinRemoteRegistrationError{state: "registered", err: errors.New("service assigned a tunnel address outside the network CIDR")}
 	}
 	desired := config.Config{Version: 1, Mode: "static", Network: config.Network{ID: network.ID, Name: network.Name, CIDR: network.CIDR}, Interface: config.Interface{PrivateKeyFile: keyPath, Address: []string{address.String() + "/32"}, ListenPort: opts.listenPort}}
-	initial, err := refreshManagedPeers(managedPeerRefreshOptions{ctx: ctx, client: client, networkID: networkID, nodeID: nodeID, underlay: underlay.Addresses, desired: desired})
+	initial, _, err := refreshManagedPeers(managedPeerRefreshOptions{ctx: ctx, client: client, networkID: networkID, nodeID: nodeID, underlay: underlay.Addresses, desired: desired})
 	if err != nil {
 		return &joinRemoteRegistrationError{state: "registered", err: err}
 	}

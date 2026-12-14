@@ -185,6 +185,69 @@ func TestPullPeersUsesEnrollmentAuthorization(t *testing.T) {
 	}
 }
 
+func TestPullPeersConditionalUsesETagAndAcceptsNotModified(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			if got := r.Header.Get("If-None-Match"); got != "" {
+				t.Errorf("initial If-None-Match = %q, want empty", got)
+			}
+			w.Header().Set("ETag", `"peer-list-1"`)
+			_, _ = io.WriteString(w, `{"version":1,"peers":{}}`)
+			return
+		}
+		if got := r.Header.Get("If-None-Match"); got != `"peer-list-1"` {
+			t.Errorf("If-None-Match = %q", got)
+		}
+		w.Header().Set("ETag", `"peer-list-1"`)
+		w.WriteHeader(http.StatusNotModified)
+	}))
+	defer server.Close()
+	client := newClient(JoinBundle{APIURL: server.URL, EnrollmentToken: "test-secret"}, server.Client())
+	peers, etag, notModified, err := client.PullPeersConditional(context.Background(), "net-a", "node-a", "")
+	if err != nil || notModified || etag != `"peer-list-1"` || peers.Peers == nil {
+		t.Fatalf("initial pull peers=%+v etag=%q notModified=%t err=%v", peers, etag, notModified, err)
+	}
+	peers, nextETag, notModified, err := client.PullPeersConditional(context.Background(), "net-a", "node-a", etag)
+	if err != nil || !notModified || nextETag != etag || peers.Peers != nil || calls != 2 {
+		t.Fatalf("conditional pull peers=%+v etag=%q notModified=%t calls=%d err=%v", peers, nextETag, notModified, calls, err)
+	}
+}
+
+func TestGetNodeRegistrationFetchesOnlyRequestedNode(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/networks/net-a/nodes/node-a/registration" {
+			t.Errorf("registration request = %s %s", r.Method, r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer test-secret" {
+			t.Errorf("Authorization = %q", got)
+		}
+		_, _ = io.WriteString(w, `{"version":1,"node_id":"node-a","public_key":"key-a"}`)
+	}))
+	defer server.Close()
+	client := newClient(JoinBundle{APIURL: server.URL, EnrollmentToken: "test-secret"}, server.Client())
+	registration, err := client.GetNodeRegistration(context.Background(), "net-a", "node-a")
+	if err != nil || !strings.Contains(string(registration), `"node_id":"node-a"`) {
+		t.Fatalf("node registration = %s, err=%v", registration, err)
+	}
+}
+
+func TestGetNodeRegistrationReportsUnavailableLegacyRoute(t *testing.T) {
+	for _, status := range []int{http.StatusNotFound, http.StatusMethodNotAllowed} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(status)
+			}))
+			defer server.Close()
+			client := newClient(JoinBundle{APIURL: server.URL, EnrollmentToken: "test-secret"}, server.Client())
+			if _, err := client.GetNodeRegistration(context.Background(), "net-a", "node-a"); !errors.Is(err, ErrNodeRegistrationRouteUnavailable) {
+				t.Fatalf("registration route error = %v", err)
+			}
+		})
+	}
+}
+
 func TestRotateCLICredentialValidatesScopeAndDoesNotNeedDashboardAuth(t *testing.T) {
 	newToken := "pmcli_" + strings.Repeat("b", 43)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

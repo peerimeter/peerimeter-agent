@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -192,6 +193,10 @@ func syncManagedNetwork(ctx context.Context, app *application, opts syncOptions,
 	if nodeID == "" {
 		return 0, errors.New("--node-id is required because this network has no saved node ID")
 	}
+	serviceAPIURL := opts.apiURL
+	if serviceAPIURL == "" && metadataErr == nil {
+		serviceAPIURL = metadata.APIURL
+	}
 	serviceOptions := serviceConfigOptions{networkID: networkID, apiURL: opts.apiURL, allowInsecureHTTP: opts.allowInsecureHTTP, debug: app.debug}
 	identity, err := local.GetIdentity(ctx, runtimeDir)
 	if err != nil {
@@ -267,9 +272,15 @@ func syncManagedNetwork(ctx context.Context, app *application, opts syncOptions,
 		return 0, err
 	}
 	result = "peer_fetch_failed"
-	updated, err := refreshManagedPeers(managedPeerRefreshOptions{
+	peerListETag := ""
+	if metadataErr == nil && metadata.NodeID == nodeID && sameServiceEndpoint(metadata.APIURL, serviceAPIURL) && metadata.PeerListConfigDigest != "" &&
+		managedPeerConfigDigest(current.Peers, underlay.Addresses, managedPeerKeepAlive(desiredKeepAlive)) == metadata.PeerListConfigDigest {
+		peerListETag = metadata.PeerListETag
+	}
+	updated, responseETag, err := refreshManagedPeers(managedPeerRefreshOptions{
 		ctx: ctx, client: client, networkID: networkID, nodeID: nodeID, underlay: underlay.Addresses,
 		desired: current, tunnelAddress: registered.TunnelAddress, mtu: desiredMTU, keepAlive: desiredKeepAlive,
+		peerListETag: peerListETag,
 	})
 	if err != nil {
 		return 0, err
@@ -284,6 +295,16 @@ func syncManagedNetwork(ctx context.Context, app *application, opts syncOptions,
 	}
 	if err := local.ApplyConfig(ctx, runtimeDir, identity, data, app.out); err != nil {
 		return 0, fmt.Errorf("cannot apply refreshed peer configuration: %w", err)
+	}
+	if metadataErr == nil && metadata.NodeID == nodeID && sameServiceEndpoint(metadata.APIURL, serviceAPIURL) {
+		configDigest := managedPeerConfigDigest(updated.Peers, underlay.Addresses, managedPeerKeepAlive(desiredKeepAlive))
+		if metadata.PeerListETag != responseETag || metadata.PeerListConfigDigest != configDigest {
+			metadata.PeerListETag = responseETag
+			metadata.PeerListConfigDigest = configDigest
+			if err := saveManagedNetworkMetadata(layout.StateDir, metadata); err != nil {
+				slog.Warn("could not cache the peer-list revision", "network_id", networkID, "error", err)
+			}
+		}
 	}
 	result = "applied"
 	return len(updated.Peers), nil

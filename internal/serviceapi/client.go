@@ -33,6 +33,7 @@ var ErrPublicEndpointConflict = errors.New("public endpoint is already registere
 var ErrEnrollmentTokenRejected = errors.New("Peerimeter Service rejected this device's credential; authorize the device again or get a fresh join token and run 'peerimeter-agent join'")
 var ErrSelfUnregistrationUnavailable = errors.New("service cannot verify this node's self-unregistration key; an administrator must remove the old node before rejoining")
 var ErrRevocationKeyConflict = errors.New("the existing node registration has no self-unregistration key; an administrator must remove the old node before rejoining")
+var ErrNodeRegistrationRouteUnavailable = errors.New("node registration route is unavailable")
 var ErrNotFound = errors.New("service resource not found")
 
 // JoinBundle is the decoded Base64URL JSON token returned by the service.
@@ -352,6 +353,42 @@ func (c *Client) PullPeers(ctx context.Context, networkID, nodeID string) (PeerS
 	return c.pullPeerSet(ctx, "/api/v1/networks/"+url.PathEscape(networkID)+"/nodes/"+url.PathEscape(nodeID)+"/peers")
 }
 
+// PullPeersConditional reuses an ETag from a previous peer-list response when available.
+func (c *Client) PullPeersConditional(ctx context.Context, networkID, nodeID, etag string) (PeerSet, string, bool, error) {
+	if c.token == "" || c.http == nil {
+		return PeerSet{}, "", false, errors.New("service API client is not configured")
+	}
+	if !config.ValidIdentifier(networkID) || !config.ValidIdentifier(nodeID) {
+		return PeerSet{}, "", false, errors.New("network or node ID is invalid")
+	}
+	path := "/api/v1/networks/" + url.PathEscape(networkID) + "/nodes/" + url.PathEscape(nodeID) + "/peers"
+	var headers http.Header
+	if etag != "" {
+		headers = http.Header{"If-None-Match": []string{etag}}
+	}
+	res, retries, err := c.doWithRetryHeaders(ctx, http.MethodGet, path, nil, headers)
+	if err != nil {
+		return PeerSet{}, "", false, c.requestFailure(err, http.MethodGet, path, retries)
+	}
+	defer res.Body.Close()
+	responseETag := res.Header.Get("ETag")
+	if res.StatusCode == http.StatusNotModified {
+		return PeerSet{}, responseETag, true, nil
+	}
+	if res.StatusCode != http.StatusOK {
+		return PeerSet{}, "", false, c.responseError(res, http.MethodGet, path, retries)
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, maxConfigSize+1))
+	if err != nil || len(data) > maxConfigSize || !validPeerSet(data) {
+		return PeerSet{}, "", false, c.responseBodyError("service returned an invalid peer list", data)
+	}
+	var result PeerSet
+	if err := json.Unmarshal(data, &result); err != nil || result.Version != 1 || result.Peers == nil {
+		return PeerSet{}, "", false, c.responseBodyError("service returned an invalid peer list", data)
+	}
+	return result, responseETag, false, nil
+}
+
 // GetNodeConfig fetches per-node settings stored on the service, if any.
 func (c *Client) GetNodeConfig(ctx context.Context, networkID, nodeID string) (NodeConfig, bool, error) {
 	if !config.ValidIdentifier(networkID) || !config.ValidIdentifier(nodeID) {
@@ -379,6 +416,33 @@ func (c *Client) PullNetworkPeers(ctx context.Context, networkID string) (PeerSe
 		return PeerSet{}, errors.New("network ID is invalid")
 	}
 	return c.pullPeerSet(ctx, "/api/v1/networks/"+url.PathEscape(networkID)+"/peers")
+}
+
+// GetNodeRegistration fetches only the caller's registered node document.
+func (c *Client) GetNodeRegistration(ctx context.Context, networkID, nodeID string) (json.RawMessage, error) {
+	if !config.ValidIdentifier(networkID) || !config.ValidIdentifier(nodeID) {
+		return nil, errors.New("network or node ID is invalid")
+	}
+	path := "/api/v1/networks/" + url.PathEscape(networkID) + "/nodes/" + url.PathEscape(nodeID) + "/registration"
+	if c.token == "" || c.http == nil {
+		return nil, errors.New("service API client is not configured")
+	}
+	res, retries, err := c.doWithRetry(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, c.requestFailure(err, http.MethodGet, path, retries)
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusMethodNotAllowed {
+		return nil, ErrNodeRegistrationRouteUnavailable
+	}
+	if res.StatusCode != http.StatusOK {
+		return nil, c.responseError(res, http.MethodGet, path, retries)
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, maxConfigSize+1))
+	if err != nil || len(data) > maxConfigSize || !validConfig(data) {
+		return nil, c.responseBodyError("service returned an invalid node registration", data)
+	}
+	return json.RawMessage(data), nil
 }
 
 func (c *Client) pullPeerSet(ctx context.Context, path string) (PeerSet, error) {
@@ -587,12 +651,21 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte) 
 }
 
 func (c *Client) doWithRetry(ctx context.Context, method, path string, body []byte) (*http.Response, int, error) {
+	return c.doWithRetryHeaders(ctx, method, path, body, nil)
+}
+
+func (c *Client) doWithRetryHeaders(ctx context.Context, method, path string, body []byte, headers http.Header) (*http.Response, int, error) {
 	for retry := 0; ; retry++ {
 		req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bytes.NewReader(body))
 		if err != nil {
 			return nil, retry, errors.New("could not create service API request")
 		}
 		req.Header.Set("Authorization", "Bearer "+c.token)
+		for name, values := range headers {
+			for _, value := range values {
+				req.Header.Add(name, value)
+			}
+		}
 		if syncID := syncIDFromContext(ctx); syncID != "" {
 			req.Header.Set("X-Peerimeter-Sync-ID", syncID)
 		}

@@ -14,8 +14,24 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/stunprobe"
 )
+
+func TestManagedPeerConfigDigestIgnoresPeerOrder(t *testing.T) {
+	peers := []config.Peer{
+		{Name: "node-b", PublicKey: "key-b", AllowedIPs: []string{"10.0.0.3/32"}, Endpoint: "192.0.2.3:51820"},
+		{Name: "node-a", PublicKey: "key-a", AllowedIPs: []string{"10.0.0.2/32"}, Endpoint: "192.0.2.2:51820"},
+	}
+	reversed := []config.Peer{peers[1], peers[0]}
+	if managedPeerConfigDigest(peers, []string{"192.0.2.1/24"}, 25) != managedPeerConfigDigest(reversed, []string{"192.0.2.1/24"}, 25) {
+		t.Fatal("peer-list digest changed when peer order changed")
+	}
+	baseline := managedPeerConfigDigest(peers, []string{"192.0.2.1/24"}, 25)
+	if managedPeerConfigDigest(peers, []string{"10.0.0.1/24"}, 25) == baseline || managedPeerConfigDigest(peers, []string{"192.0.2.1/24"}, 0) == baseline {
+		t.Fatal("peer-list digest did not change when an endpoint-selection input changed")
+	}
+}
 
 func TestEligiblePeerEntriesExcludePeersWithoutUsableEndpoint(t *testing.T) {
 	peers := map[string]json.RawMessage{
