@@ -533,6 +533,9 @@ func TestEphemeralRefreshRetainsProbeIntentAfterTransientRegistrationFailure(t *
 	var registeredCandidates []serviceapi.EndpointCandidate
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/networks/network/nodes/node/registration":
+			// Simulate an older service that only exposes the complete peer list.
+			w.WriteHeader(http.StatusNotFound)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/networks/network/peers":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"version":    1,
