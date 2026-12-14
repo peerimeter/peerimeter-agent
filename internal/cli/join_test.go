@@ -33,6 +33,46 @@ func TestManagedPeerConfigDigestIgnoresPeerOrder(t *testing.T) {
 	}
 }
 
+func TestCacheManagedPeerListRevisionDoesNotRestoreRemovedEnrollment(t *testing.T) {
+	stateDir := t.TempDir()
+	metadata := managedNetworkMetadata{Version: 1, APIURL: "https://api.example.test", NetworkID: "network-a", NodeID: "node-a", Unregistered: true}
+	if err := saveManagedNetworkMetadata(stateDir, metadata); err != nil {
+		t.Fatal(err)
+	}
+	expected := metadata
+	expected.Unregistered = false
+	if err := cacheManagedPeerListRevision(context.Background(), stateDir, expected, `"etag"`, "digest"); err != nil {
+		t.Fatal(err)
+	}
+	current, err := readManagedNetworkMetadata(stateDir, metadata.NetworkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !current.Unregistered || current.PeerListETag != "" || current.PeerListConfigDigest != "" {
+		t.Fatalf("cached sync metadata restored the enrollment after leave: %+v", current)
+	}
+}
+
+func TestCacheManagedPeerListRevisionSkipsReplacedEnrollment(t *testing.T) {
+	stateDir := t.TempDir()
+	current := managedNetworkMetadata{Version: 1, APIURL: "https://api.example.test", NetworkID: "network-a", NodeID: "new-node"}
+	if err := saveManagedNetworkMetadata(stateDir, current); err != nil {
+		t.Fatal(err)
+	}
+	expected := current
+	expected.NodeID = "old-node"
+	if err := cacheManagedPeerListRevision(context.Background(), stateDir, expected, `"etag"`, "digest"); err != nil {
+		t.Fatal(err)
+	}
+	actual, err := readManagedNetworkMetadata(stateDir, current.NetworkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if actual.NodeID != current.NodeID || actual.PeerListETag != "" || actual.PeerListConfigDigest != "" {
+		t.Fatalf("cached sync metadata changed the replacement enrollment: %+v", actual)
+	}
+}
+
 func TestEligiblePeerEntriesExcludePeersWithoutUsableEndpoint(t *testing.T) {
 	peers := map[string]json.RawMessage{
 		"reachable":   json.RawMessage(`{"version":1,"node_id":"reachable","public_key":"key-a","tunnel_address":"10.90.0.2","listen_port":51820,"local_addresses":["192.168.1.20/24"]}`),
