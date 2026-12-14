@@ -79,13 +79,23 @@ func refreshManagedRegistration(options managedRegistrationOptions) (serviceapi.
 
 func loadManagedRegistration(options managedRegistrationOptions) (registeredPeer, error) {
 	ctx, client, networkID, nodeID, publicKey := options.ctx, options.client, options.networkID, options.nodeID, options.publicKey
-	registeredNodes, err := client.PullNetworkPeers(ctx, networkID)
+	raw, err := client.GetNodeRegistration(ctx, networkID, nodeID)
+	if errors.Is(err, serviceapi.ErrNodeRegistrationRouteUnavailable) {
+		// Older service versions do not expose the node-scoped registration route.
+		// Keep sync compatible until the service is upgraded.
+		registeredNodes, listErr := client.PullNetworkPeers(ctx, networkID)
+		if listErr != nil {
+			return registeredPeer{}, fmt.Errorf("cannot read current node registration: %w", listErr)
+		}
+		var found bool
+		raw, found = registeredNodes.Peers[nodeID]
+		if !found {
+			return registeredPeer{}, errors.New("node is not registered in the selected network; run join again")
+		}
+		err = nil
+	}
 	if err != nil {
 		return registeredPeer{}, fmt.Errorf("cannot read current node registration: %w", err)
-	}
-	raw, ok := registeredNodes.Peers[nodeID]
-	if !ok {
-		return registeredPeer{}, errors.New("node is not registered in the selected network; run join again")
 	}
 	var previous registeredPeer
 	if err := json.Unmarshal(raw, &previous); err != nil || previous.Version != 1 || previous.NodeID != nodeID || previous.TunnelAddress == "" {
