@@ -298,16 +298,31 @@ func syncManagedNetwork(ctx context.Context, app *application, opts syncOptions,
 	}
 	if metadataErr == nil && metadata.NodeID == nodeID && sameServiceEndpoint(metadata.APIURL, serviceAPIURL) {
 		configDigest := managedPeerConfigDigest(updated.Peers, underlay.Addresses, managedPeerKeepAlive(desiredKeepAlive))
-		if metadata.PeerListETag != responseETag || metadata.PeerListConfigDigest != configDigest {
-			metadata.PeerListETag = responseETag
-			metadata.PeerListConfigDigest = configDigest
-			if err := saveManagedNetworkMetadata(layout.StateDir, metadata); err != nil {
-				slog.Warn("could not cache the peer-list revision", "network_id", networkID, "error", err)
-			}
+		if err := cacheManagedPeerListRevision(ctx, layout.StateDir, metadata, responseETag, configDigest); err != nil {
+			slog.Warn("could not cache the peer-list revision", "network_id", networkID, "error", err)
 		}
 	}
 	result = "applied"
 	return len(updated.Peers), nil
+}
+
+func cacheManagedPeerListRevision(ctx context.Context, stateDir string, expected managedNetworkMetadata, etag, configDigest string) error {
+	lock, err := acquireJoinLock(ctx, stateDir)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+
+	current, err := readManagedNetworkMetadata(stateDir, expected.NetworkID)
+	if err != nil || current.Unregistered || current.NodeID != expected.NodeID || !sameServiceEndpoint(current.APIURL, expected.APIURL) {
+		return nil
+	}
+	if current.PeerListETag == etag && current.PeerListConfigDigest == configDigest {
+		return nil
+	}
+	current.PeerListETag = etag
+	current.PeerListConfigDigest = configDigest
+	return saveManagedNetworkMetadata(stateDir, current)
 }
 
 type syncAuditOptions struct {
