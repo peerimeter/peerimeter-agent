@@ -398,6 +398,10 @@ sudo peerimeter-agent join --token-file /secure/join-token.txt
 sudo peerimeter-agent join --token 'BASE64URL_TOKEN'
 # or authorize this CLI from the dashboard (HTTPS is assumed if omitted)
 sudo peerimeter-agent join --api-url service.example.test
+# or use QR code authorization (scan/open on another device, enter the 8-digit code)
+sudo peerimeter-agent join --api-url service.example.test --auth-mode qr_code
+# or start the guided setup (optional service install + enable, then join)
+sudo peerimeter-agent configure
 # or start the no-token flow from a non-interactive POSIX shell
 sudo peerimeter-agent join --api-url https://service.example.test </dev/null
 ```

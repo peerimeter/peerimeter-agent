@@ -45,7 +45,8 @@ On Android, set both `PEERIMETER_WG_ENGINE=userspace` and
 | `validate-config` | Validate a static YAML config and its key |
 | `run` | Run every network YAML in `--config-dir` (or one with `--network`/`--config`); `--manage-hosts=false` disables hosts-file updates |
 | `daemon` | Run configured networks, sync joined networks, watch config-dir for changes, and apply eligible managed update jobs |
-| `join` | Enroll with a join token or browser authorization (`--api-url`); maintenance-only networks cannot be joined as regular meshes, and new networks get an OS-selected free UDP port unless `--listen-port` is set |
+| `configure` | Interactively install/enable the native OS service (optional) and then run `join` (browser or QR code authorization). Invoked automatically after eligible fresh interactive installer runs unless `--skip-configure` / `-SkipConfigure` is passed (Unix upgrades with an existing binary and Windows installs that restart an existing service skip auto-configuration) |
+| `join` | Enroll with a join token, browser authorization, or QR code authorization (`--api-url`, `--auth-mode browser\|qr_code`); maintenance-only networks cannot be joined as regular meshes, and new networks get an OS-selected free UDP port unless `--listen-port` is set |
 | `credential` | Renew a valid managed CLI credential without repeating dashboard sign-in |
 | `leave [network-id]` | Stop and remove selected enrollments. Omit the ID in a terminal to select networks; use a single selection with `--node-id` or `--api-url`. `--local-only` skips service contact. |
 | `sync` | Refresh all joined networks or select one with `--network-id`; under `sudo`, detects managed credentials in the invoking user's state directory |

@@ -188,7 +188,7 @@ func managedPeerConfigDigest(peers []config.Peer, underlay []string, keepAlive i
 }
 
 func newJoinCommand(app *application) *cobra.Command {
-	var nodeID, operator, token, tokenFile, apiURL string
+	var nodeID, operator, token, tokenFile, apiURL, authMode string
 	var allowInsecureHTTP bool
 	var listenPort int
 	var dirs paths.Options
@@ -200,6 +200,10 @@ func newJoinCommand(app *application) *cobra.Command {
 		if token != "" && tokenFileSet {
 			return errors.New("--token and --token-file cannot be used together")
 		}
+		parsedAuthMode, err := parseJoinAuthMode(authMode)
+		if err != nil {
+			return err
+		}
 		selectedTokenFile := selectJoinTokenInput(token, tokenFile, tokenFileSet)
 		if token == "" && !tokenFileSet {
 			if ready, err := implicitJoinTokenReady(app.in); err != nil {
@@ -208,12 +212,13 @@ func newJoinCommand(app *application) *cobra.Command {
 				selectedTokenFile = "-"
 			}
 		}
-		return runJoin(cmd.Context(), app, joinOptions{nodeID: nodeID, operator: operator, token: token, tokenFile: selectedTokenFile, tokenFileSet: tokenFileSet, apiURL: apiURL, listenPort: listenPort, listenPortSet: cmd.Flags().Changed("listen-port"), allowInsecureHTTP: allowInsecureHTTP, dirs: dirs})
+		return runJoin(cmd.Context(), app, joinOptions{nodeID: nodeID, operator: operator, token: token, tokenFile: selectedTokenFile, tokenFileSet: tokenFileSet, apiURL: apiURL, authMode: parsedAuthMode, listenPort: listenPort, listenPortSet: cmd.Flags().Changed("listen-port"), allowInsecureHTTP: allowInsecureHTTP, dirs: dirs})
 	})}
-	cmd.Long = "Register this agent using a network-scoped join token or browser authorization. Tokens may be supplied with --token or --token-file; use --token-file - to read from stdin. With no token input, --api-url starts browser authorization; an interactive terminal offers saved service API URLs and a custom URL field, and accepts a pasted callback URL if the browser cannot reach this machine. API URLs without a scheme default to https://. The node ID defaults to the machine hostname. Start a tunnel separately with run --config."
+	cmd.Long = "Register this agent using a network-scoped join token, browser authorization, or QR code authorization. Tokens may be supplied with --token or --token-file; use --token-file - to read from stdin. With no token input, an interactive terminal offers browser authorization (local callback) or QR code authorization (scan/open URL on another device and enter the 8-digit code). API URLs without a scheme default to https://. The node ID defaults to the machine hostname. Start a tunnel separately with run --config."
 	cmd.Flags().StringVar(&token, "token", "", "Join token (prefer --token-file for sensitive values)")
 	cmd.Flags().StringVar(&tokenFile, "token-file", "", "Read join token from this file, or - for stdin")
-	cmd.Flags().StringVar(&apiURL, "api-url", "", "Service API URL for browser authorization (defaults to https:// when scheme is omitted)")
+	cmd.Flags().StringVar(&apiURL, "api-url", "", "Service API URL for authorization (defaults to https:// when scheme is omitted)")
+	cmd.Flags().StringVar(&authMode, "auth-mode", "", "Authorization mode when no token is supplied: browser or qr_code")
 	cmd.Flags().StringVar(&nodeID, "node-id", "", "Optional stable node ID (defaults to hostname)")
 	cmd.Flags().IntVar(&listenPort, "listen-port", 0, "WireGuard UDP listen port (allocated automatically when omitted)")
 	cmd.Flags().StringVar(&operator, "operator", "", "Authorized local username/UID or Windows account/SID")
@@ -239,6 +244,7 @@ type joinOptions struct {
 	tokenFile         string
 	tokenFileSet      bool
 	apiURL            string
+	authMode          string
 	listenPort        int
 	listenPortSet     bool
 	allowInsecureHTTP bool
@@ -250,7 +256,7 @@ func runJoin(ctx context.Context, app *application, opts joinOptions) error {
 		return errors.New("--token-file requires a file path or - for stdin")
 	}
 	if opts.token == "" && opts.tokenFile == "" && !opts.tokenFileSet {
-		return runBrowserJoin(ctx, app, opts)
+		return runInteractiveOrBrowserJoin(ctx, app, opts)
 	}
 	token, err := readJoinToken(opts.token, opts.tokenFile, app.in)
 	if err != nil {
@@ -262,9 +268,9 @@ func runJoin(ctx context.Context, app *application, opts joinOptions) error {
 				return errors.New("explicit join token file is empty")
 			}
 			if opts.apiURL != "" && !opts.tokenFileSet {
-				return runBrowserJoin(ctx, app, opts)
+				return runInteractiveOrBrowserJoin(ctx, app, opts)
 			}
-			return errors.New("no join token was provided; use --api-url for browser enrollment or provide --token/--token-file")
+			return errors.New("no join token was provided; use --api-url for browser or QR code enrollment, or provide --token/--token-file")
 		}
 		return err
 	}
@@ -273,6 +279,21 @@ func runJoin(ctx context.Context, app *application, opts joinOptions) error {
 		return err
 	}
 	return runJoinBundle(ctx, app, opts, bundle)
+}
+
+func runInteractiveOrBrowserJoin(ctx context.Context, app *application, opts joinOptions) error {
+	mode := opts.authMode
+	if mode == "" {
+		selected, err := promptJoinAuthMode(app.in, app.promptOut, shouldColor(app.promptOut, app.color))
+		if err != nil {
+			return err
+		}
+		mode = selected
+	}
+	if mode == cliAuthModeQRCode {
+		return runQRCodeJoin(ctx, app, opts)
+	}
+	return runBrowserJoin(ctx, app, opts)
 }
 
 func runJoinBundle(ctx context.Context, app *application, opts joinOptions, bundle serviceapi.JoinBundle) error {

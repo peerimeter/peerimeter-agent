@@ -1,0 +1,173 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+)
+
+func TestParseJoinAuthMode(t *testing.T) {
+	cases := []struct {
+		input   string
+		want    string
+		wantErr bool
+	}{
+		{"", "", false},
+		{"browser", cliAuthModeBrowser, false},
+		{"BROWSER", cliAuthModeBrowser, false},
+		{"qr", cliAuthModeQRCode, false},
+		{"qr_code", cliAuthModeQRCode, false},
+		{"qr-code", cliAuthModeQRCode, false},
+		{"invalid", "", true},
+	}
+	for _, tc := range cases {
+		got, err := parseJoinAuthMode(tc.input)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("parseJoinAuthMode(%q) err = %v, wantErr %v", tc.input, err, tc.wantErr)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("parseJoinAuthMode(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+}
+
+func TestNormalizeQRCodeInput(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+		ok   bool
+	}{
+		{"12345678", "12345678", true},
+		{"1234 5678", "12345678", true},
+		{"1234-5678", "12345678", true},
+		{" 0012 - 3456 \n", "00123456", true},
+		{"1234567", "", false},
+		{"123456789", "", false},
+		{"1234abcd", "", false},
+		{"", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := normalizeQRCodeInput(tc.raw)
+		if ok != tc.ok || got != tc.want {
+			t.Errorf("normalizeQRCodeInput(%q) = (%q, %v), want (%q, %v)", tc.raw, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestRenderQRCodeTerminal(t *testing.T) {
+	rendered, err := renderQRCodeTerminal("https://dashboard.example.com/?cli_request=test")
+	if err != nil {
+		t.Fatalf("renderQRCodeTerminal failed: %v", err)
+	}
+	if !strings.ContainsAny(rendered, "█▀▄") {
+		t.Fatalf("expected Unicode block characters in QR output, got %q", rendered)
+	}
+	lines := strings.Split(strings.TrimSuffix(rendered, "\n"), "\n")
+	if len(lines) < 10 {
+		t.Fatalf("expected at least 10 QR lines, got %d", len(lines))
+	}
+}
+
+func TestReadQRCodeInputRetriesOnInvalidCode(t *testing.T) {
+	input := strings.NewReader("abc\n1234 5678\n")
+	var output bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	code, err := readQRCodeInput(ctx, input, &output)
+	if err != nil {
+		t.Fatalf("readQRCodeInput failed: %v", err)
+	}
+	if code != "12345678" {
+		t.Fatalf("got code %q, want %q", code, "12345678")
+	}
+	if !strings.Contains(output.String(), "Invalid code") {
+		t.Fatalf("expected retry message in output, got %q", output.String())
+	}
+}
+
+func TestSelectChoiceModel(t *testing.T) {
+	choices := []selectChoice{
+		{id: "first", title: "First", description: "First option"},
+		{id: "second", title: "Second", description: "Second option"},
+	}
+	model := newSelectChoiceModel("Pick one", choices, false)
+	next, _ := model.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	next, _ = next.(selectChoiceModel).Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	finished := next.(selectChoiceModel)
+	if !finished.done || finished.cancelled || finished.selected != "second" {
+		t.Fatalf("unexpected model state: done=%v cancelled=%v selected=%q", finished.done, finished.cancelled, finished.selected)
+	}
+	cancelModel := newSelectChoiceModel("Pick one", choices, false)
+	cancelled, _ := cancelModel.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if !cancelled.(selectChoiceModel).cancelled {
+		t.Fatal("expected escape to cancel selection")
+	}
+}
+
+func TestConfigureCommandValidation(t *testing.T) {
+	var out, errOut bytes.Buffer
+	app := &application{out: &out, promptOut: &errOut, in: strings.NewReader("")}
+	root := newRootCommand(app)
+	root.SetArgs([]string{"configure", "--install-service", "--skip-service"})
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "cannot be used together") {
+		t.Fatalf("expected mutually exclusive flag error, got %v", err)
+	}
+
+	root = newRootCommand(&application{out: &out, promptOut: &errOut, in: strings.NewReader("")})
+	root.SetArgs([]string{"configure", "--skip-service", "--auth-mode", "bogus"})
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "--auth-mode") {
+		t.Fatalf("expected invalid auth-mode error, got %v", err)
+	}
+}
+
+func TestQRAuthorizationHTTPHelpers(t *testing.T) {
+	var seenCreate map[string]string
+	var seenExchange map[string]string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/cli/authorization":
+			body, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(body, &seenCreate)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"request_id":        "req-123",
+				"authorization_url": "https://dashboard.example.com/?cli_request=req-123",
+			})
+		case "/api/v1/cli/token":
+			body, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(body, &seenExchange)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"credential_id": "cred-1",
+				"credential":    "pmcli_test_credential",
+				"network_ids":   []string{"net-1"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	start, err := createCLIQRAuthorization(context.Background(), server.URL, "state-val", "challenge-val", "my-node", "dev-id", true)
+	if err != nil {
+		t.Fatalf("createCLIQRAuthorization failed: %v", err)
+	}
+	if start.RequestID != "req-123" || seenCreate["auth_mode"] != cliAuthModeQRCode {
+		t.Fatalf("unexpected start/payload: %#v / %#v", start, seenCreate)
+	}
+	cred, err := exchangeCLIQRCode(context.Background(), server.URL, "req-123", "12345678", "verifier-val", true)
+	if err != nil {
+		t.Fatalf("exchangeCLIQRCode failed: %v", err)
+	}
+	if cred.CredentialID != "cred-1" || seenExchange["request_id"] != "req-123" || seenExchange["redirect_uri"] != cliQRCodeCallbackURI || seenExchange["code"] != "12345678" {
+		t.Fatalf("unexpected cred/payload: %#v / %#v", cred, seenExchange)
+	}
+}
