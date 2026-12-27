@@ -217,7 +217,7 @@ else
     if [ -t 0 ] && [ -t 1 ]; then
       progress 'Starting interactive configuration.'
       "$install_dir/peerimeter-agent" configure
-    elif [ -t 1 ] && [ -r /dev/tty ] && [ -w /dev/tty ]; then
+    elif [ -t 1 ] && (: </dev/tty) 2>/dev/null; then
       progress 'Starting interactive configuration.'
       "$install_dir/peerimeter-agent" configure </dev/tty >/dev/tty 2>&1
     fi

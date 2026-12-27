@@ -36,7 +36,7 @@ func parseJoinAuthMode(raw string) (string, error) {
 }
 
 func promptJoinAuthMode(reader io.Reader, output io.Writer, color bool) (string, error) {
-	if !isTerminalInput(reader) {
+	if !isInteractiveTerminalIO(reader, output) {
 		return cliAuthModeBrowser, nil
 	}
 	choices := []selectChoice{
