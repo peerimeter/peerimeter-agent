@@ -128,6 +128,18 @@ func TestConfigureCommandValidation(t *testing.T) {
 	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "--auth-mode") {
 		t.Fatalf("expected invalid auth-mode error, got %v", err)
 	}
+
+	root = newRootCommand(&application{out: &out, promptOut: &errOut, in: strings.NewReader("")})
+	root.SetArgs([]string{"configure", "--install-service", "--token", "   "})
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "cannot be empty") {
+		t.Fatalf("expected whitespace token error, got %v", err)
+	}
+
+	root = newRootCommand(&application{out: &out, promptOut: &errOut, in: strings.NewReader("")})
+	root.SetArgs([]string{"configure", "--install-service", "--token-file", ""})
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "--token-file") {
+		t.Fatalf("expected empty token-file error, got %v", err)
+	}
 }
 
 func TestQRAuthorizationHTTPHelpers(t *testing.T) {

@@ -4,11 +4,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 
 	"charm.land/bubbles/v2/list"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"golang.org/x/term"
 )
+
+func isInteractiveTerminalIO(reader io.Reader, output io.Writer) bool {
+	inFile, inOK := reader.(*os.File)
+	outFile, outOK := output.(*os.File)
+	return inOK && outOK && term.IsTerminal(int(inFile.Fd())) && term.IsTerminal(int(outFile.Fd()))
+}
 
 type selectChoice struct {
 	id          string
@@ -116,6 +124,9 @@ func (model selectChoiceModel) View() tea.View {
 }
 
 func promptSelectChoice(reader io.Reader, output io.Writer, heading string, choices []selectChoice, color bool) (string, error) {
+	if !isInteractiveTerminalIO(reader, output) {
+		return "", errors.New("interactive terminal is required for selection")
+	}
 	if len(choices) == 0 {
 		return "", errors.New("no selection choices available")
 	}
