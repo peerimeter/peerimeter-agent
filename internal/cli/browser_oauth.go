@@ -96,51 +96,84 @@ func isTerminalInput(reader io.Reader) bool {
 	return ok && term.IsTerminal(int(file.Fd()))
 }
 
-func runBrowserJoin(ctx context.Context, app *application, options joinOptions) error {
+type preparedCLIJoin struct {
+	options          joinOptions
+	apiURL           string
+	deviceID         string
+	layout           paths.Layout
+	previousScope    []cliNetworkScopeEntry
+	previousNetworks []string
+}
+
+func prepareCLIJoin(ctx context.Context, app *application, options joinOptions) (preparedCLIJoin, error) {
 	apiURL := options.apiURL
 	if apiURL == "" {
 		if !isTerminalInput(app.in) {
-			return errors.New("browser enrollment needs a terminal or --api-url; provide --token/--token-file for automation")
+			return preparedCLIJoin{}, errors.New("browser enrollment needs a terminal or --api-url; provide --token/--token-file for automation")
 		}
 		suggestions, err := configuredAPIURLSuggestions(options.dirs)
 		if err != nil {
-			return err
+			return preparedCLIJoin{}, err
 		}
 		selection, err := promptAPIURL(app.in, app.promptOut, suggestions, shouldColor(app.promptOut, app.color))
 		if err != nil {
-			return err
+			return preparedCLIJoin{}, err
 		}
 		apiURL = selection.apiURL
 		options.allowInsecureHTTP = options.allowInsecureHTTP || selection.allowInsecureHTTP
 	}
 	apiURL, err := validateServiceAPIURL(apiURL, options.allowInsecureHTTP)
 	if err != nil {
-		return err
+		return preparedCLIJoin{}, err
 	}
 	if options.listenPortSet && (options.listenPort < 1 || options.listenPort > maxUDPPort) {
-		return errors.New("--listen-port must be between 1 and 65535")
+		return preparedCLIJoin{}, errors.New("--listen-port must be between 1 and 65535")
 	}
 	resolvedNodeID, err := resolveNodeID(options.nodeID)
 	if err != nil {
-		return err
+		return preparedCLIJoin{}, err
 	}
 	if !config.ValidIdentifier(resolvedNodeID) {
-		return errors.New("resolved node ID is invalid; use letters, numbers, dots, hyphens, or underscores")
+		return preparedCLIJoin{}, errors.New("resolved node ID is invalid; use letters, numbers, dots, hyphens, or underscores")
 	}
 	options.nodeID = resolvedNodeID
 	deviceID, err := loadOrCreateCLIInstallationID(ctx, options.dirs)
 	if err != nil {
-		return err
+		return preparedCLIJoin{}, err
 	}
 	layout, err := paths.Resolve(options.dirs)
 	if err != nil {
-		return err
+		return preparedCLIJoin{}, err
 	}
 	previousScope, err := snapshotServiceManagedCLINetworkScope(layout.StateDir, apiURL, deviceID)
 	if err != nil {
-		return fmt.Errorf("cannot safely determine this device's existing CLI scope; repair or restore the managed metadata and credential files, then rerun browser authorization: %w", err)
+		return preparedCLIJoin{}, fmt.Errorf("cannot safely determine this device's existing CLI scope; repair or restore the managed metadata and credential files, then rerun browser authorization: %w", err)
 	}
-	previousNetworks := cliScopeNetworkIDs(previousScope)
+	return preparedCLIJoin{
+		options:          options,
+		apiURL:           apiURL,
+		deviceID:         deviceID,
+		layout:           layout,
+		previousScope:    previousScope,
+		previousNetworks: cliScopeNetworkIDs(previousScope),
+	}, nil
+}
+
+func printPreviousCLIScopeWarning(output io.Writer, previousNetworks []string) error {
+	if len(previousNetworks) == 0 {
+		return nil
+	}
+	if _, err := fmt.Fprintf(output, "This device already has CLI-managed networks for this service: %s. Approve every listed network in the dashboard to retain sync access; approving fewer replaces the credential's network scope.\n", strings.Join(previousNetworks, ", ")); err != nil {
+		return errors.New("could not display existing CLI network scope")
+	}
+	return nil
+}
+
+func runBrowserJoin(ctx context.Context, app *application, options joinOptions) error {
+	prepared, err := prepareCLIJoin(ctx, app, options)
+	if err != nil {
+		return err
+	}
 	state, err := randomURLToken(32)
 	if err != nil {
 		return errors.New("could not create browser authorization state")
@@ -156,18 +189,16 @@ func runBrowserJoin(ctx context.Context, app *application, options joinOptions) 
 	}
 	challengeBytes := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(challengeBytes[:])
-	deviceName := defaultCLICredentialName(options.nodeID)
-	start, err := createCLIAuthorization(ctx, apiURL, callbackURL, state, challenge, deviceName, deviceID, options.allowInsecureHTTP)
+	deviceName := defaultCLICredentialName(prepared.options.nodeID)
+	start, err := createCLIAuthorization(ctx, prepared.apiURL, callbackURL, state, challenge, deviceName, prepared.deviceID, prepared.options.allowInsecureHTTP)
 	if err != nil {
 		return err
 	}
 	if start.RequestID == "" || !validAuthorizationURL(start.AuthorizationURL) {
 		return errors.New("service returned an invalid browser authorization URL")
 	}
-	if len(previousNetworks) > 0 {
-		if _, err := fmt.Fprintf(app.promptOut, "This device already has CLI-managed networks for this service: %s. Approve every listed network in the dashboard to retain sync access; approving fewer replaces the credential's network scope.\n", strings.Join(previousNetworks, ", ")); err != nil {
-			return errors.New("could not display existing CLI network scope")
-		}
+	if err := printPreviousCLIScopeWarning(app.promptOut, prepared.previousNetworks); err != nil {
+		return err
 	}
 	browserErr := openAuthorizationBrowser(ctx, start.AuthorizationURL)
 	if err := printAuthorizationURL(app.promptOut, start.AuthorizationURL, browserErr); err != nil {
@@ -190,6 +221,13 @@ func runBrowserJoin(ctx context.Context, app *application, options joinOptions) 
 	if err != nil {
 		return err
 	}
+	return completeCLIJoinWithExchange(ctx, app, prepared, func() (cliCredentialResponse, error) {
+		return exchangeCLIAuthCode(ctx, prepared.apiURL, callback.code, callbackURL, verifier, prepared.options.allowInsecureHTTP)
+	})
+}
+
+func completeCLIJoinWithExchange(ctx context.Context, app *application, prepared preparedCLIJoin, exchange func() (cliCredentialResponse, error)) error {
+	options, apiURL, deviceID, layout, previousScope, previousNetworks := prepared.options, prepared.apiURL, prepared.deviceID, prepared.layout, prepared.previousScope, prepared.previousNetworks
 	joinLock, err := acquireJoinLock(ctx, layout.StateDir)
 	if err != nil {
 		return fmt.Errorf("cannot serialize network enrollment: %w", err)
@@ -200,9 +238,9 @@ func runBrowserJoin(ctx context.Context, app *application, options joinOptions) 
 		return fmt.Errorf("cannot safely verify this device's existing CLI scope; no credential exchange was performed. Repair or restore the managed metadata and credential files, then rerun browser authorization: %w", err)
 	}
 	if !reflect.DeepEqual(previousScope, currentScope) {
-		return errors.New("managed network metadata or credential changed while browser authorization was open; no credential exchange was performed. Rerun join and approve every current network in the dashboard")
+		return errors.New("managed network metadata or credential changed while authorization was open; no credential exchange was performed. Rerun join and approve every current network in the dashboard")
 	}
-	credential, err := exchangeCLIAuthCode(ctx, apiURL, callback.code, callbackURL, verifier, options.allowInsecureHTTP)
+	credential, err := exchange()
 	if err != nil {
 		return fmt.Errorf("browser credential exchange outcome is uncertain; the service may have rotated the previous credential before the response was lost. Resolve the service error and rerun browser authorization for the full network scope: %w", err)
 	}

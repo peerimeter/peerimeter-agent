@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -14,6 +15,51 @@ import (
 	"github.com/peerimeter/peerimeter-agent/internal/service"
 	"github.com/spf13/cobra"
 )
+
+func prepareAndInstallDirectoryService(ctx context.Context, cfg service.Config) error {
+	if cfg.ConfigPath == "" && runtime.GOOS != "windows" {
+		cfg.DirectoryMode = true
+	}
+	if cfg.Operator == "" {
+		cfg.Operator = sudoServiceOperator()
+	}
+	installstate.TrustSudoUserForRun()
+	secret.TrustSudoUser()
+	if cfg.DirectoryMode {
+		layout, err := paths.Resolve(paths.Options{ConfigDir: cfg.ConfigDirectory, StateDir: cfg.StateDirectory, RuntimeDir: cfg.RuntimeDirectory})
+		if err != nil {
+			return err
+		}
+		if err := local.PrepareDirectory(layout.ConfigDir); err != nil {
+			return err
+		}
+		managedDir := filepath.Join(layout.StateDir, "managed")
+		if err := local.PrepareDirectory(managedDir); err != nil {
+			return err
+		}
+		joinLock, err := acquireJoinLock(ctx, layout.StateDir)
+		if err != nil {
+			return err
+		}
+		defer joinLock.Close()
+		configs, err := discoverManagedConfigsWithMissing(layout, true)
+		if errors.Is(err, errNoManagedConfigurations) {
+			configs, err = nil, nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := validateNetworkConflicts(configs, layout); err != nil {
+			return err
+		}
+		for _, item := range configs {
+			if _, err := keycheck.LoadAndVerifyInterfaceKey(item.config); err != nil {
+				return err
+			}
+		}
+	}
+	return service.Manage("install", cfg)
+}
 
 func newServiceInstallCommand(app *application) *cobra.Command {
 	var cfg service.Config

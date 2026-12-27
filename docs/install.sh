@@ -28,7 +28,8 @@ notices_expected=
 doc_dir_set=0
 data_dir_set=0
 lock_dir_set=0
-usage() { echo 'Usage: install.sh [--version <tag|latest>] [--install-dir <path>] [--doc-dir <path>] [--data-dir <path>] [--lock-dir <path>] [--binary <local-file> --sha256 <digest> --notices <local-file> --notices-sha256 <digest>]' >&2; exit 1; }
+skip_configure=0
+usage() { echo 'Usage: install.sh [--version <tag|latest>] [--install-dir <path>] [--doc-dir <path>] [--data-dir <path>] [--lock-dir <path>] [--skip-configure] [--binary <local-file> --sha256 <digest> --notices <local-file> --notices-sha256 <digest>]' >&2; exit 1; }
 while [ "$#" -gt 0 ]; do
  case "$1" in
   --version) [ "$#" -ge 2 ] || usage; version=$2; shift 2;;
@@ -36,6 +37,7 @@ while [ "$#" -gt 0 ]; do
   --doc-dir) [ "$#" -ge 2 ] || usage; doc_dir=$2; doc_dir_set=1; shift 2;;
   --data-dir) [ "$#" -ge 2 ] || usage; data_dir=$2; data_dir_set=1; shift 2;;
   --lock-dir) [ "$#" -ge 2 ] || usage; lock_dir=$2; lock_dir_set=1; shift 2;;
+  --skip-configure) skip_configure=1; shift;;
   --binary) [ "$#" -ge 2 ] || usage; binary=$2; shift 2;;
   --notices) [ "$#" -ge 2 ] || usage; notices=$2; shift 2;;
   --sha256) [ "$#" -ge 2 ] || usage; expected=$2; shift 2;;
@@ -210,5 +212,14 @@ printf 'Installation directories:\n  Install: %s\n  Documentation: %s\n  State: 
 if [ "$service_restarted" -eq 1 ]; then
   printf 'Installed Peerimeter Agent %s to %s/peerimeter-agent (%s/%s) and restarted the running service.\n' "$installed_version" "$install_dir" "$os" "$arch"
 else
-  printf 'Installed Peerimeter Agent %s to %s/peerimeter-agent (%s/%s). Config and services are managed separately.\n' "$installed_version" "$install_dir" "$os" "$arch"
+  printf 'Installed Peerimeter Agent %s to %s/peerimeter-agent (%s/%s). Run "peerimeter-agent configure" to set up the service and join a network.\n' "$installed_version" "$install_dir" "$os" "$arch"
+  if [ "$skip_configure" -eq 0 ] && [ "$old_binary" -eq 0 ]; then
+    if [ -t 0 ] && [ -t 1 ]; then
+      progress 'Starting interactive configuration.'
+      "$install_dir/peerimeter-agent" configure
+    elif [ -t 1 ] && [ -r /dev/tty ] && [ -w /dev/tty ]; then
+      progress 'Starting interactive configuration.'
+      "$install_dir/peerimeter-agent" configure </dev/tty >/dev/tty 2>&1
+    fi
+  fi
 fi

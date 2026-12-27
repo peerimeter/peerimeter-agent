@@ -5,7 +5,8 @@ param(
     [string]$DataDir,
     [string]$LockDir,
     [string]$Archive,
-    [string]$SHA256
+    [string]$SHA256,
+    [switch]$SkipConfigure
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -266,6 +267,13 @@ try {
     if ($restartService) {
         Write-Output "Installed Peerimeter Agent $installedVersion to $InstallDir (windows/$arch) and restarted the running service."
     } else {
-        Write-Output "Installed Peerimeter Agent $installedVersion to $InstallDir (windows/$arch). Config and services are managed separately."
+        Write-Output "Installed Peerimeter Agent $installedVersion to $InstallDir (windows/$arch). Run `"peerimeter-agent configure`" to set up the service and join a network."
+        if (-not $SkipConfigure -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
+            Write-InstallerProgress 'Starting interactive configuration.'
+            & (Join-Path $InstallDir 'peerimeter-agent.exe') configure
+            if ($LASTEXITCODE -ne 0) {
+                throw "Installation completed, but interactive configuration failed (exit code $LASTEXITCODE). Run 'peerimeter-agent configure' to try again."
+            }
+        }
     }
 } finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
