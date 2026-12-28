@@ -183,3 +183,16 @@ func TestQRAuthorizationHTTPHelpers(t *testing.T) {
 		t.Fatalf("unexpected cred/payload: %#v / %#v", cred, seenExchange)
 	}
 }
+
+func TestWrapNetworkErrorOmitsEmptyNetworkID(t *testing.T) {
+	base := context.Canceled
+	if got := wrapNetworkError("", base); got != base {
+		t.Fatalf("wrapNetworkError empty id = %v, want %v", got, base)
+	}
+	if got := wrapNetworkError("   ", base); got != base {
+		t.Fatalf("wrapNetworkError blank id = %v, want %v", got, base)
+	}
+	if got := wrapNetworkError("mesh-1", base).Error(); !strings.Contains(got, `network "mesh-1"`) {
+		t.Fatalf("wrapNetworkError named id = %q, want network \"mesh-1\" prefix", got)
+	}
+}
