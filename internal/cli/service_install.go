@@ -17,7 +17,7 @@ import (
 )
 
 func prepareAndInstallDirectoryService(ctx context.Context, cfg service.Config) error {
-	if cfg.ConfigPath == "" && runtime.GOOS != "windows" {
+	if cfg.ConfigPath == "" {
 		cfg.DirectoryMode = true
 	}
 	if cfg.Operator == "" {
@@ -64,7 +64,7 @@ func prepareAndInstallDirectoryService(ctx context.Context, cfg service.Config) 
 func newServiceInstallCommand(app *application) *cobra.Command {
 	var cfg service.Config
 	cmd := &cobra.Command{Use: "install", Short: "Install and register the native OS service", Args: noArguments, RunE: app.handleResponse(func(cmd *cobra.Command) error {
-		if cfg.ConfigPath == "" && runtime.GOOS != "windows" {
+		if cfg.ConfigPath == "" {
 			cfg.DirectoryMode = true
 		}
 		if cfg.Operator == "" {
@@ -107,7 +107,7 @@ func newServiceInstallCommand(app *application) *cobra.Command {
 		}
 		return serviceAction(app, "install", cfg)
 	})}
-	cmd.Flags().StringVar(&cfg.ConfigPath, "config", "", "Absolute source YAML path (when omitted on Linux/macOS, load config-dir)")
+	cmd.Flags().StringVar(&cfg.ConfigPath, "config", "", "Absolute source YAML path (when omitted, load all networks from config-dir)")
 	cmd.Flags().StringVar(&cfg.Operator, "operator", "", "Authorized local user (defaults to SUDO_USER when run via sudo)")
 	cmd.Flags().StringArrayVar(&cfg.Environment, "env", nil, "Service environment variable in KEY=VALUE form (can be repeated)")
 	serviceDirectories(cmd, &cfg)

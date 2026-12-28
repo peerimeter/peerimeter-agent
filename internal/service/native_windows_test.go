@@ -17,6 +17,17 @@ func TestWindowsServiceArgumentsPreservePaths(t *testing.T) {
 	}
 }
 
+func TestWindowsServiceArgumentsDirectoryModeOmitsConfig(t *testing.T) {
+	cfg := Config{DirectoryMode: true, ConfigDirectory: `C:\ProgramData\Peerimeter Agent\config`, StateDirectory: `C:\ProgramData\Peerimeter Agent\state`, RuntimeDirectory: `C:\ProgramData\Peerimeter Agent\runtime`}
+	want := []string{"daemon", "--service-mode", "--state-dir", cfg.StateDirectory, "--runtime-dir", cfg.RuntimeDirectory, "--config-dir", cfg.ConfigDirectory}
+	if got := serviceArguments(cfg); !reflect.DeepEqual(got, want) {
+		t.Fatalf("directory-mode SCM arguments = %v, want %v", got, want)
+	}
+	if err := verifyServiceArguments(append([]string{`C:\Program Files\Peerimeter\peerimeter-agent.exe`}, want...), `C:\Program Files\Peerimeter\peerimeter-agent.exe`, cfg); err != nil {
+		t.Fatalf("verifyServiceArguments rejected directory-mode Windows arguments: %v", err)
+	}
+}
+
 func TestWindowsServiceStopWaitsForRuntimeCleanup(t *testing.T) {
 	requests := make(chan svc.ChangeRequest, 1)
 	statuses := make(chan svc.Status, 8)

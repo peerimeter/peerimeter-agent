@@ -68,9 +68,6 @@ func Manage(action string, cfg Config) error {
 			if cfg.ConfigPath != "" {
 				return errors.New("--config cannot be combined with configuration-directory service mode")
 			}
-			if runtime.GOOS == "windows" {
-				return errors.New("configuration-directory service installation is not supported on Windows")
-			}
 			if err := validateDirectoryConfigurations(cfg); err != nil {
 				return err
 			}
