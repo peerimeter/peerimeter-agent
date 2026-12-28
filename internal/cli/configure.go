@@ -83,6 +83,9 @@ func newConfigureCommand(app *application) *cobra.Command {
 				return err
 			}
 			if installedServiceCfg != nil {
+				if err := service.SecureDirectoryFiles(*installedServiceCfg); err != nil {
+					return fmt.Errorf("network enrollment succeeded, but securing service files failed (run 'peerimeter-agent service start' after fixing permissions): %w", err)
+				}
 				if err := service.Manage("start", *installedServiceCfg); err != nil {
 					return fmt.Errorf("network enrollment succeeded, but starting the Peerimeter Agent service failed (run 'peerimeter-agent service start' to retry): %w", err)
 				}
