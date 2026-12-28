@@ -34,6 +34,9 @@ func prepareDirectoryService(ctx context.Context, cfg *service.Config) error {
 	if err := service.PrepareDirectory(layout.ConfigDir); err != nil {
 		return err
 	}
+	if err := service.PrepareDirectory(layout.StateDir); err != nil {
+		return err
+	}
 	managedDir := filepath.Join(layout.StateDir, "managed")
 	if err := service.PrepareDirectory(managedDir); err != nil {
 		return err
@@ -57,6 +60,11 @@ func prepareDirectoryService(ctx context.Context, cfg *service.Config) error {
 		if _, err := keycheck.LoadAndVerifyInterfaceKey(item.config); err != nil {
 			return err
 		}
+	}
+	// Restore machine-only ACLs on existing joined files and managed state
+	// (acquireJoinLock may have touched managed/) before Manage validates them.
+	if err := service.SecureDirectoryFiles(*cfg); err != nil {
+		return err
 	}
 	return nil
 }

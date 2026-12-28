@@ -15,7 +15,16 @@ func PrepareDirectory(dir string) error {
 	if err := nativeRequireAdmin(); err != nil {
 		return err
 	}
-	if _, err := os.Lstat(dir); err == nil {
+	if !filepath.IsAbs(dir) {
+		return fmt.Errorf("Windows service directory %s must be an absolute path", dir)
+	}
+	if err := serviceSecureAncestors(dir); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(dir); err == nil {
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("Windows service directory path %s is not a regular directory", dir)
+		}
 		if serviceSecureObject(dir, true, true) == nil {
 			return nil
 		}
@@ -40,7 +49,12 @@ func SecureDirectoryFiles(cfg Config) error {
 	if err != nil {
 		return err
 	}
-	targets := []string{normalizedCfg.ConfigDirectory}
+	for _, dir := range []string{normalizedCfg.ConfigDirectory, normalizedCfg.StateDirectory} {
+		if err := serviceSecureAncestors(dir); err != nil {
+			return err
+		}
+	}
+	targets := []string{normalizedCfg.ConfigDirectory, normalizedCfg.StateDirectory}
 	managedDir := filepath.Join(normalizedCfg.StateDirectory, "managed")
 	if _, err := os.Lstat(managedDir); err == nil {
 		targets = append(targets, managedDir)
