@@ -323,7 +323,7 @@ confirm the running installation.
 
 ### Publishing a release
 
-Push release commits to `main` to start **Peerimeter CI and Release**. The
+Push release commits to `main` to start **CI**. The
 workflow uses the lockfile-verified `ietf-tools/semver-action` to read
 Conventional Commits since the latest stable tag: `feat` bumps minor and
 patch-level changes bump patch. While the project remains on `0.y.z`, breaking

@@ -2,7 +2,7 @@ name: Retry macOS runner acquisition failures
 
 on:
   workflow_run:
-    workflows: [Peerimeter CI and Release]
+    workflows: [CI]
     types: [completed]
 
 permissions:
