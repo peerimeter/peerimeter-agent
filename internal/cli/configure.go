@@ -3,7 +3,6 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"runtime"
 	"strings"
 
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
@@ -49,37 +48,28 @@ func newConfigureCommand(app *application) *cobra.Command {
 				return errors.New("--token and --token-file cannot be used together")
 			}
 			var installedServiceCfg *service.Config
-			if runtime.GOOS == "windows" {
-				if installService {
-					return errors.New("automatic service installation is not supported on Windows before joining; join a network first, then run 'peerimeter-agent service install --config <path>'")
+			shouldInstall := installService
+			if !installService && !skipService && isInteractiveTerminalIO(app.in, app.promptOut) {
+				choice, err := promptConfigureServiceChoice(app)
+				if err != nil {
+					return err
 				}
-				if !skipService && isInteractiveTerminalIO(app.in, app.promptOut) {
-					_, _ = fmt.Fprintln(app.promptOut, "Note: On Windows, install the service after joining with 'peerimeter-agent service install --config <path>'.")
+				shouldInstall = choice == configureActionInstallService
+			}
+			if shouldInstall {
+				cfg := service.Config{
+					ConfigDirectory:  dirs.ConfigDir,
+					StateDirectory:   dirs.StateDir,
+					RuntimeDirectory: dirs.RuntimeDir,
+					Operator:         joinOpts.operator,
+					DirectoryMode:    true,
 				}
-			} else {
-				shouldInstall := installService
-				if !installService && !skipService && isInteractiveTerminalIO(app.in, app.promptOut) {
-					choice, err := promptConfigureServiceChoice(app)
-					if err != nil {
-						return err
-					}
-					shouldInstall = choice == configureActionInstallService
+				if err := prepareAndInstallDirectoryService(cmd.Context(), cfg); err != nil {
+					return err
 				}
-				if shouldInstall {
-					cfg := service.Config{
-						ConfigDirectory:  dirs.ConfigDir,
-						StateDirectory:   dirs.StateDir,
-						RuntimeDirectory: dirs.RuntimeDir,
-						Operator:         joinOpts.operator,
-						DirectoryMode:    true,
-					}
-					if err := prepareAndInstallDirectoryService(cmd.Context(), cfg); err != nil {
-						return err
-					}
-					installedServiceCfg = &cfg
-					if _, err := fmt.Fprintln(app.promptOut, "Peerimeter Agent service installed and enabled."); err != nil {
-						return err
-					}
+				installedServiceCfg = &cfg
+				if _, err := fmt.Fprintln(app.promptOut, "Peerimeter Agent service installed and enabled."); err != nil {
+					return err
 				}
 			}
 			if joinOpts.token == "" && !joinOpts.tokenFileSet {

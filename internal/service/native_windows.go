@@ -141,7 +141,11 @@ func serviceAllowedUntrustedAccess(mask uint32, path string, directory, private 
 }
 
 func serviceArguments(cfg Config) []string {
-	args := []string{"daemon", "--service-mode", "--config", cfg.ConfigPath, "--state-dir", cfg.StateDirectory, "--runtime-dir", serviceRuntime(cfg), "--config-dir", snapshotDirectory(cfg)}
+	args := []string{"daemon", "--service-mode"}
+	if cfg.ConfigPath != "" {
+		args = append(args, "--config", cfg.ConfigPath)
+	}
+	args = append(args, "--state-dir", cfg.StateDirectory, "--runtime-dir", serviceRuntime(cfg), "--config-dir", snapshotDirectory(cfg))
 	if cfg.Operator != "" {
 		args = append(args, "--operator", cfg.Operator)
 	}
@@ -247,25 +251,63 @@ func installWindowsService(manager *mgr.Mgr, cfg Config) error {
 	if err != nil {
 		return errors.New("cannot locate Windows agent executable")
 	}
-	for _, path := range []string{exe, cfg.ConfigPath, cfg.StateDirectory} {
+	type secureResource struct {
+		path      string
+		directory bool
+		private   bool
+	}
+	var ancestorPaths []string
+	resources := []secureResource{
+		{filepath.Dir(exe), true, false},
+		{exe, false, false},
+	}
+	if cfg.DirectoryMode {
+		ancestorPaths = []string{exe, cfg.ConfigDirectory, cfg.StateDirectory}
+		resources = append(resources,
+			secureResource{cfg.ConfigDirectory, true, true},
+			secureResource{cfg.StateDirectory, true, true},
+		)
+	} else {
+		ancestorPaths = []string{exe, cfg.ConfigPath, cfg.StateDirectory}
+	}
+	for _, path := range ancestorPaths {
 		if err := serviceSecureAncestors(path); err != nil {
 			return err
 		}
 	}
-	static, err := config.Load(cfg.ConfigPath)
-	if err != nil {
-		return err
+	if cfg.DirectoryMode {
+		entries, err := os.ReadDir(cfg.ConfigDirectory)
+		if err != nil {
+			return fmt.Errorf("read Windows service configuration directory %s: %w", cfg.ConfigDirectory, err)
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || filepath.Ext(entry.Name()) != ".yaml" {
+				continue
+			}
+			yamlPath := filepath.Join(cfg.ConfigDirectory, entry.Name())
+			static, err := config.Load(yamlPath)
+			if err != nil {
+				return err
+			}
+			resources = append(resources,
+				secureResource{yamlPath, false, true},
+				secureResource{static.Interface.PrivateKeyFile, false, true},
+			)
+		}
+	} else {
+		static, err := config.Load(cfg.ConfigPath)
+		if err != nil {
+			return err
+		}
+		resources = append(resources,
+			secureResource{filepath.Dir(cfg.ConfigPath), true, false},
+			secureResource{cfg.ConfigPath, false, false},
+			secureResource{filepath.Dir(static.Interface.PrivateKeyFile), true, true},
+			secureResource{static.Interface.PrivateKeyFile, false, true},
+			secureResource{cfg.StateDirectory, true, true},
+		)
 	}
-	for _, object := range []struct {
-		path      string
-		directory bool
-		private   bool
-	}{
-		{filepath.Dir(exe), true, false}, {exe, false, false},
-		{filepath.Dir(cfg.ConfigPath), true, false}, {cfg.ConfigPath, false, false},
-		{filepath.Dir(static.Interface.PrivateKeyFile), true, true}, {static.Interface.PrivateKeyFile, false, true},
-		{cfg.StateDirectory, true, true},
-	} {
+	for _, object := range resources {
 		if err := serviceSecureObject(object.path, object.directory, object.private); err != nil {
 			return fmt.Errorf("validate Windows service resource %s: %w", object.path, err)
 		}
