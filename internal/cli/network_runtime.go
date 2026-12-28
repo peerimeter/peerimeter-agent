@@ -108,6 +108,13 @@ func controlNetworkLayout(ctx context.Context, layout paths.Layout, networkID st
 	return profile, nil
 }
 
+func wrapNetworkError(networkID string, err error) error {
+	if strings.TrimSpace(networkID) == "" {
+		return err
+	}
+	return fmt.Errorf("network %q: %w", networkID, err)
+}
+
 func readNetworkSnapshots(ctx context.Context, layout paths.Layout, requestedID string) ([]platform.Snapshot, error) {
 	runtimes, err := networkRuntimeLayouts(ctx, layout, requestedID)
 	if err != nil {
@@ -118,7 +125,7 @@ func readNetworkSnapshots(ctx context.Context, layout paths.Layout, requestedID 
 	for _, runtime := range runtimes {
 		snapshot, err := readNetworkSnapshot(ctx, runtime.layout.RuntimeDir)
 		if err != nil {
-			failures = append(failures, fmt.Errorf("network %q: %w", runtime.networkID, err))
+			failures = append(failures, wrapNetworkError(runtime.networkID, err))
 			continue
 		}
 		snapshots = append(snapshots, snapshot)
@@ -320,11 +327,7 @@ func requestAllNetworks(ctx context.Context, layout paths.Layout, requestedID, o
 	for _, runtime := range runtimes {
 		var raw bufferWriter
 		if err := local.Request(ctx, runtime.layout.RuntimeDir, operation, &raw); err != nil {
-			if runtime.networkID == "" {
-				failures = append(failures, err)
-			} else {
-				failures = append(failures, fmt.Errorf("network %q: %w", runtime.networkID, err))
-			}
+			failures = append(failures, wrapNetworkError(runtime.networkID, err))
 			continue
 		}
 		succeeded++

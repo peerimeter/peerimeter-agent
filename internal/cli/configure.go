@@ -48,6 +48,7 @@ func newConfigureCommand(app *application) *cobra.Command {
 			if joinOpts.token != "" && joinOpts.tokenFileSet {
 				return errors.New("--token and --token-file cannot be used together")
 			}
+			var installedServiceCfg *service.Config
 			if runtime.GOOS == "windows" {
 				if installService {
 					return errors.New("automatic service installation is not supported on Windows before joining; join a network first, then run 'peerimeter-agent service install --config <path>'")
@@ -75,6 +76,7 @@ func newConfigureCommand(app *application) *cobra.Command {
 					if err := prepareAndInstallDirectoryService(cmd.Context(), cfg); err != nil {
 						return err
 					}
+					installedServiceCfg = &cfg
 					if _, err := fmt.Fprintln(app.promptOut, "Peerimeter Agent service installed and enabled."); err != nil {
 						return err
 					}
@@ -87,7 +89,18 @@ func newConfigureCommand(app *application) *cobra.Command {
 					joinOpts.tokenFile = "-"
 				}
 			}
-			return runJoin(cmd.Context(), app, joinOpts)
+			if err := runJoin(cmd.Context(), app, joinOpts); err != nil {
+				return err
+			}
+			if installedServiceCfg != nil {
+				if err := service.Manage("start", *installedServiceCfg); err != nil {
+					return fmt.Errorf("network enrollment succeeded, but starting the Peerimeter Agent service failed (run 'peerimeter-agent service start' to retry): %w", err)
+				}
+				if _, err := fmt.Fprintln(app.promptOut, "Peerimeter Agent service started."); err != nil {
+					return err
+				}
+			}
+			return nil
 		}),
 	}
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"time"
@@ -114,7 +113,7 @@ func readAndroidVPNSnapshot(ctx context.Context, layout paths.Layout, fallback f
 		}
 		snapshot, err := readNetworkSnapshot(ctx, runtime.layout.RuntimeDir)
 		if err != nil {
-			return platform.Snapshot{}, fmt.Errorf("network %q: %w", identity.NetworkID, err)
+			return platform.Snapshot{}, wrapNetworkError(identity.NetworkID, err)
 		}
 		return snapshot, nil
 	}
