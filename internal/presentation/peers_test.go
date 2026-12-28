@@ -93,8 +93,8 @@ func TestWriterFailure(t *testing.T) {
 func TestOverviewLayoutAndPublicValues(t *testing.T) {
 	now := time.Unix(1730000000, 0)
 	snapshot := platform.Snapshot{NetworkID: "mesh", InterfaceName: "pm-test", Peers: []platform.PeerState{
-		{PublicKey: "zz-public", Endpoint: "[2001:db8::1]:51820", AllowedIPs: []string{"10.1.0.2/32"}, LastHandshake: now.Add(time.Hour)},
-		{PublicKey: "aa-public", PersistentKeepaliveSeconds: 25, ReceivedBytes: 1024,
+		{Name: "zulu-node", PublicKey: "zz-public", Endpoint: "[2001:db8::1]:51820", AllowedIPs: []string{"10.1.0.2/32"}, LastHandshake: now.Add(time.Hour)},
+		{Name: "alpha-node", PublicKey: "aa-public", PersistentKeepaliveSeconds: 25, ReceivedBytes: 1024,
 			PathHealth: &platform.PeerPathHealth{State: "healthy", EndpointObservedAt: now.UTC(), LastVerifiedHandshake: now}},
 	}}
 	for _, width := range []int{20, 40, 80, 160} {
@@ -112,7 +112,7 @@ func TestOverviewLayoutAndPublicValues(t *testing.T) {
 		}
 		// Wrapping may split values on very narrow terminals; all text is preserved.
 		// Read each rendered table column vertically to reconstruct wrapped values.
-		columns := make([]strings.Builder, 7)
+		columns := make([]strings.Builder, 8)
 		for _, line := range strings.Split(out.String(), "\n") {
 			cells := strings.Split(line, "│")
 			if len(cells) < 3 {
@@ -129,7 +129,7 @@ func TestOverviewLayoutAndPublicValues(t *testing.T) {
 			compact += columns[i].String() + "\n"
 		}
 
-		for _, value := range []string{"aa-public", "zz-public", "[2001:db8::1]:51820", "10.1.0.2/32", "clockskew", "1.0KiB", "every25seconds", "healthy", strings.ReplaceAll(localTimestamp(now.UTC()), " ", ""), "justnow"} {
+		for _, value := range []string{"alpha-node", "zulu-node", "aa-public", "zz-public", "[2001:db8::1]:51820", "10.1.0.2/32", "clockskew", "1.0KiB", "every25seconds", "healthy", strings.ReplaceAll(localTimestamp(now.UTC()), " ", ""), "justnow"} {
 			if !strings.Contains(compact, value) {
 				t.Fatalf("missing %s at width %d: %s", value, width, out.String())
 			}
