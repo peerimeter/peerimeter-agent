@@ -5,6 +5,63 @@ experimental Nix-on-Droid Android VPN backend. It supports offline static
 configuration and optional enrollment in a Peerimeter service. Connections are
 direct WireGuard connections; there is no relay.
 
+## Install
+
+Install the latest release on Linux or macOS (system-wide with `sudo`, or
+per-user without `sudo`):
+
+```sh
+curl -fsSL https://agent.peerimeter.app/install.sh | sudo sh
+```
+
+On Windows, run from an elevated PowerShell session:
+
+```powershell
+irm https://agent.peerimeter.app/install.ps1 | iex
+```
+
+On eligible fresh interactive installs, the installer launches
+`peerimeter-agent configure` automatically (skip with `--skip-configure` on
+Unix or `-SkipConfigure` on Windows). See the
+[installation guide](docs/README.md#release-installation) for version selection
+and install options.
+
+## Usage
+
+### Guided setup and managed enrollment
+
+```sh
+# Optional service install/enable, join a network, and start the service
+sudo peerimeter-agent configure
+
+# Join directly (interactive prompt chooses browser or QR code authorization)
+sudo peerimeter-agent join
+
+# Join with explicit QR code authorization (enter the 8-digit code from another device)
+sudo peerimeter-agent join --api-url https://service.example.com --auth-mode qr_code
+
+# Join with a network-scoped token
+sudo peerimeter-agent join --token-file /secure/join-token.txt
+```
+
+### Status and service management
+
+```sh
+sudo peerimeter-agent status
+sudo peerimeter-agent wg
+sudo peerimeter-agent service status
+sudo peerimeter-agent service start
+sudo peerimeter-agent service logs
+```
+
+### Offline static WireGuard mode
+
+```sh
+peerimeter-agent generate-example --directory ./mesh
+peerimeter-agent validate-config --config ./mesh/peer-a.yaml
+sudo peerimeter-agent run --config /absolute/path/to/peer.yaml
+```
+
 ## CLI reference
 
 Run `peerimeter-agent <command> --help` for command options. Use
@@ -45,7 +102,7 @@ On Android, set both `PEERIMETER_WG_ENGINE=userspace` and
 | `validate-config` | Validate a static YAML config and its key |
 | `run` | Run every network YAML in `--config-dir` (or one with `--network`/`--config`); `--manage-hosts=false` disables hosts-file updates |
 | `daemon` | Run configured networks, sync joined networks, watch config-dir for changes, and apply eligible managed update jobs |
-| `configure` | Interactively install/enable the native OS service (optional) and then run `join` (browser or QR code authorization). Invoked automatically after eligible fresh interactive installer runs unless `--skip-configure` / `-SkipConfigure` is passed (Unix upgrades with an existing binary and Windows installs that restart an existing service skip auto-configuration) |
+| `configure` | Interactively install/enable the native OS service (optional), run `join` (browser or QR code authorization), and start the service if installed during the run. Invoked automatically after eligible fresh interactive installer runs unless `--skip-configure` / `-SkipConfigure` is passed (Unix upgrades with an existing binary and Windows installs that restart an existing service skip auto-configuration) |
 | `join` | Enroll with a join token, browser authorization, or QR code authorization (`--api-url`, `--auth-mode browser\|qr_code`); maintenance-only networks cannot be joined as regular meshes, and new networks get an OS-selected free UDP port unless `--listen-port` is set |
 | `credential` | Renew a valid managed CLI credential without repeating dashboard sign-in |
 | `leave [network-id]` | Stop and remove selected enrollments. Omit the ID in a terminal to select networks; use a single selection with `--node-id` or `--api-url`. `--local-only` skips service contact. |
@@ -114,15 +171,6 @@ Joined networks can report these observations and try direct endpoint recovery
 with a PostgreSQL-backed service. See the
 [recovery behavior and platform limits](docs/README.md#managed-endpoint-recovery).
 
-Common examples:
-
-```sh
-peerimeter-agent generate-example --directory ./mesh
-peerimeter-agent validate-config --config ./mesh/peer-a.yaml
-sudo peerimeter-agent run --config /absolute/path/to/peer.yaml
-sudo peerimeter-agent status
-```
-
 Press Ctrl-C to stop `run` or `daemon`. Foreground shutdown allows up to 20
 seconds for tunnel cleanup, including the Android companion's forced-stop
 fallback, then exits if shutdown is still blocked. The timeout message can add
@@ -142,18 +190,6 @@ Windows default to their system hosts files; Nix-on-Droid defaults to
 `/etc/custom_hosts`. Hostname resolution through the Nix-on-Droid DNS forwarder
 is handled by the companion app when that DNS integration is available. On
 Android, daemon sync applies peer changes by restarting the VPN tunnel.
-
-## Install
-
-Install the latest release on Linux or macOS:
-
-```sh
-curl -fsSL https://agent.peerimeter.app/install.sh | sh
-```
-
-On Windows, run `https://agent.peerimeter.app/install.ps1` from an elevated
-PowerShell session. See the [installation guide](docs/README.md#release-installation)
-for version selection and install options.
 
 ## Project status
 
