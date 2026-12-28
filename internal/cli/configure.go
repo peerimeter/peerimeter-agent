@@ -48,6 +48,7 @@ func newConfigureCommand(app *application) *cobra.Command {
 				return errors.New("--token and --token-file cannot be used together")
 			}
 			var installedServiceCfg *service.Config
+			installedByConfigure := false
 			shouldInstall := installService
 			if !installService && !skipService && isInteractiveTerminalIO(app.in, app.promptOut) {
 				choice, err := promptConfigureServiceChoice(app)
@@ -64,12 +65,21 @@ func newConfigureCommand(app *application) *cobra.Command {
 					Operator:         joinOpts.operator,
 					DirectoryMode:    true,
 				}
-				if err := prepareAndInstallDirectoryService(cmd.Context(), cfg); err != nil {
-					return err
-				}
-				installedServiceCfg = &cfg
-				if _, err := fmt.Fprintln(app.promptOut, "Peerimeter Agent service installed and enabled."); err != nil {
-					return err
+				status, statusErr := service.Inspect()
+				if statusErr == nil && status.Installed {
+					installedServiceCfg = &cfg
+					if _, err := fmt.Fprintln(app.promptOut, "Peerimeter Agent service is already installed; continuing to enrollment."); err != nil {
+						return err
+					}
+				} else {
+					if err := prepareAndInstallDirectoryService(cmd.Context(), cfg); err != nil {
+						return err
+					}
+					installedServiceCfg = &cfg
+					installedByConfigure = true
+					if _, err := fmt.Fprintln(app.promptOut, "Peerimeter Agent service installed and enabled."); err != nil {
+						return err
+					}
 				}
 			}
 			if joinOpts.token == "" && !joinOpts.tokenFileSet {
@@ -80,6 +90,12 @@ func newConfigureCommand(app *application) *cobra.Command {
 				}
 			}
 			if err := runJoin(cmd.Context(), app, joinOpts); err != nil {
+				if installedServiceCfg != nil {
+					_ = service.SecureDirectoryFiles(*installedServiceCfg)
+					if installedByConfigure {
+						_ = service.Manage("uninstall", *installedServiceCfg)
+					}
+				}
 				return err
 			}
 			if installedServiceCfg != nil {
