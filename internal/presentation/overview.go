@@ -39,6 +39,10 @@ func PeerOverview(out io.Writer, snapshot platform.Snapshot, now time.Time, colo
 	}
 	rows := make([][]string, 0, len(peers))
 	for _, p := range peers {
+		name := safe(p.Name)
+		if name == "" {
+			name = "-"
+		}
 		endpoint, routes := safe(p.Endpoint), safe(strings.Join(p.AllowedIPs, ", "))
 		if endpoint == "" {
 			endpoint = "not set"
@@ -52,7 +56,7 @@ func PeerOverview(out io.Writer, snapshot platform.Snapshot, now time.Time, colo
 		}
 		if width < 70 {
 			details := [][]string{
-				{"Public key", p.PublicKey}, {"Endpoint", endpoint}, {"Allowed IPs", routes}, {"Handshake", HandshakeAge(p.LastHandshake, now)},
+				{"Name", name}, {"Public key", p.PublicKey}, {"Endpoint", endpoint}, {"Allowed IPs", routes}, {"Handshake", HandshakeAge(p.LastHandshake, now)},
 				{"Received", FormatBytes(p.ReceivedBytes)}, {"Sent", FormatBytes(p.SentBytes)}, {"Keepalive", keepalive},
 			}
 			if err := Table(out, nil, append(details, peerHealthRows(p, now)...), color, width); err != nil {
@@ -65,10 +69,11 @@ func PeerOverview(out io.Writer, snapshot platform.Snapshot, now time.Time, colo
 			handshake += "\n" + row[0] + ": " + row[1]
 		}
 		if width >= 120 {
-			rows = append(rows, []string{safe(p.PublicKey), endpoint, routes, handshake, FormatBytes(p.ReceivedBytes), FormatBytes(p.SentBytes), keepalive})
+			rows = append(rows, []string{name, safe(p.PublicKey), endpoint, routes, handshake, FormatBytes(p.ReceivedBytes), FormatBytes(p.SentBytes), keepalive})
 			continue
 		}
 		rows = append(rows, []string{
+			name,
 			safe(p.PublicKey),
 			"Endpoint: " + endpoint + "\nAllowed IPs: " + routes + "\nKeepalive: " + keepalive,
 			"Handshake: " + handshake + "\nReceived: " + FormatBytes(p.ReceivedBytes) + "\nSent: " + FormatBytes(p.SentBytes),
@@ -78,9 +83,9 @@ func PeerOverview(out io.Writer, snapshot platform.Snapshot, now time.Time, colo
 		return nil
 	}
 	if width >= 120 {
-		return Table(out, []string{"Public key", "Endpoint", "Allowed IPs", "Handshake", "Received", "Sent", "Keepalive"}, rows, color, width)
+		return Table(out, []string{"Name", "Public key", "Endpoint", "Allowed IPs", "Handshake", "Received", "Sent", "Keepalive"}, rows, color, width)
 	}
-	return Table(out, []string{"Public key", "Connection", "Activity"}, rows, color, width)
+	return Table(out, []string{"Name", "Public key", "Connection", "Activity"}, rows, color, width)
 }
 
 func StatusOverview(out io.Writer, snapshot platform.Snapshot, now time.Time, color bool, width int) error {
