@@ -14,7 +14,8 @@ per-user without `sudo`):
 curl -fsSL https://agent.peerimeter.app/install.sh | sudo sh
 ```
 
-On Windows, run from an elevated PowerShell session:
+On Windows, run from an elevated PowerShell session, then open a new elevated
+PowerShell window so the updated machine `PATH` is loaded:
 
 ```powershell
 irm https://agent.peerimeter.app/install.ps1 | iex
@@ -27,6 +28,11 @@ Unix or `-SkipConfigure` on Windows). See the
 and install options.
 
 ## Usage
+
+The examples below assume a system-wide Linux/macOS installation. For a
+per-user installation, invoke `sudo "$HOME/.local/bin/peerimeter-agent" ...`
+instead of `sudo peerimeter-agent`. On Windows, run the same commands without
+`sudo` in an elevated PowerShell session.
 
 ### Guided setup and managed enrollment
 
