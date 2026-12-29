@@ -196,3 +196,46 @@ func TestWrapNetworkErrorOmitsEmptyNetworkID(t *testing.T) {
 		t.Fatalf("wrapNetworkError named id = %q, want network \"mesh-1\" prefix", got)
 	}
 }
+
+func TestParseConfigureEngineAndEnv(t *testing.T) {
+	cases := []struct {
+		raw     string
+		goos    string
+		want    string
+		wantErr bool
+	}{
+		{"", "linux", "", false},
+		{"auto", "linux", "", false},
+		{"kernel", "linux", "kernel", false},
+		{"kernel", "windows", "kernel", false},
+		{"kernel", "darwin", "", true},
+		{"userspace", "darwin", "userspace", false},
+		{"USERSPACE", "linux", "userspace", false},
+		{"bogus", "linux", "", true},
+	}
+	for _, tc := range cases {
+		got, err := parseConfigureEngine(tc.raw, tc.goos)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("parseConfigureEngine(%q, %q) err = %v, wantErr %v", tc.raw, tc.goos, err, tc.wantErr)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("parseConfigureEngine(%q, %q) = %q, want %q", tc.raw, tc.goos, got, tc.want)
+		}
+	}
+	if env := serviceEnvForEngine(""); len(env) != 0 {
+		t.Fatalf("serviceEnvForEngine(\"\") = %v, want empty", env)
+	}
+	if env := serviceEnvForEngine("userspace"); len(env) != 1 || env[0] != "PEERIMETER_WG_ENGINE=userspace" {
+		t.Fatalf("serviceEnvForEngine(userspace) = %v", env)
+	}
+	if env := serviceEnvForEngine("kernel"); len(env) != 1 || env[0] != "PEERIMETER_WG_ENGINE=kernel" {
+		t.Fatalf("serviceEnvForEngine(kernel) = %v", env)
+	}
+	if len(configureEngineChoices("darwin")) != 2 {
+		t.Fatalf("expected 2 engine choices on darwin (no kernel), got %d", len(configureEngineChoices("darwin")))
+	}
+	if len(configureEngineChoices("linux")) != 3 {
+		t.Fatalf("expected 3 engine choices on linux, got %d", len(configureEngineChoices("linux")))
+	}
+}
