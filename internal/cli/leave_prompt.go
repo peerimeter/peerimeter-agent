@@ -18,6 +18,10 @@ import (
 	"github.com/peerimeter/peerimeter-agent/internal/secret"
 )
 
+const leavePromptDescription = "Select networks to remove."
+const leavePromptHelpNavigation = "↑/↓ move  ·  space toggle"
+const leavePromptHelpAction = "enter continue  ·  esc cancel"
+
 func selectNetworksToLeave(ctx context.Context, in io.Reader, out io.Writer, dirs paths.Options, localOnly, color bool) ([]string, error) {
 	installstate.TrustSudoUserForRun()
 	secret.TrustSudoUser()
@@ -144,8 +148,16 @@ func (m leavePromptModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.rows = max(1, msg.Height-10)
 		m.width = max(20, min(80, msg.Width))
+		innerWidth := max(1, m.width-6)
+		status := fmt.Sprintf("%d selected", len(m.networkIDs))
+		if len(m.networkIDs) > 1 {
+			status = fmt.Sprintf("%d selected · 1–%d of %d", len(m.networkIDs), min(10, len(m.networkIDs)), len(m.networkIDs))
+		}
+		fixedRows := wrappedPromptLines(m.title, innerWidth) + wrappedPromptLines(leavePromptDescription, innerWidth) + 1
+		fixedRows += wrappedPromptLines(status, innerWidth)
+		fixedRows += wrappedPromptLines(leavePromptHelpNavigation, innerWidth) + wrappedPromptLines(leavePromptHelpAction, innerWidth) + 4
+		m.rows = max(1, min(10, msg.Height-fixedRows))
 	case tea.KeyPressMsg:
 		switch msg.String() {
 		case "esc", "ctrl+c", "q":
@@ -177,19 +189,19 @@ func (m leavePromptModel) View() tea.View {
 		return tea.NewView("")
 	}
 	accent, muted := lipgloss.Color("63"), lipgloss.Color("245")
-	if !m.color {
+	titleStyle, selectedStyle, mutedStyle := lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle()
+	if m.color {
+		titleStyle = titleStyle.Bold(true).Foreground(accent)
+		selectedStyle = selectedStyle.Foreground(lipgloss.Color("42")).Bold(true)
+		mutedStyle = mutedStyle.Foreground(muted)
+	} else {
 		accent, muted = nil, nil
 	}
-	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(accent)
-	selectedStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("42")).Bold(true)
-	if !m.color {
-		selectedStyle = lipgloss.NewStyle().Bold(true)
-	}
-	mutedStyle := lipgloss.NewStyle().Foreground(muted)
-	rowStyle := lipgloss.NewStyle().Width(max(1, m.width-6))
+	innerWidth := max(1, m.width-6)
+	rowStyle := lipgloss.NewStyle().Width(innerWidth)
 	var view strings.Builder
 	fmt.Fprintln(&view, titleStyle.Render(m.title))
-	fmt.Fprintln(&view, mutedStyle.Render("Choose one or more networks to remove from this device."))
+	fmt.Fprintln(&view, mutedStyle.Render(leavePromptDescription))
 	fmt.Fprintln(&view)
 	start := m.cursor / m.rows * m.rows
 	end := min(start+m.rows, len(m.networkIDs))
@@ -201,7 +213,8 @@ func (m leavePromptModel) View() tea.View {
 		if m.selected[index] {
 			mark = "✓"
 		}
-		label := fmt.Sprintf("%s  %s  %s", cursor, mark, m.networkIDs[index])
+		availableIDWidth := max(1, innerWidth-7)
+		label := fmt.Sprintf("%s  %s  %s", cursor, mark, truncateLeaveNetworkID(m.networkIDs[index], availableIDWidth))
 		if index == m.cursor {
 			label = titleStyle.Render(label)
 		} else if m.selected[index] {
@@ -214,7 +227,22 @@ func (m leavePromptModel) View() tea.View {
 		fmt.Fprintf(&view, " · %d–%d of %d", start+1, end, len(m.networkIDs))
 	}
 	fmt.Fprintln(&view)
-	fmt.Fprintln(&view, mutedStyle.Render("↑/↓ move  ·  space toggle  ·  enter continue  ·  esc cancel"))
+	fmt.Fprintln(&view, mutedStyle.Render(leavePromptHelpNavigation))
+	fmt.Fprintln(&view, mutedStyle.Render(leavePromptHelpAction))
 	frame := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(accent).Padding(1, 2).Width(max(14, m.width-6))
 	return tea.NewView(frame.Render(view.String()))
+}
+
+func wrappedPromptLines(text string, width int) int {
+	return max(1, (lipgloss.Width(text)+width-1)/width)
+}
+
+func truncateLeaveNetworkID(networkID string, width int) string {
+	if len(networkID) <= width {
+		return networkID
+	}
+	if width == 1 {
+		return "…"
+	}
+	return networkID[:width-1] + "…"
 }
