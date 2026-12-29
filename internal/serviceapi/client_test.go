@@ -595,6 +595,37 @@ func TestUnauthorizedResponseClassifiesRejectedEnrollmentToken(t *testing.T) {
 	}
 }
 
+func TestForbiddenResponseExplainsNetworkAccessWithoutLeakingBody(t *testing.T) {
+	const responseBody = `{"error":"private-internal-node-data"}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, responseBody)
+	}))
+	defer server.Close()
+
+	for _, debug := range []bool{false, true} {
+		client := newClientWithDebug(JoinBundle{APIURL: server.URL, EnrollmentToken: "private-token"}, server.Client(), debug)
+		_, err := client.GetNetwork(context.Background(), "mesh-a")
+		if !errors.Is(err, ErrServiceAccessDenied) {
+			t.Fatalf("debug=%v error = %v, want ErrServiceAccessDenied", debug, err)
+		}
+		if strings.Contains(err.Error(), responseBody) || strings.Contains(err.Error(), "private-internal-node-data") {
+			t.Fatalf("debug=%v error leaked service response body: %v", debug, err)
+		}
+		if !strings.Contains(err.Error(), "verify this device has access") {
+			t.Fatalf("debug=%v error is not actionable: %v", debug, err)
+		}
+		resource, detail, hasDetails := diagnostic.Resource(err)
+		if debug {
+			if !hasDetails || resource != server.URL+"/api/v1/networks/mesh-a" || detail != "method=GET; status=403; retries=0" {
+				t.Fatalf("debug access-denied diagnostics = %q, %q, %v", resource, detail, hasDetails)
+			}
+		} else if hasDetails {
+			t.Fatalf("non-debug access-denied error unexpectedly includes diagnostics: %q, %q", resource, detail)
+		}
+	}
+}
+
 type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (transport roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, error) {
