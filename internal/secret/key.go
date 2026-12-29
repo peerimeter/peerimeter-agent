@@ -117,8 +117,11 @@ func WriteNew(path string, key [32]byte) (result error) {
 }
 
 func withKeyResource(err error, path, operation string) error {
-	if _, _, ok := diagnostic.Resource(err); ok {
-		return err
+	if resource, detail, ok := diagnostic.Resource(err); ok {
+		if strings.HasPrefix(detail, "operation=") {
+			return err
+		}
+		return diagnostic.WithResource(err, resource, "operation="+operation+"; cause="+detail)
 	}
 	return keyFileFailure(err.Error(), path, operation, nil)
 }
