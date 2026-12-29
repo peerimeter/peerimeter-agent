@@ -306,20 +306,40 @@ func makePlan(inv installstate.Inventory, purge bool, extraPurgeDirs ...string) 
 	// Keep discovery metadata until every managed resource is gone, so a
 	// partial removal can load the same inventory and resume safely.
 	p.Files = append(p.Files, removalFile{Path: filepath.Join(inv.InstallDir, installstate.ReferenceFilename), Marker: true})
-	for d := range dirs {
-		p.Directories = append(p.Directories, d)
-	}
 	sort.Strings(p.PurgeDirs)
-	sort.Slice(p.Directories, func(i, j int) bool { return len(p.Directories[i]) > len(p.Directories[j]) })
 	for _, path := range finalizationResources(p) {
+		if path == "" {
+			continue
+		}
 		for _, root := range p.PurgeDirs {
-			if filepath.Dir(path) == root {
-				p.PurgePreserve = append(p.PurgePreserve, path)
+			if purgeRootContains(root, path) {
+				if !contains(p.PurgePreserve, path) {
+					p.PurgePreserve = append(p.PurgePreserve, path)
+				}
+				addAncestorDirs(dirs, root, path)
 			}
 		}
 	}
+	p.Directories = make([]string, 0, len(dirs))
+	for d := range dirs {
+		p.Directories = append(p.Directories, d)
+	}
+	sort.Slice(p.Directories, func(i, j int) bool { return len(p.Directories[i]) > len(p.Directories[j]) })
 	sort.Strings(p.PurgePreserve)
 	return p
+}
+
+func addAncestorDirs(dirs map[string]bool, root, filePath string) {
+	for dir := filepath.Dir(filePath); purgeRootContains(root, dir); dir = filepath.Dir(dir) {
+		dirs[dir] = true
+		if dir == root {
+			return
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return
+		}
+	}
 }
 
 func canonicalOrClean(path string) string {
@@ -339,9 +359,6 @@ func defaultPlatformDataDirs(inv installstate.Inventory) []string {
 			programData = `C:\ProgramData`
 		}
 		dir := canonicalOrClean(filepath.Join(filepath.Clean(programData), "Peerimeter"))
-		if (dir != inv.DataDir && purgeRootContains(dir, inv.DataDir)) || (dir != inv.LockDir && purgeRootContains(dir, inv.LockDir)) {
-			return nil
-		}
 		return []string{dir}
 	}
 	if os.Geteuid() == 0 {
@@ -523,15 +540,8 @@ func purgeRootContains(root, path string) bool {
 
 func validatePurgeRoots(inv installstate.Inventory, plan removalPlan) error {
 	for _, root := range plan.PurgeDirs {
-		for _, protected := range []struct{ name, path string }{{"installation", inv.InstallDir}, {"installation data", inv.DataDir}, {"installation lock", inv.LockDir}} {
-			if purgeRootContains(root, protected.path) {
-				// Exact metadata directories are safe purge roots because their
-				// inventory and lock files stay protected until finalization.
-				if root == protected.path && protected.name != "installation" {
-					continue
-				}
-				return fmt.Errorf("purge directory %s contains the %s directory %s; refusing to delete installation metadata", root, protected.name, protected.path)
-			}
+		if purgeRootContains(root, inv.InstallDir) {
+			return fmt.Errorf("purge directory %s contains the installation directory %s; refusing to delete installation metadata", root, inv.InstallDir)
 		}
 	}
 	return nil
@@ -561,7 +571,7 @@ func plannedMarkersForRoot(root string, plan removalPlan) map[string]bool {
 		}
 	}
 	for _, path := range plan.PurgePreserve {
-		if filepath.Dir(path) == root {
+		if purgeRootContains(root, path) {
 			markers[path] = true
 		}
 	}
@@ -582,7 +592,7 @@ func purgeContentsWithoutPreserved(root string, contents []string, plan removalP
 func approvePreservedPurgePaths(root string, contents []string, plan removalPlan) []string {
 	approved := append([]string(nil), contents...)
 	for _, path := range plan.PurgePreserve {
-		if filepath.Dir(path) == root && !contains(approved, path) {
+		if purgeRootContains(root, path) && !contains(approved, path) {
 			approved = append(approved, path)
 		}
 	}

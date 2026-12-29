@@ -28,8 +28,8 @@ func cleanupOwnedNetwork(ctx context.Context, _ installstate.Profile, hostsFileP
 	return removePeerimeterHostsEntries(hostsFilePath)
 }
 
-func protectHelperDirectory(path string) error {
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+func setSecurityDescriptor(path, sddl string) error {
+	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
 		return err
 	}
@@ -42,6 +42,62 @@ func protectHelperDirectory(path string) error {
 		return err
 	}
 	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, owner, nil, acl, nil)
+}
+
+func protectHelperDirectory(path string) error {
+	return setSecurityDescriptor(path, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+}
+
+func protectReceiptFile(path string) error {
+	return setSecurityDescriptor(path, "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)")
+}
+
+func allowUserFullAccess(path string) error {
+	return setSecurityDescriptor(path, "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)")
+}
+
+func writeNewFile(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return err
+	}
+	return f.Close()
+}
+
+func openHelperLog(path string) (*os.File, error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	handle, err := windows.CreateFile(
+		name,
+		windows.GENERIC_WRITE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil,
+		windows.CREATE_NEW,
+		windows.FILE_ATTRIBUTE_NORMAL,
+		0,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(handle), path), nil
+}
+
+func removeIfEmpty(file *os.File, path string) bool {
+	if file != nil {
+		if info, err := file.Stat(); err != nil || info.Size() != 0 {
+			return false
+		}
+	} else if info, err := os.Stat(path); err != nil || info.Size() != 0 {
+		return false
+	}
+	return os.Remove(path) == nil
 }
 func scheduleRemoval(plan removalPlan) (string, error) {
 	if !windows.GetCurrentProcessToken().IsElevated() {
@@ -67,9 +123,14 @@ func scheduleRemoval(plan removalPlan) (string, error) {
 	if err := protectHelperDirectory(work); err != nil {
 		return "", err
 	}
-	plan.ResultFile = work + ".result.json"
+	outputBase := filepath.Join(os.TempDir(), filepath.Base(work))
+	plan.ResultFile = outputBase + ".result.json"
 	pending, _ := json.Marshal(report{State: "pending", Message: "Waiting for the initiating agent process to exit."})
-	if err := installstate.WritePrivate(plan.ResultFile, append(pending, '\n')); err != nil {
+	if err := writeNewFile(plan.ResultFile, append(pending, '\n')); err != nil {
+		return "", err
+	}
+	if err := protectReceiptFile(plan.ResultFile); err != nil {
+		_ = os.Remove(plan.ResultFile)
 		return "", err
 	}
 	planPath := filepath.Join(work, "plan.json")
@@ -94,15 +155,26 @@ func scheduleRemoval(plan removalPlan) (string, error) {
 	// removing that directory after the caller exits.
 	cmd.Dir = helperParent
 	cmd.SysProcAttr = helperProcessAttributes()
-	logPath := work + ".helper.log"
-	if err := installstate.WritePrivate(logPath, nil); err != nil {
-		return "", err
-	}
-	logFile, err := os.OpenFile(logPath, os.O_WRONLY|os.O_APPEND, 0600)
+	logPath := outputBase + ".helper.log"
+	logFile, err := openHelperLog(logPath)
 	if err != nil {
+		_ = os.Remove(plan.ResultFile)
 		return "", err
 	}
-	defer logFile.Close()
+	if err := protectReceiptFile(logPath); err != nil {
+		_ = logFile.Close()
+		_ = os.Remove(logPath)
+		_ = os.Remove(plan.ResultFile)
+		return "", err
+	}
+	defer func() {
+		if !success {
+			if !removeIfEmpty(logFile, logPath) {
+				_ = allowUserFullAccess(logPath)
+			}
+		}
+		_ = logFile.Close()
+	}()
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	if err := cmd.Start(); err != nil {
@@ -129,11 +201,19 @@ func scheduleRemoval(plan removalPlan) (string, error) {
 			}
 		}
 		failed, _ := json.Marshal(report{State: "failed", Remaining: remaining, Message: "Removal helper could not initialize; managed files were preserved. Inspect the sibling .helper.log for the cause."})
-		_ = installstate.WritePrivate(plan.ResultFile, append(failed, '\n'))
+		_ = os.WriteFile(plan.ResultFile, append(failed, '\n'), 0600)
+		_ = allowUserFullAccess(plan.ResultFile)
+		if removeIfEmpty(logFile, logPath) {
+			return "", fmt.Errorf("Windows removal helper could not initialize; installation remains incomplete; inspect %s", plan.ResultFile)
+		}
+		_ = allowUserFullAccess(logPath)
 		return "", fmt.Errorf("Windows removal helper could not initialize; installation remains incomplete; inspect %s and %s", plan.ResultFile, logPath)
 	}
 	// No inherited output pipes tie the helper to the invoking shell.
 	_ = cmd.Process.Release()
+	if !removeIfEmpty(logFile, logPath) {
+		_ = allowUserFullAccess(logPath)
+	}
 	success = true
 	return plan.ResultFile, nil
 }
@@ -152,6 +232,16 @@ $refused = [Collections.Generic.List[string]]::new()
 $state = 'failed'; $message = ''; $remaining = @()
 $watch = [Diagnostics.Stopwatch]::StartNew()
 function Exists([string]$Path) { return [IO.File]::Exists($Path) -or [IO.Directory]::Exists($Path) }
+function Allow-UserFullAccess([string]$Path) {
+    if (-not (Exists $Path)) { return }
+    try {
+        $acl = Get-Acl -LiteralPath $Path
+        $users = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
+        $rule = [Security.AccessControl.FileSystemAccessRule]::new($users,[Security.AccessControl.FileSystemRights]::FullControl,[Security.AccessControl.AccessControlType]::Allow)
+        $acl.AddAccessRule($rule)
+        Set-Acl -LiteralPath $Path -AclObject $acl
+    } catch {}
+}
 function Add-RefusedPath([string]$Path) { if (-not $refused.Contains($Path)) { $refused.Add($Path) } }
 function No-Reparse([string]$Path) {
     $item = Get-Item -LiteralPath $Path -Force
@@ -183,8 +273,8 @@ function Purge-Directory([string]$Path,[bool]$Top,[string]$Root) {
     No-Reparse $Path
     foreach ($item in Get-ChildItem -LiteralPath $Path -Force) {
         $scheduledMarker = @($p.files | Where-Object { $_.marker -and $_.path -ieq $item.FullName }).Count -gt 0
-        $scheduledPreserve = $Top -and @($p.purge_preserve | Where-Object { $_ -ieq $item.FullName }).Count -gt 0
-        if ($Top -and ($scheduledMarker -or $scheduledPreserve)) { continue }
+        $scheduledPreserve = @($p.purge_preserve | Where-Object { $_ -ieq $item.FullName }).Count -gt 0
+        if (($Top -and $scheduledMarker) -or $scheduledPreserve) { continue }
         if (-not (Is-ApprovedPurgePath $Root $item.FullName)) { Add-RefusedPath $item.FullName; continue }
         No-Reparse $item.FullName
         if ($item.PSIsContainer) {
@@ -309,5 +399,6 @@ finally {
     $removed.Sort()
     $result = @{state=$state;paths=@($removed.ToArray());remaining=@($remaining);refused=@($refused.ToArray());message=$message} | ConvertTo-Json -Depth 6
     [IO.File]::WriteAllText($p.result_file,$result,[Text.UTF8Encoding]::new($false))
+    Allow-UserFullAccess $p.result_file
 }
 `
