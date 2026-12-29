@@ -26,9 +26,6 @@ jobs:
           - runner: ubuntu-24.04
             os: linux
             arch: amd64
-          - runner: macos-26
-            os: darwin
-            arch: arm64
           - runner: windows-2022
             os: windows
             arch: amd64
@@ -116,14 +113,6 @@ jobs:
           sudo env PEERIMETER_WG_ENGINE=userspace bash scripts/ci/linux-userspace-agents.sh "$RUNNER_TEMP/$AGENT_EXE"
           go test -c -mod=readonly -o "$RUNNER_TEMP/endpoint-recovery.test" ./internal/agent
           sudo env PEERIMETER_NATIVE_ENDPOINT_TEST=1 "$RUNNER_TEMP/endpoint-recovery.test" -test.run '^TestNativeLinuxEndpointRecovery$' -test.timeout=75s -test.v
-      - name: macOS agent traffic and launchd lifecycle
-        if: runner.os == 'macOS'
-        id: macos
-        run: |
-          sudo bash scripts/ci/macos-agent.sh "$RUNNER_TEMP/$AGENT_EXE" "$RUNNER_TEMP/$PROBE_EXE"
-          bash scripts/ci/maintenance-e2e.sh "$RUNNER_TEMP/$AGENT_EXE"
-          CGO_ENABLED=0 go test -c -mod=readonly -o "$RUNNER_TEMP/platform-userspace-stun.test" ./internal/platform
-          sudo env PEERIMETER_NATIVE_USERSPACE_STUN_TEST=1 "$RUNNER_TEMP/platform-userspace-stun.test" -test.run '^TestNativeUserspaceSessionProbesSTUNFromWireGuardPort$' -test.timeout=60s -test.v
       - name: Windows agent traffic and SCM lifecycle
         if: runner.os == 'Windows'
         id: windows
@@ -140,7 +129,7 @@ jobs:
         if: always()
         env:
           PROBE_KIND: native-agent-integration-v1
-          PROBE_OUTCOME: ${{ steps.linux.outcome == 'success' || steps.macos.outcome == 'success' || steps.windows.outcome == 'success' }}
+          PROBE_OUTCOME: ${{ steps.linux.outcome == 'success' || steps.windows.outcome == 'success' }}
         run: |
           if [ "$PROBE_OUTCOME" = true ]; then export PROBE_OUTCOME=success; fi
           python scripts/ci/report.py
@@ -177,6 +166,97 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  native-macos:
+    name: darwin / Test, integration & package
+    # Keep native macOS verification off the release/check critical path so
+    # GitHub macOS runner queues do not delay releases.
+    continue-on-error: true
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: local
+      RELEASE_VERSION: ${{ inputs.version || 'v0.1.0-dev' }}
+      AGENT_EXE: peerimeter-agent
+      PROBE_EXE: pmprobe
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: .go-version
+          cache-dependency-path: go.sum
+      - name: Check Go version
+        run: test "$(go env GOVERSION | tr -d '\r')" = go1.27.4
+      - name: Unit tests (-race)
+        id: tests
+        run: go test -race ./...
+      - name: Shared UDP bind STUN multiplex integration
+        run: go test ./internal/stunbind -run '^Test(BindSharesRequestedPortForSTUNAndWireGuardTraffic|WireGuardDeviceProbesSTUNFromConfiguredListenPort)$' -count=1 -v
+      - name: Self-update installed-binary E2E
+        env:
+          PEERIMETER_SELF_UPDATE_E2E: '1'
+        run: go test ./internal/cli -run '^TestSelfUpdateBinaryEndToEnd$' -count=1
+      - name: Maintenance-protected update E2E (Phase 7.b)
+        env:
+          PEERIMETER_MAINTENANCE_E2E: '1'
+        run: go test ./internal/cli -run '^TestMaintenanceBinaryEndToEnd$' -count=1
+      - name: Build static agent and reference peer
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          go build -mod=readonly -o "$RUNNER_TEMP/$AGENT_EXE" ./cmd/peerimeter-agent
+          go build -C tests/backendprobe -mod=readonly -o "$RUNNER_TEMP/$PROBE_EXE" .
+      - name: Offline CLI smoke tests
+        id: smoke
+        run: |
+          "$RUNNER_TEMP/$AGENT_EXE" version
+          "$RUNNER_TEMP/$AGENT_EXE" version --json
+          "$RUNNER_TEMP/$AGENT_EXE" --help
+          "$RUNNER_TEMP/$AGENT_EXE" run --help
+          "$RUNNER_TEMP/$AGENT_EXE" service install --help
+          "$RUNNER_TEMP/$AGENT_EXE" completion bash > "$RUNNER_TEMP/peerimeter-completion.bash"
+          "$RUNNER_TEMP/$AGENT_EXE" generate-example --directory "$RUNNER_TEMP/peerimeter-example"
+          "$RUNNER_TEMP/$AGENT_EXE" validate-config --config "$RUNNER_TEMP/peerimeter-example/peer-a.yaml"
+          "$RUNNER_TEMP/$AGENT_EXE" validate-config --config "$RUNNER_TEMP/peerimeter-example/peer-b.yaml"
+      - name: macOS agent traffic and launchd lifecycle
+        id: macos
+        run: |
+          sudo bash scripts/ci/macos-agent.sh "$RUNNER_TEMP/$AGENT_EXE" "$RUNNER_TEMP/$PROBE_EXE"
+          bash scripts/ci/maintenance-e2e.sh "$RUNNER_TEMP/$AGENT_EXE"
+          CGO_ENABLED=0 go test -c -mod=readonly -o "$RUNNER_TEMP/platform-userspace-stun.test" ./internal/platform
+          sudo env PEERIMETER_NATIVE_USERSPACE_STUN_TEST=1 "$RUNNER_TEMP/platform-userspace-stun.test" -test.run '^TestNativeUserspaceSessionProbesSTUNFromWireGuardPort$' -test.timeout=60s -test.v
+      - name: Record native agent evidence
+        if: always()
+        env:
+          PROBE_KIND: native-agent-integration-v1
+          PROBE_OUTCOME: ${{ steps.macos.outcome == 'success' }}
+        run: |
+          if [ "$PROBE_OUTCOME" = true ]; then export PROBE_OUTCOME=success; fi
+          python scripts/ci/report.py
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: agent-result-macos-26
+          path: ${{ runner.temp }}/peerimeter-result.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Build package with licenses
+        env:
+          CGO_ENABLED: '0'
+        run: python scripts/package.py --os darwin --arch arm64 --version "$RELEASE_VERSION"
+      - name: Unix installer latest/pin/offline/custom-path tests
+        run: |
+          bash scripts/ci/unix-installer.sh
+          asset="peerimeter-agent-darwin-aarch64"
+          digest=$(awk -v name="$asset" '$2 == name {print $1}' dist/SHA256SUMS)
+          notices="$asset.NOTICES.txt"
+          notices_digest=$(awk -v name="$notices" '$2 == name {print $1}' dist/SHA256SUMS)
+          sh docs/install.sh --binary "dist/$asset" --sha256 "$digest" --notices "dist/$notices" --notices-sha256 "$notices_digest" --install-dir "$RUNNER_TEMP/real package install/bin"
+          "$RUNNER_TEMP/real package install/bin/peerimeter-agent" version --json > "$RUNNER_TEMP/installed-version.json"
+          python -c 'import json,os; p=json.load(open(os.environ["RUNNER_TEMP"]+"/installed-version.json")); assert p["version"]==os.environ["RELEASE_VERSION"] and p["go_version"]=="go1.27.4"'
+
   package-cross:
     name: Package / cross-compile
     runs-on: ubuntu-24.04
@@ -194,7 +274,7 @@ jobs:
       - name: Build cross-compiled packages
         run: |
           : > "$RUNNER_TEMP/SHA256SUMS.all"
-          for target in linux/arm64 windows/arm64 darwin/amd64; do
+          for target in linux/arm64 windows/arm64 darwin/amd64 darwin/arm64; do
             os="${target%/*}"
             arch="${target#*/}"
             python scripts/package.py --os "$os" --arch "$arch" --version "$RELEASE_VERSION"
