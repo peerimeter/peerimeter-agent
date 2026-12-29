@@ -100,13 +100,13 @@ func newControlCommand(app *application, name, short, operation string) *cobra.C
 
 type windowsStopTarget struct {
 	networkID string
-	stateDir  string
+	stateDirs []string
 	addresses []string
 }
 
 func windowsStopTargets(ctx context.Context, layout paths.Layout, requestedID string) ([]windowsStopTarget, error) {
 	targets := make(map[string]windowsStopTarget)
-	add := func(id string, profileScoped bool, addresses []string) {
+	add := func(id string, addresses []string) {
 		if !config.ValidIdentifier(id) || requestedID != "" && id != requestedID {
 			return
 		}
@@ -117,24 +117,25 @@ func windowsStopTargets(ctx context.Context, layout paths.Layout, requestedID st
 			}
 			return
 		}
-		stateDir := layout.StateDir
-		if profileScoped {
-			stateDir = networkLayout(layout, id).StateDir
+		profileStateDir := networkLayout(layout, id).StateDir
+		stateDirs := []string{layout.StateDir}
+		if profileStateDir != layout.StateDir {
+			stateDirs = append(stateDirs, profileStateDir)
 		}
-		targets[id] = windowsStopTarget{networkID: id, stateDir: stateDir, addresses: append([]string(nil), addresses...)}
+		targets[id] = windowsStopTarget{networkID: id, stateDirs: stateDirs, addresses: append([]string(nil), addresses...)}
 	}
 	if configs, err := discoverWindowsStopConfigs(layout, requestedID); err != nil {
 		return nil, err
 	} else {
 		for _, item := range configs {
-			add(item.networkID, item.profileScoped, item.config.Interface.Address)
+			add(item.networkID, item.config.Interface.Address)
 		}
 	}
 	if ids, err := managedNetworkIDs(layout.StateDir); err != nil {
 		return nil, err
 	} else {
 		for _, id := range ids {
-			add(id, true, nil)
+			add(id, nil)
 		}
 	}
 	runtimes, runtimeErr := networkRuntimeLayouts(ctx, layout, "")
@@ -144,12 +145,12 @@ func windowsStopTargets(ctx context.Context, layout paths.Layout, requestedID st
 	if runtimeErr == nil {
 		for _, item := range runtimes {
 			if item.networkID != "" {
-				add(item.networkID, item.layout.StateDir != layout.StateDir, nil)
+				add(item.networkID, nil)
 			}
 		}
 	}
 	if requestedID != "" {
-		add(requestedID, true, nil)
+		add(requestedID, nil)
 	}
 	result := make([]windowsStopTarget, 0, len(targets))
 	for _, target := range targets {
@@ -217,24 +218,53 @@ func stopUnusedWindowsAdapters(ctx context.Context, layout paths.Layout, request
 	stopped := 0
 	complete := true
 	var failures []error
+	type stateLockResult struct {
+		guard *local.Guard
+		busy  bool
+		err   error
+	}
+	stateLocks := make(map[string]stateLockResult)
 	for _, target := range targets {
 		if err := ctx.Err(); err != nil {
 			failures = append(failures, err)
 			complete = false
 			break
 		}
-		guard, err := local.TryAcquireExisting(target.stateDir)
-		if errors.Is(err, local.ErrBusy) {
+		var guards []*local.Guard
+		locked := true
+		for _, stateDir := range target.stateDirs {
+			result, exists := stateLocks[stateDir]
+			if !exists {
+				guard, err := local.TryAcquireExisting(stateDir)
+				result = stateLockResult{guard: guard, busy: errors.Is(err, local.ErrBusy)}
+				if err != nil && !result.busy {
+					result.err = err
+				}
+				stateLocks[stateDir] = result
+				if guard != nil {
+					defer guard.Close()
+				}
+			}
+			if result.busy {
+				locked = false
+				break
+			}
+			if result.err != nil {
+				complete = false
+				failures = append(failures, result.err)
+				locked = false
+				break
+			}
+			if result.guard != nil {
+				guards = append(guards, result.guard)
+			}
+		}
+		if !locked {
+			for _, guard := range guards {
+				_ = guard.Close()
+			}
 			complete = false
 			continue
-		}
-		if err != nil {
-			complete = false
-			failures = append(failures, err)
-			continue
-		}
-		if guard != nil {
-			defer guard.Close()
 		}
 		found, checked, err := platform.StopUnusedWindowsAdapter(ctx, target.networkID, target.addresses)
 		if err != nil {

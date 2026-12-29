@@ -880,6 +880,11 @@ sudo peerimeter-agent service restart
 sudo peerimeter-agent service uninstall
 ```
 
+Errors from commands running inside the native service process are written to
+the daemon log. Use `--debug` to include available resource, operation and
+stack details. If the configured log format or level is invalid, the error is
+still recorded in JSON at the info level.
+
 On Linux/macOS, omit `--config` to load all network YAML files from
 `--config-dir` (default `/etc/peerimeter`) and run them like `daemon`. The
 configuration directory, YAML files and keys must be root-owned and private

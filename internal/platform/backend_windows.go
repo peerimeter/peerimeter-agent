@@ -486,7 +486,31 @@ func StopUnusedWindowsAdapter(ctx context.Context, networkID string, expectedAdd
 		}
 	}
 	if luid == 0 {
-		return false, true, nil
+		guids, err := wireGuardAdapterGUIDs(name)
+		if err != nil {
+			return false, false, diagnostic.WithResource(fmt.Errorf("inspect Peerimeter Windows adapter devices: %w", err), name, "operation=inspect_device;network_id="+networkID)
+		}
+		if len(guids) == 0 {
+			return false, true, nil
+		}
+		for i := range guids {
+			candidate, err := winipcfg.LUIDFromGUID(&guids[i])
+			if err != nil {
+				return false, false, diagnostic.WithResource(fmt.Errorf("inspect Peerimeter Windows adapter identity: %w", err), name, "operation=inspect_identity;network_id="+networkID)
+			}
+			for j := range interfaces {
+				if interfaces[j].InterfaceLUID == candidate {
+					luid = candidate
+					break
+				}
+			}
+			if luid != 0 {
+				break
+			}
+		}
+		if luid == 0 {
+			return false, false, nil
+		}
 	}
 	if len(expectedAddresses) == 0 {
 		return false, false, nil
@@ -538,6 +562,42 @@ var wireGuardNameProperty = windows.DEVPROPKEY{
 }
 
 var networkDeviceClassGUID = windows.GUID{Data1: 0x4d36e972, Data2: 0xe325, Data3: 0x11ce, Data4: [8]byte{0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}}
+
+func wireGuardAdapterGUIDs(name string) ([]windows.GUID, error) {
+	devices, err := windows.SetupDiGetClassDevsEx(&networkDeviceClassGUID, `SWD\WireGuard`, 0, windows.DIGCF_PRESENT, 0, "")
+	if err != nil {
+		return nil, err
+	}
+	defer devices.Close()
+	var guids []windows.GUID
+	for index := 0; ; index++ {
+		device, err := windows.SetupDiEnumDeviceInfo(devices, index)
+		if errors.Is(err, windows.ERROR_NO_MORE_ITEMS) {
+			return guids, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		value, err := windows.SetupDiGetDeviceProperty(devices, device, &wireGuardNameProperty)
+		deviceName, ok := value.(string)
+		if err != nil || !ok || !strings.EqualFold(deviceName, name) {
+			continue
+		}
+		instanceID, err := windows.SetupDiGetDeviceInstanceId(devices, device)
+		if err != nil {
+			continue
+		}
+		instancePrefix := `SWD\WireGuard\`
+		if !strings.HasPrefix(strings.ToUpper(instanceID), strings.ToUpper(instancePrefix)) {
+			continue
+		}
+		guid, err := windows.GUIDFromString(instanceID[len(instancePrefix):])
+		if err != nil {
+			continue
+		}
+		guids = append(guids, guid)
+	}
+}
 
 func removeWireGuardAdapterDevice(name string, adapterGUID windows.GUID) error {
 	if runtime.GOARCH == "386" {
