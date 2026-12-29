@@ -41,7 +41,7 @@ jobs:
                   and .runner_id == 0
                   and (.runner_name == null or .runner_name == "")
                   and (.steps | length) == 0
-                  and (.labels | index("macos-15") != null)
+                  and (.labels | any(startswith("macos-")))
                 )
             ]
             | if length == 1 then .[0] else empty end
