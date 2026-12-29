@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
+	"github.com/peerimeter/peerimeter-agent/internal/platform"
 	"github.com/peerimeter/peerimeter-agent/internal/service"
 	"github.com/spf13/cobra"
 )
@@ -81,6 +82,9 @@ func newConfigureCommand(app *application) *cobra.Command {
 			if installService && skipService {
 				return errors.New("--install-service and --skip-service cannot be used together")
 			}
+			if skipService && cmd.Flags().Changed("engine") {
+				return errors.New("--engine cannot be used with --skip-service; it only configures the service environment during installation")
+			}
 			parsedAuthMode, err := parseJoinAuthMode(authMode)
 			if err != nil {
 				return err
@@ -123,7 +127,11 @@ func newConfigureCommand(app *application) *cobra.Command {
 				status, statusErr := service.Inspect()
 				if statusErr == nil && status.Installed {
 					installedServiceCfg = &cfg
-					if _, err := fmt.Fprintln(app.promptOut, "Peerimeter Agent service is already installed; continuing to enrollment."); err != nil {
+					message := "Peerimeter Agent service is already installed; continuing to enrollment."
+					if cmd.Flags().Changed("engine") {
+						message = "Peerimeter Agent service is already installed; its existing PEERIMETER_WG_ENGINE setting remains unchanged. Reinstall the service to change it."
+					}
+					if _, err := fmt.Fprintln(app.promptOut, message); err != nil {
 						return err
 					}
 				} else {
@@ -141,6 +149,11 @@ func newConfigureCommand(app *application) *cobra.Command {
 					cfg.Environment = serviceEnvForEngine(selectedEngine)
 					if err := prepareAndInstallDirectoryService(cmd.Context(), cfg); err != nil {
 						return err
+					}
+					if selectedEngine != "" && app.backend != nil {
+						if serviceBackend, engineErr := platform.SelectEngine(selectedEngine, app.backend); engineErr == nil {
+							app.backend = serviceBackend
+						}
 					}
 					installedServiceCfg = &cfg
 					installedByConfigure = true
