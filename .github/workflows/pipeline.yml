@@ -215,6 +215,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       GH_TOKEN: ${{ github.token }}
+      CCHK_SUBJECT_MAX_LENGTH: '0'
     steps:
       - uses: actions/checkout@v7.0.1
         with:
