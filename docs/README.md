@@ -687,7 +687,13 @@ agent returns an error.
 
 `status --watch` refreshes the live status view every two seconds until you press
 `q` or Ctrl-C. Set `--interval` to change the refresh period. With `--json`, watch
-mode emits newline-delimited status snapshots until interrupted.
+mode emits newline-delimited status snapshots and exits on a control error.
+The interactive view shows the error and retries. If no local endpoint
+answers, `status` checks the selected configuration directory for saved
+configuration files. A foreground agent may have a separate configuration
+selected through `run --config`. Use `--debug` to see the failing resource and
+control operation, and `peerimeter-agent service logs` to diagnose an
+unresponsive native service.
 
 ### Peer path health
 

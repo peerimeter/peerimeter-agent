@@ -60,6 +60,10 @@ sudo peerimeter-agent service start
 sudo peerimeter-agent service logs
 ```
 
+If `status` cannot reach the local agent, check its configuration and
+`peerimeter-agent service status`. Use `--debug` on the failing command to see
+the resource and the control operation.
+
 ### Offline static WireGuard mode
 
 ```sh

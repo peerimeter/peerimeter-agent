@@ -31,9 +31,12 @@ type networkRuntime struct {
 	layout    paths.Layout
 }
 
-var errRuntimeUnavailable = errors.New("no running agent runtime was found; check that the network is configured and the agent has been started")
+var errRuntimeUnavailable = errors.New("no active runtime profile for the selected network; check 'peerimeter-agent service status' or start the foreground agent")
 
 func networkRuntimeLayouts(ctx context.Context, layout paths.Layout, requestedID string) ([]networkRuntime, error) {
+	if requestedID != "" && !config.ValidIdentifier(requestedID) {
+		return nil, errors.New("--network must be a valid network ID")
+	}
 	profileDir := filepath.Join(layout.RuntimeDir, "networks")
 	entries, err := os.ReadDir(profileDir)
 	if err != nil && !os.IsNotExist(err) {
@@ -60,6 +63,8 @@ func networkRuntimeLayouts(ctx context.Context, layout paths.Layout, requestedID
 		identity, identityErr := local.GetIdentity(ctx, layout.RuntimeDir)
 		if identityErr == nil {
 			root = &networkRuntime{networkID: identity.NetworkID, layout: layout}
+		} else if requestedID != "" && !errors.Is(identityErr, local.ErrNotReachable) {
+			return nil, identityErr
 		} else if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -70,7 +75,8 @@ func networkRuntimeLayouts(ctx context.Context, layout paths.Layout, requestedID
 		if root != nil && root.networkID == requestedID {
 			return []networkRuntime{*root}, nil
 		}
-		return nil, fmt.Errorf("network %q: %w", requestedID, errRuntimeUnavailable)
+		err := diagnostic.WithResource(errRuntimeUnavailable, networkLayout(layout, requestedID).RuntimeDir, "operation=inspect reason=runtime_profile_unavailable")
+		return nil, wrapNetworkError(requestedID, err)
 	}
 	if root != nil {
 		profiles = append([]networkRuntime{*root}, profiles...)
@@ -88,8 +94,8 @@ func controlNetworkLayout(ctx context.Context, layout paths.Layout, networkID st
 		if identityErr == nil && identity.NetworkID == networkID {
 			return profile, nil
 		}
-		if ctx.Err() != nil {
-			return paths.Layout{}, ctx.Err()
+		if identityErr != nil && !errors.Is(identityErr, local.ErrNotReachable) {
+			return paths.Layout{}, identityErr
 		}
 	} else if !os.IsNotExist(err) {
 		return paths.Layout{}, diagnostic.WithResource(errors.New("cannot inspect network runtime profile; check access to the agent runtime directory"), profile.RuntimeDir, "operation=inspect; reason="+err.Error())
@@ -99,13 +105,34 @@ func controlNetworkLayout(ctx context.Context, layout paths.Layout, networkID st
 		if identityErr == nil && identity.NetworkID == networkID {
 			return layout, nil
 		}
-		if ctx.Err() != nil {
-			return paths.Layout{}, ctx.Err()
+		if identityErr != nil && !errors.Is(identityErr, local.ErrNotReachable) {
+			return paths.Layout{}, identityErr
 		}
 	} else if !os.IsNotExist(err) {
 		return paths.Layout{}, diagnostic.WithResource(errors.New("cannot inspect local runtime directory; check access to the agent runtime directory"), layout.RuntimeDir, "operation=inspect; reason="+err.Error())
 	}
 	return profile, nil
+}
+
+// A foreground agent may use a config outside this directory. Check for saved
+// files only after all selected control endpoints are unavailable.
+func explainMissingAgentConfig(layout paths.Layout, networkID string, err error) error {
+	if !allErrorsMatch(err, local.ErrNotReachable, errRuntimeUnavailable) {
+		return err
+	}
+	entries, readErr := os.ReadDir(layout.ConfigDir)
+	if readErr != nil && !os.IsNotExist(readErr) {
+		return diagnostic.WithResource(errors.New("cannot read the configuration directory; check access or select the correct --config-dir"), layout.ConfigDir, "operation=read reason=config_directory_unreadable")
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".yaml" {
+			continue
+		}
+		if networkID == "" || entry.Name() == networkID+".yaml" || entry.Name() == "service.yaml" {
+			return err
+		}
+	}
+	return diagnostic.WithResource(errors.New("no saved agent configuration was found; run 'peerimeter-agent configure' or select the correct directories"), layout.ConfigDir, "operation=inspect reason=config_missing")
 }
 
 func wrapNetworkError(networkID string, err error) error {

@@ -1,9 +1,7 @@
 package cli
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +9,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"github.com/peerimeter/peerimeter-agent/internal/local"
 	"github.com/peerimeter/peerimeter-agent/internal/platform"
 	"github.com/peerimeter/peerimeter-agent/internal/presentation"
@@ -45,7 +44,8 @@ type statusWatchTick struct{}
 
 type statusWatchModel struct {
 	ctx      context.Context
-	runtime  string
+	runtime  networkRuntime
+	debug    bool
 	interval time.Duration
 	width    int
 	height   int
@@ -133,6 +133,11 @@ func (m statusWatchModel) contentLines() []string {
 	var content strings.Builder
 	if m.err != nil {
 		fmt.Fprintf(&content, "Status unavailable: %s\nRetrying every %s.\n", presentation.Safe(m.err.Error()), m.interval)
+		if m.debug {
+			if resource, detail, ok := diagnostic.Resource(m.err); ok {
+				fmt.Fprintln(&content, presentation.Safe(resource+" "+detail))
+			}
+		}
 	} else if m.updated.IsZero() {
 		content.WriteString("Loading status…\n")
 	} else {
@@ -158,22 +163,18 @@ func (m *statusWatchModel) clampScroll() {
 }
 
 func (m statusWatchModel) fetchStatus() tea.Msg {
-	var raw bytes.Buffer
-	err := local.Request(m.ctx, m.runtime, "status", &raw)
+	snapshot, err := readNetworkSnapshot(m.ctx, m.runtime.layout.RuntimeDir)
 	if err != nil {
-		return statusWatchResult{err: err, updated: time.Now()}
-	}
-	var snapshot platform.Snapshot
-	if err := json.Unmarshal(raw.Bytes(), &snapshot); err != nil {
-		return statusWatchResult{err: fmt.Errorf("cannot decode local status: %w", err), updated: time.Now()}
+		return statusWatchResult{err: explainMissingAgentConfig(m.runtime.layout, m.runtime.networkID, err), updated: time.Now()}
 	}
 	return statusWatchResult{snapshot: snapshot, updated: time.Now()}
 }
 
-func watchStatusTerminal(cmd *cobra.Command, runtimeDir string, interval time.Duration, app *application) error {
+func watchStatusTerminal(cmd *cobra.Command, runtime networkRuntime, interval time.Duration, app *application) error {
 	model := statusWatchModel{
 		ctx:      cmd.Context(),
-		runtime:  runtimeDir,
+		runtime:  runtime,
+		debug:    app.debug,
 		interval: interval,
 		width:    outputWidth(app.out),
 		color:    shouldColor(app.out, app.color),

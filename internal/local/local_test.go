@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"github.com/peerimeter/peerimeter-agent/internal/platform"
 )
 
@@ -306,5 +307,31 @@ func TestRuntimeCloseCancelsActiveSnapshotBeforeDraining(t *testing.T) {
 	}
 	if err := <-requestDone; err == nil {
 		t.Fatal("snapshot request unexpectedly succeeded after operation cancellation")
+	}
+}
+
+func TestControlIOErrorKeepsSafeFailureDetails(t *testing.T) {
+	tests := []struct {
+		name    string
+		cause   error
+		message string
+		reason  string
+	}{
+		{"permission", os.ErrPermission, "access to local agent control was denied", "access_denied"},
+		{"timeout", context.DeadlineExceeded, "did not respond in time", "timeout"},
+		{"interrupted", io.ErrUnexpectedEOF, "closed the control connection early", "interrupted"},
+		{"unreadable", errors.New("private-response-value"), "could not read", "unreadable"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := controlIOError(test.cause, "status", "control-endpoint", "request")
+			resource, detail, ok := diagnostic.Resource(err)
+			if !strings.Contains(err.Error(), test.message) || !ok || resource != "control-endpoint" || !strings.Contains(detail, "reason="+test.reason) {
+				t.Fatalf("error = %q, diagnostic = %q, %q", err, resource, detail)
+			}
+			if strings.Contains(err.Error()+detail, "private-response-value") {
+				t.Fatal("response details leaked in diagnostics")
+			}
+		})
 	}
 }

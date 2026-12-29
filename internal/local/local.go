@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
@@ -46,8 +47,8 @@ func DefaultDirectory() string {
 // ErrBusy distinguishes a live manager from unsafe paths or unsupported locks.
 var ErrBusy = errors.New("agent coordination lock is busy")
 
-// ErrNotReachable means no foreground agent is listening at the requested path.
-var ErrNotReachable = errors.New("the local Peerimeter Agent could not be reached; check that it is running and that this command can access its runtime directory")
+// ErrNotReachable means no agent accepted a connection at the requested endpoint.
+var ErrNotReachable = errors.New("no local agent is listening in the selected runtime directory; check 'peerimeter-agent service status' or start the foreground agent")
 
 // Guard is an OS-held exclusive lock; the lock automatically releases on crash.
 type Guard struct {
@@ -519,11 +520,16 @@ func GetIdentity(ctx context.Context, dir string) (Identity, error) {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return identity, controlRequestError(err, "identity", controlResourcePath(dir))
+		return identity, controlIOError(err, "identity", controlResourcePath(dir), "request")
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&identity) != nil {
-		return Identity{}, errors.New("cannot read local agent identity")
+	resource := controlResourcePath(dir)
+	data, err := readControlResponse(resp, "identity", resource, 1<<20)
+	if err != nil {
+		return Identity{}, err
+	}
+	if err := json.Unmarshal(data, &identity); err != nil || identity.RuntimeID == "" {
+		return Identity{}, invalidControlResponse("identity", resource)
 	}
 	return identity, nil
 }
@@ -538,22 +544,18 @@ func GetConfig(ctx context.Context, dir string, identity Identity) ([]byte, erro
 	req.Header.Set("X-Peerimeter-Runtime-ID", identity.RuntimeID)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, controlRequestError(err, "config", controlResourcePath(dir))
+		return nil, controlIOError(err, "config", controlResourcePath(dir), "request")
 	}
 	defer resp.Body.Close()
-	response, err := readControlResponse(resp, "cannot read running agent configuration", 2<<20, controlResourcePath(dir))
+	response, err := readControlResponse(resp, "config", controlResourcePath(dir), 2<<20)
 	if err != nil {
 		return nil, err
 	}
 	var result struct {
 		Config json.RawMessage `json:"config"`
-		Error  string          `json:"error"`
 	}
-	if err := json.NewDecoder(bytes.NewReader(response)).Decode(&result); err != nil || len(result.Config) == 0 {
-		if result.Error != "" {
-			return nil, errors.New(result.Error)
-		}
-		return nil, errors.New("cannot read running agent configuration")
+	if err := json.Unmarshal(response, &result); err != nil || len(result.Config) == 0 || bytes.Equal(result.Config, []byte("null")) {
+		return nil, invalidControlResponse("config", controlResourcePath(dir))
 	}
 	return result.Config, nil
 }
@@ -576,10 +578,10 @@ func ApplyConfig(ctx context.Context, dir string, identity Identity, data []byte
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return controlRequestError(err, "apply-config", controlResourcePath(dir))
+		return controlIOError(err, "apply-config", controlResourcePath(dir), "request")
 	}
 	defer resp.Body.Close()
-	response, err := readControlResponse(resp, "local agent request failed", 1<<20, controlResourcePath(dir))
+	response, err := readControlResponse(resp, "apply-config", controlResourcePath(dir), 1<<20)
 	if err != nil {
 		return err
 	}
@@ -600,26 +602,56 @@ func write(w http.ResponseWriter, value any, err error) {
 func newControlClient(dir string, timeout time.Duration) (*http.Client, func()) {
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		conn, err := dial(ctx, dir)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrNotReachable, err)
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
+			return nil, ErrNotReachable
 		}
 		return conn, nil
 	}, DisableKeepAlives: true}
 	return &http.Client{Transport: transport, Timeout: timeout}, transport.CloseIdleConnections
 }
 
-func controlRequestError(err error, operation, resource string) error {
-	detail := fmt.Sprintf("operation=%s; cause=%v", operation, err)
-	if errors.Is(err, ErrNotReachable) {
-		return diagnostic.WithResource(ErrNotReachable, resource, detail)
+func controlIOError(err error, operation, resource, phase string) error {
+	var userError error
+	var reason string
+	var timeout net.Error
+	switch {
+	case errors.Is(err, context.Canceled):
+		userError, reason = context.Canceled, "canceled"
+	case errors.Is(err, ErrNotReachable):
+		userError, reason = ErrNotReachable, "no_listener"
+	case errors.Is(err, os.ErrPermission):
+		userError = errors.New("access to local agent control was denied; use the configured operator account or check runtime permissions")
+		reason = "access_denied"
+	case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout():
+		userError = errors.New("the local agent did not respond in time; check 'peerimeter-agent service logs' before retrying")
+		reason = "timeout"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE):
+		userError = errors.New("the local agent closed the control connection early; check 'peerimeter-agent service logs' before retrying")
+		reason = "interrupted"
+	default:
+		userError = errors.New("could not read a local agent control response; check 'peerimeter-agent service logs' before retrying")
+		reason = "unreadable"
 	}
-	return diagnostic.WithResource(errors.New("the local agent could not complete the control request; check that it is running and responsive"), resource, detail)
+	detail := fmt.Sprintf("operation=%s phase=%s reason=%s", operation, phase, reason)
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		detail += fmt.Sprintf(" errno=%d", errno)
+	}
+	return diagnostic.WithResource(userError, resource, detail)
 }
 
-func readControlResponse(resp *http.Response, fallback string, maxBytes int64, resource string) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
+func invalidControlResponse(operation, resource string) error {
+	err := fmt.Errorf("local agent returned an invalid %s response; check 'peerimeter-agent service logs' before retrying", operation)
+	return diagnostic.WithResource(err, resource, "operation="+operation+" reason=invalid_response")
+}
+
+func readControlResponse(resp *http.Response, operation, resource string, maxBytes int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return nil, diagnostic.WithResource(errors.New("the local agent response could not be read; check that the agent is responsive"), resource, "operation=read_response; cause="+err.Error())
+		return nil, controlIOError(err, operation, resource, "read_response")
+	}
+	if len(data) > int(maxBytes) {
+		return nil, invalidControlResponse(operation, resource)
 	}
 	if resp.StatusCode == http.StatusOK {
 		return data, nil
@@ -627,10 +659,19 @@ func readControlResponse(resp *http.Response, fallback string, maxBytes int64, r
 	var result struct {
 		Error string `json:"error"`
 	}
-	if json.Unmarshal(data, &result) != nil || result.Error == "" {
-		return nil, errors.New(fallback)
+	_ = json.Unmarshal(data, &result)
+	message := "local agent rejected the control request; check 'peerimeter-agent service logs' before retrying"
+	switch result.Error {
+	case "agent is stopping":
+		message = "agent is stopping; wait for shutdown to finish before retrying"
+	case "running agent identity changed or config is unavailable", "running agent identity changed or config update is unavailable":
+		message = "the running agent changed or configuration is unavailable; check status before retrying sync"
 	}
-	return nil, errors.New(result.Error)
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		message = "access to local agent control was denied; use the configured operator account or check runtime permissions"
+	}
+	detail := fmt.Sprintf("operation=%s phase=read_response http_status=%d", operation, resp.StatusCode)
+	return nil, diagnostic.WithResource(errors.New(message), resource, detail)
 }
 
 func Request(ctx context.Context, dir, operation string, out io.Writer) error {
@@ -646,12 +687,22 @@ func Request(ctx context.Context, dir, operation string, out io.Writer) error {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return controlRequestError(err, operation, controlResourcePath(dir))
+		return controlIOError(err, operation, controlResourcePath(dir), "request")
 	}
 	defer resp.Body.Close()
-	data, err := readControlResponse(resp, "local agent request failed", 1<<20, controlResourcePath(dir))
+	resource := controlResourcePath(dir)
+	data, err := readControlResponse(resp, operation, resource, 1<<20)
 	if err != nil {
 		return err
+	}
+	if operation == "status" {
+		var snapshot struct {
+			platform.Snapshot
+			State *string `json:"state"`
+		}
+		if err := json.Unmarshal(data, &snapshot); err != nil || snapshot.State == nil {
+			return invalidControlResponse(operation, resource)
+		}
 	}
 	_, err = out.Write(data)
 	return err

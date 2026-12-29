@@ -55,7 +55,7 @@ func newStatusCommand(app *application) *cobra.Command {
 		if err := writeStatusSnapshots(app.out, snapshots, serviceStatus, serviceStatusErr); err != nil {
 			return err
 		}
-		return errors.Join(readErr, serviceStatusErr)
+		return errors.Join(explainMissingAgentConfig(layout, networkID, readErr), serviceStatusErr)
 	})
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if !watch {
@@ -78,18 +78,19 @@ func newStatusCommand(app *application) *cobra.Command {
 		}
 		runtimes, err := networkRuntimeLayouts(cmd.Context(), layout, networkID)
 		if err != nil {
-			return err
+			return explainMissingAgentConfig(layout, networkID, err)
 		}
 		if len(runtimes) != 1 {
 			return errors.New("status --watch requires --network when multiple networks are configured")
 		}
 		if app.jsonOutput {
-			return watchStatusJSON(cmd.Context(), runtimes[0].layout.RuntimeDir, interval, app.out)
+			err := watchStatusJSON(cmd.Context(), runtimes[0].layout.RuntimeDir, interval, app.out)
+			return explainMissingAgentConfig(layout, networkID, err)
 		}
 		if !interactiveTerminal(cmd, app.out) {
 			return errors.New("status --watch needs an interactive terminal; use --json for a snapshot stream")
 		}
-		return watchStatusTerminal(cmd, runtimes[0].layout.RuntimeDir, interval, app)
+		return watchStatusTerminal(cmd, runtimes[0], interval, app)
 	}
 	directoryFlags(cmd, &options)
 	cmd.Flags().StringVar(&networkID, "network", "", "Configured network ID (defaults to all networks)")

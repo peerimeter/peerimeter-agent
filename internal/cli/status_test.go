@@ -185,3 +185,23 @@ func TestStatusWatchViewportScrollsToLaterPeers(t *testing.T) {
 		t.Fatalf("end key did not scroll to the last peer: %s", view)
 	}
 }
+
+func TestStatusExplainsMissingSavedConfiguration(t *testing.T) {
+	root := t.TempDir()
+	layout := paths.Layout{ConfigDir: filepath.Join(root, "config")}
+	for _, runtimeErr := range []error{local.ErrNotReachable, errRuntimeUnavailable} {
+		err := explainMissingAgentConfig(layout, "test-network", runtimeErr)
+		if !strings.Contains(err.Error(), "no saved agent configuration") {
+			t.Fatalf("status without configuration = %v", err)
+		}
+	}
+	if err := os.Mkdir(layout.ConfigDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(layout.ConfigDir, "test-network.yaml"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := explainMissingAgentConfig(layout, "test-network", errRuntimeUnavailable); got != errRuntimeUnavailable {
+		t.Fatalf("status with saved configuration = %v, want missing runtime", got)
+	}
+}
