@@ -244,6 +244,7 @@ func runLocalOnlyLeave(ctx context.Context, layout paths.Layout, networkID, mana
 }
 
 func runLocalOnlyLeaveWithNodeID(ctx context.Context, layout paths.Layout, networkID, managedDir, nodeIDOverride string, out io.Writer) (result error) {
+	stateLayout := networkLayout(layout, networkID)
 	metadataPath := filepath.Join(managedDir, networkID+".yaml")
 	cleanupMarkerPath := filepath.Join(managedDir, networkID+".leave-state")
 	legacyCleanupMarkerPath := filepath.Join(managedDir, networkID+".leave.yaml")
@@ -311,12 +312,24 @@ func runLocalOnlyLeaveWithNodeID(ctx context.Context, layout paths.Layout, netwo
 		return diagnostic.WithResource(errors.New("cannot inspect managed revocation key"), revocationPath, "operation=inspect; reason=key_path_unavailable")
 	}
 	if !managedEvidence {
+		removed, err := removeEmptyRuntimeProfile(stateLayout.RuntimeDir)
+		if err != nil {
+			return err
+		}
+		if removed {
+			return json.NewEncoder(out).Encode(map[string]string{
+				"state":              "left_local_only",
+				"network_id":         networkID,
+				"remote_node_record": "unknown",
+				"local_config":       "not_present",
+				"next_action":        "this command did not contact the service; verify the peer in the dashboard and remove it if it remains",
+			})
+		}
 		return errors.New("no managed enrollment evidence exists for this network; static configurations are not removed by leave --local-only")
 	}
 	if err := installstate.CheckDirectory(managedDir); err != nil {
 		return err
 	}
-	stateLayout := networkLayout(layout, networkID)
 	removeConfig := metadataExists && (!metadata.CLIPending || metadata.CLIConfigOwned)
 	removeKey := metadataExists && (!metadata.CLIPending || metadata.CLIKeyOwned)
 	removeRuntimeConfig := metadataExists && (!metadata.CLIPending || metadata.CLIConfigOwned)
@@ -503,6 +516,23 @@ func runLocalOnlyLeaveWithNodeID(ctx context.Context, layout paths.Layout, netwo
 		"local_config":       localConfigState,
 		"next_action":        nextAction,
 	})
+}
+
+func removeEmptyRuntimeProfile(path string) (bool, error) {
+	empty, err := isEmptyRuntimeProfile(path)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, diagnostic.WithResource(errors.New("cannot inspect network runtime profile; check runtime directory access"), path, "operation=read; reason=runtime_profile_unavailable")
+	}
+	if !empty {
+		return false, nil
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return false, diagnostic.WithResource(errors.New("cannot remove empty network runtime profile; check runtime directory access"), path, "operation=remove; reason=runtime_profile_cleanup_failed")
+	}
+	return true, nil
 }
 
 func validateVerifiedLegacyEnrollment(configDir, networkID string) error {
