@@ -228,6 +228,9 @@ func (m leavePromptModel) View() tea.View {
 }
 
 func (m *leavePromptModel) resize(width, height int) {
+	if height <= 0 {
+		return
+	}
 	m.width = max(20, min(80, width))
 	m.height = height
 	innerWidth := max(1, m.width-6)
