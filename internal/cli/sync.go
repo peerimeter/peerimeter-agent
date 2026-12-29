@@ -175,7 +175,8 @@ func sudoUserStateDir(home, xdgStateHome string) (string, bool) {
 
 func syncManagedNetwork(ctx context.Context, app *application, opts syncOptions, layout paths.Layout, networkID string) (int, error) {
 	if networkID == "" {
-		return 0, local.Request(ctx, layout.RuntimeDir, "reload", io.Discard)
+		err := local.Request(ctx, layout.RuntimeDir, "reload", io.Discard)
+		return 0, explainMissingAgentConfig(layout, networkID, err)
 	}
 	runtimeLayout, err := controlNetworkLayout(ctx, layout, networkID)
 	if err != nil {
@@ -200,7 +201,7 @@ func syncManagedNetwork(ctx context.Context, app *application, opts syncOptions,
 	serviceOptions := serviceConfigOptions{networkID: networkID, apiURL: opts.apiURL, allowInsecureHTTP: opts.allowInsecureHTTP, debug: app.debug}
 	identity, err := local.GetIdentity(ctx, runtimeDir)
 	if err != nil {
-		return 0, err
+		return 0, explainMissingAgentConfig(layout, networkID, err)
 	}
 	if identity.NetworkID != networkID {
 		return 0, fmt.Errorf("running agent network %q does not match selected network %q", identity.NetworkID, networkID)

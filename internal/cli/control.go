@@ -52,7 +52,7 @@ func newControlCommand(app *application, name, short, operation string) *cobra.C
 			return err
 		}
 		if err := requestAllNetworks(cmd.Context(), layout, networkID, operation, app.out); err != nil {
-			return err
+			return explainMissingAgentConfig(layout, networkID, err)
 		}
 		if operation == "stop" && hostsFilePath != "" {
 			if networkID != "" {
