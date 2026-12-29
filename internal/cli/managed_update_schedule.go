@@ -73,7 +73,8 @@ func managedUpdateSchedulerAvailable() bool {
 		return err == nil && info.Mode().IsRegular()
 	case "windows":
 		_, taskSchedulerErr := exec.LookPath("schtasks.exe")
-		return taskSchedulerErr == nil
+		_, powershellErr := exec.LookPath("powershell.exe")
+		return taskSchedulerErr == nil && powershellErr == nil
 	default:
 		return false
 	}
@@ -140,12 +141,12 @@ func scheduleWindowsManagedUpdate(ctx context.Context, executable string, args [
 	}
 	create := exec.CommandContext(ctx, "schtasks.exe", "/Create", "/TN", taskName, "/XML", definitionPath, "/F")
 	if output, err := create.CombinedOutput(); err != nil {
-		return fmt.Errorf("Task Scheduler could not create the managed update helper: %s", strings.TrimSpace(string(output)))
+		return fmt.Errorf("Task Scheduler could not create the managed update helper: %s: %w", strings.TrimSpace(string(output)), err)
 	}
 	run := exec.CommandContext(ctx, "schtasks.exe", "/Run", "/TN", taskName)
 	if output, err := run.CombinedOutput(); err != nil {
 		_ = exec.CommandContext(ctx, "schtasks.exe", "/Delete", "/TN", taskName, "/F").Run()
-		return fmt.Errorf("Task Scheduler could not start the managed update helper: %s", strings.TrimSpace(string(output)))
+		return fmt.Errorf("Task Scheduler could not start the managed update helper: %s: %w", strings.TrimSpace(string(output)), err)
 	}
 	return nil
 }

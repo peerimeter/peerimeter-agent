@@ -52,14 +52,18 @@ func TestScheduleWindowsManagedUpdateSupportsLongArguments(t *testing.T) {
 	}
 
 	deadline := time.Now().Add(15 * time.Second)
+	var last []byte
 	for time.Now().Before(deadline) {
 		if data, err := os.ReadFile(marker); err == nil {
-			if strings.TrimSpace(string(data)) != "ran" {
-				t.Fatalf("task marker = %q, want %q", data, "ran")
+			last = data
+			if strings.TrimSpace(string(data)) == "ran" {
+				return
 			}
-			return
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+	if last != nil {
+		t.Fatalf("task marker = %q, want %q", last, "ran")
 	}
 	t.Fatal("Task Scheduler did not run the managed update helper")
 }
