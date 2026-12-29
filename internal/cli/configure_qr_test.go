@@ -238,4 +238,10 @@ func TestParseConfigureEngineAndEnv(t *testing.T) {
 	if len(configureEngineChoices("linux")) != 3 {
 		t.Fatalf("expected 3 engine choices on linux, got %d", len(configureEngineChoices("linux")))
 	}
+	var out, errOut bytes.Buffer
+	root := newRootCommand(&application{out: &out, promptOut: &errOut, in: strings.NewReader("")})
+	root.SetArgs([]string{"configure", "--skip-service", "--engine", "userspace"})
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "cannot be used with --skip-service") {
+		t.Fatalf("expected --engine + --skip-service rejection, got %v", err)
+	}
 }
