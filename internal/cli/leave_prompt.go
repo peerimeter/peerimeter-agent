@@ -224,7 +224,7 @@ func (m leavePromptModel) View() tea.View {
 	fmt.Fprintln(&view, mutedStyle.Render(leavePromptHelpNavigation))
 	fmt.Fprintln(&view, mutedStyle.Render(leavePromptHelpAction))
 	frame := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(accent).Padding(1, 2).Width(m.width)
-	return tea.NewView(frame.Render(view.String()))
+	return tea.NewView(frame.Render(strings.TrimSuffix(view.String(), "\n")))
 }
 
 func (m *leavePromptModel) resize(width, height int) {
@@ -243,7 +243,7 @@ func (m *leavePromptModel) resize(width, height int) {
 }
 
 func wrappedPromptLines(text string, width int) int {
-	return max(1, (lipgloss.Width(text)+width-1)/width)
+	return strings.Count(lipgloss.Wrap(text, width, ""), "\n") + 1
 }
 
 func truncateLeaveNetworkID(networkID string, width int) string {

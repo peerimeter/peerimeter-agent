@@ -665,7 +665,7 @@ verification during [managed endpoint recovery](#managed-endpoint-recovery).
 | `stop` | Stop all configured tunnels; `--network` selects one |
 | `sync` | Refresh all joined network registrations and peer lists; `--network-id` selects one |
 | `join` | Enroll with a token or browser authorization; save managed YAML, private key and protected credential |
-| `leave [network-id]` | Stop and remove local enrollment. Omit the ID in a terminal to select networks. Use `--local-only` to skip service contact; it also removes an empty leftover runtime profile in the selected runtime directory when no enrollment files remain. |
+| `leave [network-id]` | Stop and remove local enrollment. Omit the ID in a terminal to select networks with ↑/↓ and space; long list IDs are shortened, and the full focused ID appears below the list. Use `--local-only` to skip service contact; it also removes an empty leftover runtime profile in the selected runtime directory when no enrollment files remain. |
 | `run` | Run configured tunnels; `--manage-hosts=false` disables hosts-file updates |
 | `daemon` | Run configured tunnels, sync joined networks and watch config-dir for changes |
 
