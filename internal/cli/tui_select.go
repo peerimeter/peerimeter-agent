@@ -12,6 +12,17 @@ import (
 	"golang.org/x/term"
 )
 
+func menuHeightForItems(count, maxHeight int) int {
+	height := count * 2
+	if maxHeight > 0 && height > maxHeight {
+		height = maxHeight
+	}
+	if height < 2 {
+		height = 2
+	}
+	return height
+}
+
 func isInteractiveTerminalIO(reader io.Reader, output io.Writer) bool {
 	inFile, inOK := reader.(*os.File)
 	outFile, outOK := output.(*os.File)
@@ -58,10 +69,7 @@ func newSelectChoiceModel(heading string, choices []selectChoice, color bool) se
 			DimmedDesc:    lipgloss.NewStyle().Padding(0, 0, 0, 2),
 		}
 	}
-	height := len(choices)*2 + 2
-	if height < 6 {
-		height = 6
-	}
+	height := menuHeightForItems(len(choices), 12)
 	menu := list.New(items, delegate, 80, height)
 	menu.SetShowTitle(false)
 	menu.SetShowFilter(false)
@@ -85,11 +93,9 @@ func (model selectChoiceModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if width < 20 {
 			width = 20
 		}
-		// Reserve rows for heading, blank line, and footer.
-		height := size.Height - 4
-		if height < 2 {
-			height = 2
-		}
+		// Reserve rows for heading, blank line, and footer, and avoid padding
+		// short menus with empty lines up to the full terminal height.
+		height := menuHeightForItems(len(model.menu.Items()), size.Height-4)
 		model.menu.SetSize(width, height)
 		return model, nil
 	}

@@ -180,7 +180,7 @@ func newAPIURLPromptModel(suggestions []apiURLSuggestion, color bool) apiURLProm
 			DimmedDesc:    lipgloss.NewStyle().Padding(0, 0, 0, 2),
 		}
 	}
-	menu := list.New(items, delegate, 80, 10)
+	menu := list.New(items, delegate, 80, menuHeightForItems(len(items), 12))
 	menu.SetShowTitle(false)
 	menu.SetShowFilter(false)
 	menu.SetShowHelp(false)
@@ -207,6 +207,15 @@ func newAPIURLPromptModel(suggestions []apiURLSuggestion, color bool) apiURLProm
 func (model apiURLPromptModel) Init() tea.Cmd { return nil }
 
 func (model apiURLPromptModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+	if size, ok := message.(tea.WindowSizeMsg); ok {
+		width := size.Width
+		if width < 20 {
+			width = 20
+		}
+		height := menuHeightForItems(len(model.menu.Items()), size.Height-4)
+		model.menu.SetSize(width, height)
+		return model, nil
+	}
 	key, ok := message.(tea.KeyPressMsg)
 	if !ok {
 		if model.mode == apiURLPromptSelect {

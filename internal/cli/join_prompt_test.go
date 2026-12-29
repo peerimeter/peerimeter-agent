@@ -107,3 +107,25 @@ func TestAPIURLPromptRejectsClearedCustomEntry(t *testing.T) {
 		t.Fatal("empty custom API URL was accepted")
 	}
 }
+
+func TestAPIURLPromptAndSelectStayCompactOnTallTerminal(t *testing.T) {
+	apiModel := newAPIURLPromptModel(nil, false)
+	if got := apiModel.menu.Height(); got != 2 {
+		t.Fatalf("initial API URL menu height = %d, want 2", got)
+	}
+	updated, _ := apiModel.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
+	apiModel = updated.(apiURLPromptModel)
+	if got := apiModel.menu.Height(); got != 2 {
+		t.Fatalf("resized API URL menu height = %d, want 2", got)
+	}
+
+	selectModel := newSelectChoiceModel("Pick one", []selectChoice{{id: "a", title: "A", description: "first"}, {id: "b", title: "B", description: "second"}}, false)
+	if got := selectModel.menu.Height(); got != 4 {
+		t.Fatalf("initial select menu height = %d, want 4", got)
+	}
+	updated, _ = selectModel.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
+	selectModel = updated.(selectChoiceModel)
+	if got := selectModel.menu.Height(); got != 4 {
+		t.Fatalf("resized select menu height = %d, want 4", got)
+	}
+}
