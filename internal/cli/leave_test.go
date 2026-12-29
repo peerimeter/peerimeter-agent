@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -89,6 +90,67 @@ func TestRunLeaveLocalOnlyRemovesLocalEnrollmentWithoutServiceCredentials(t *tes
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
 			t.Errorf("local enrollment file %q still exists (err=%v)", path, err)
 		}
+	}
+}
+
+func TestRemoveLeaveDirectoryReportsFailureAndAllowsRetry(t *testing.T) {
+	directory := filepath.Join(t.TempDir(), "network-state")
+	if err := os.Mkdir(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(directory, "unexpected-state")
+	if err := os.WriteFile(child, []byte("state"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := removeLeaveDirectory(directory)
+	if err == nil || !strings.Contains(err.Error(), "retry leave") {
+		t.Fatalf("remove non-empty leave directory error = %v, want actionable retry guidance", err)
+	}
+	resource, detail, ok := diagnostic.Resource(err)
+	if !ok || resource != directory || !strings.Contains(detail, "operation=remove") {
+		t.Fatalf("leave cleanup diagnostic = (%q, %q, %t), want directory resource and remove operation", resource, detail, ok)
+	}
+	if err := os.Remove(child); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeLeaveDirectory(directory); err != nil {
+		t.Fatalf("retry removal of empty directory: %v", err)
+	}
+	if err := removeLeaveDirectory(directory); err != nil {
+		t.Fatalf("repeated removal should be idempotent: %v", err)
+	}
+}
+
+func TestRemoveLeaveDirectoryPreservesPlatformLockFiles(t *testing.T) {
+	for _, name := range []string{"agent.lock", "runtime.lock"} {
+		t.Run(name, func(t *testing.T) {
+			directory := filepath.Join(t.TempDir(), "network-state")
+			if err := os.Mkdir(directory, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(directory, name), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := removeLeaveDirectory(directory); err != nil {
+				t.Fatalf("preserve platform lock file: %v", err)
+			}
+			if _, err := os.Stat(directory); err != nil {
+				t.Fatalf("directory with a platform lock file was removed: %v", err)
+			}
+		})
+	}
+}
+
+func TestLeaveKeyReadErrorPreservesSafeResourceDetails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "managed", "network.revoke")
+	err := leaveKeyReadError(path, diagnostic.WithResource(errors.New("protected key is unavailable"), path, "operation=open; reason=permission_denied"))
+	if err == nil || !strings.Contains(err.Error(), "self-unregistration key is unavailable") || strings.Contains(err.Error(), path) {
+		t.Fatalf("normal leave key error = %v, want safe recovery text without the path", err)
+	}
+	resource, detail, ok := diagnostic.Resource(err)
+	if !ok || resource != path || !strings.Contains(detail, "operation=open") {
+		t.Fatalf("leave key diagnostic = (%q, %q, %t), want path and open operation", resource, detail, ok)
 	}
 }
 
