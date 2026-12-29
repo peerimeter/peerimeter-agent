@@ -28,6 +28,22 @@ func cleanupOwnedNetwork(ctx context.Context, _ installstate.Profile, hostsFileP
 	return removePeerimeterHostsEntries(hostsFilePath)
 }
 
+func setHandleSecurityDescriptor(file *os.File, sddl string) error {
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		return err
+	}
+	acl, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	owner, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	if err != nil {
+		return err
+	}
+	return windows.SetSecurityInfo(windows.Handle(file.Fd()), windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, owner, nil, acl, nil)
+}
+
 func setSecurityDescriptor(path, sddl string) error {
 	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
@@ -48,45 +64,59 @@ func protectHelperDirectory(path string) error {
 	return setSecurityDescriptor(path, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
 }
 
-func protectReceiptFile(path string) error {
-	return setSecurityDescriptor(path, "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)")
-}
-
-func allowUserFullAccess(path string) error {
-	return setSecurityDescriptor(path, "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)")
-}
-
-func writeNewFile(path string, data []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return err
+func receiptSDDL() string {
+	tokenUser, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil || tokenUser == nil || tokenUser.User.Sid == nil {
+		return "D:P(A;;FA;;;SY)(A;;FA;;;BA)"
 	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(path)
-		return err
-	}
-	return f.Close()
+	// Grant the invoking user read and delete rights only; the parent
+	// directory remains administrator-only so the file cannot be replaced.
+	return "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRSD;;;" + tokenUser.User.Sid.String() + ")"
 }
 
-func openHelperLog(path string) (*os.File, error) {
+func trustedOutputDir(fallback string) string {
+	systemRoot := os.Getenv("SystemRoot")
+	if systemRoot == "" {
+		systemRoot = `C:\Windows`
+	}
+	sysTemp := filepath.Join(systemRoot, "Temp")
+	if err := installstate.CheckDirectory(sysTemp); err == nil {
+		return sysTemp
+	}
+	return fallback
+}
+
+func createProtectedOutputFile(path string, data []byte, sddl string) (*os.File, error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
 	}
 	handle, err := windows.CreateFile(
 		name,
-		windows.GENERIC_WRITE,
+		windows.GENERIC_WRITE|windows.WRITE_DAC|windows.WRITE_OWNER,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
 		nil,
 		windows.CREATE_NEW,
-		windows.FILE_ATTRIBUTE_NORMAL,
+		windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT,
 		0,
 	)
 	if err != nil {
 		return nil, err
 	}
-	return os.NewFile(uintptr(handle), path), nil
+	file := os.NewFile(uintptr(handle), path)
+	if err := setHandleSecurityDescriptor(file, sddl); err != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
+		return nil, err
+	}
+	if len(data) > 0 {
+		if _, err := file.Write(data); err != nil {
+			_ = file.Close()
+			_ = os.Remove(path)
+			return nil, err
+		}
+	}
+	return file, nil
 }
 
 func removeIfEmpty(file *os.File, path string) bool {
@@ -123,16 +153,15 @@ func scheduleRemoval(plan removalPlan) (string, error) {
 	if err := protectHelperDirectory(work); err != nil {
 		return "", err
 	}
-	outputBase := filepath.Join(os.TempDir(), filepath.Base(work))
+	outputBase := filepath.Join(trustedOutputDir(helperParent), filepath.Base(work))
+	outputSDDL := receiptSDDL()
 	plan.ResultFile = outputBase + ".result.json"
 	pending, _ := json.Marshal(report{State: "pending", Message: "Waiting for the initiating agent process to exit."})
-	if err := writeNewFile(plan.ResultFile, append(pending, '\n')); err != nil {
+	receiptFile, err := createProtectedOutputFile(plan.ResultFile, append(pending, '\n'), outputSDDL)
+	if err != nil {
 		return "", err
 	}
-	if err := protectReceiptFile(plan.ResultFile); err != nil {
-		_ = os.Remove(plan.ResultFile)
-		return "", err
-	}
+	_ = receiptFile.Close()
 	planPath := filepath.Join(work, "plan.json")
 	scriptPath := filepath.Join(work, "remove.ps1")
 	data, err := json.Marshal(plan)
@@ -156,22 +185,14 @@ func scheduleRemoval(plan removalPlan) (string, error) {
 	cmd.Dir = helperParent
 	cmd.SysProcAttr = helperProcessAttributes()
 	logPath := outputBase + ".helper.log"
-	logFile, err := openHelperLog(logPath)
+	logFile, err := createProtectedOutputFile(logPath, nil, outputSDDL)
 	if err != nil {
-		_ = os.Remove(plan.ResultFile)
-		return "", err
-	}
-	if err := protectReceiptFile(logPath); err != nil {
-		_ = logFile.Close()
-		_ = os.Remove(logPath)
 		_ = os.Remove(plan.ResultFile)
 		return "", err
 	}
 	defer func() {
 		if !success {
-			if !removeIfEmpty(logFile, logPath) {
-				_ = allowUserFullAccess(logPath)
-			}
+			removeIfEmpty(logFile, logPath)
 		}
 		_ = logFile.Close()
 	}()
@@ -202,18 +223,14 @@ func scheduleRemoval(plan removalPlan) (string, error) {
 		}
 		failed, _ := json.Marshal(report{State: "failed", Remaining: remaining, Message: "Removal helper could not initialize; managed files were preserved. Inspect the sibling .helper.log for the cause."})
 		_ = os.WriteFile(plan.ResultFile, append(failed, '\n'), 0600)
-		_ = allowUserFullAccess(plan.ResultFile)
 		if removeIfEmpty(logFile, logPath) {
 			return "", fmt.Errorf("Windows removal helper could not initialize; installation remains incomplete; inspect %s", plan.ResultFile)
 		}
-		_ = allowUserFullAccess(logPath)
 		return "", fmt.Errorf("Windows removal helper could not initialize; installation remains incomplete; inspect %s and %s", plan.ResultFile, logPath)
 	}
 	// No inherited output pipes tie the helper to the invoking shell.
 	_ = cmd.Process.Release()
-	if !removeIfEmpty(logFile, logPath) {
-		_ = allowUserFullAccess(logPath)
-	}
+	removeIfEmpty(logFile, logPath)
 	success = true
 	return plan.ResultFile, nil
 }
@@ -232,16 +249,6 @@ $refused = [Collections.Generic.List[string]]::new()
 $state = 'failed'; $message = ''; $remaining = @()
 $watch = [Diagnostics.Stopwatch]::StartNew()
 function Exists([string]$Path) { return [IO.File]::Exists($Path) -or [IO.Directory]::Exists($Path) }
-function Allow-UserFullAccess([string]$Path) {
-    if (-not (Exists $Path)) { return }
-    try {
-        $acl = Get-Acl -LiteralPath $Path
-        $users = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
-        $rule = [Security.AccessControl.FileSystemAccessRule]::new($users,[Security.AccessControl.FileSystemRights]::FullControl,[Security.AccessControl.AccessControlType]::Allow)
-        $acl.AddAccessRule($rule)
-        Set-Acl -LiteralPath $Path -AclObject $acl
-    } catch {}
-}
 function Add-RefusedPath([string]$Path) { if (-not $refused.Contains($Path)) { $refused.Add($Path) } }
 function No-Reparse([string]$Path) {
     $item = Get-Item -LiteralPath $Path -Force
@@ -399,6 +406,5 @@ finally {
     $removed.Sort()
     $result = @{state=$state;paths=@($removed.ToArray());remaining=@($remaining);refused=@($refused.ToArray());message=$message} | ConvertTo-Json -Depth 6
     [IO.File]::WriteAllText($p.result_file,$result,[Text.UTF8Encoding]::new($false))
-    Allow-UserFullAccess $p.result_file
 }
 `

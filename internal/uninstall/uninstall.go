@@ -320,6 +320,13 @@ func makePlan(inv installstate.Inventory, purge bool, extraPurgeDirs ...string) 
 			}
 		}
 	}
+	for _, sibling := range siblingInstallationPaths(inv) {
+		for _, root := range p.PurgeDirs {
+			if purgeRootContains(root, sibling) && !contains(p.PurgePreserve, sibling) {
+				p.PurgePreserve = append(p.PurgePreserve, sibling)
+			}
+		}
+	}
 	p.Directories = make([]string, 0, len(dirs))
 	for d := range dirs {
 		p.Directories = append(p.Directories, d)
@@ -327,6 +334,34 @@ func makePlan(inv installstate.Inventory, purge bool, extraPurgeDirs ...string) 
 	sort.Slice(p.Directories, func(i, j int) bool { return len(p.Directories[i]) > len(p.Directories[j]) })
 	sort.Strings(p.PurgePreserve)
 	return p
+}
+
+func siblingInstallationPaths(inv installstate.Inventory) []string {
+	if inv.DataDir == "" {
+		return nil
+	}
+	resourceRoot := filepath.Dir(inv.DataDir)
+	installationsRoot := filepath.Dir(resourceRoot)
+	if !strings.EqualFold(filepath.Base(installationsRoot), "Installations") {
+		return nil
+	}
+	entries, err := os.ReadDir(installationsRoot)
+	if err != nil {
+		return nil
+	}
+	current := canonicalOrClean(resourceRoot)
+	var siblings []string
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		candidate := canonicalOrClean(filepath.Join(installationsRoot, entry.Name()))
+		if strings.EqualFold(candidate, current) {
+			continue
+		}
+		siblings = append(siblings, candidate)
+	}
+	return siblings
 }
 
 func addAncestorDirs(dirs map[string]bool, root, filePath string) {
