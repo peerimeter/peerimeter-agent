@@ -11,13 +11,14 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/peerimeter/peerimeter-agent/internal/config"
 	"github.com/peerimeter/peerimeter-agent/internal/installstate"
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
 	"github.com/peerimeter/peerimeter-agent/internal/secret"
 )
 
-func selectNetworksToLeave(ctx context.Context, in io.Reader, out io.Writer, dirs paths.Options, localOnly bool) ([]string, error) {
+func selectNetworksToLeave(ctx context.Context, in io.Reader, out io.Writer, dirs paths.Options, localOnly, color bool) ([]string, error) {
 	installstate.TrustSudoUserForRun()
 	secret.TrustSudoUser()
 	layout, err := paths.Resolve(dirs)
@@ -36,8 +37,8 @@ func selectNetworksToLeave(ctx context.Context, in io.Reader, out io.Writer, dir
 		title = "Select networks to leave locally"
 	}
 	model := leavePromptModel{
-		title: title, networkIDs: networkIDs,
-		selected: make([]bool, len(networkIDs)), rows: 10,
+		title: title, networkIDs: networkIDs, selected: make([]bool, len(networkIDs)),
+		rows: 10, width: 80, color: color,
 	}
 	result, err := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out)).Run()
 	if err != nil {
@@ -129,6 +130,8 @@ type leavePromptModel struct {
 	count      int
 	cursor     int
 	rows       int
+	width      int
+	color      bool
 	closed     bool
 	confirmed  bool
 }
@@ -141,7 +144,8 @@ func (m leavePromptModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.rows = max(1, msg.Height-5)
+		m.rows = max(1, msg.Height-10)
+		m.width = max(20, min(80, msg.Width))
 	case tea.KeyPressMsg:
 		switch msg.String() {
 		case "esc", "ctrl+c", "q":
@@ -172,22 +176,45 @@ func (m leavePromptModel) View() tea.View {
 	if m.closed {
 		return tea.NewView("")
 	}
+	accent, muted := lipgloss.Color("63"), lipgloss.Color("245")
+	if !m.color {
+		accent, muted = nil, nil
+	}
+	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(accent)
+	selectedStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("42")).Bold(true)
+	if !m.color {
+		selectedStyle = lipgloss.NewStyle().Bold(true)
+	}
+	mutedStyle := lipgloss.NewStyle().Foreground(muted)
+	rowStyle := lipgloss.NewStyle().Width(max(1, m.width-6))
 	var view strings.Builder
-	fmt.Fprintln(&view, m.title)
+	fmt.Fprintln(&view, titleStyle.Render(m.title))
+	fmt.Fprintln(&view, mutedStyle.Render("Choose one or more networks to remove from this device."))
 	fmt.Fprintln(&view)
 	start := m.cursor / m.rows * m.rows
 	end := min(start+m.rows, len(m.networkIDs))
 	for index := start; index < end; index++ {
-		cursor, mark := ' ', ' '
+		cursor, mark := "  ", "○"
 		if index == m.cursor {
-			cursor = '>'
+			cursor = "› "
 		}
 		if m.selected[index] {
-			mark = 'x'
+			mark = "✓"
 		}
-		fmt.Fprintf(&view, "%c [%c] %s\n", cursor, mark, m.networkIDs[index])
+		label := fmt.Sprintf("%s  %s  %s", cursor, mark, m.networkIDs[index])
+		if index == m.cursor {
+			label = titleStyle.Render(label)
+		} else if m.selected[index] {
+			label = selectedStyle.Render(label)
+		}
+		fmt.Fprintln(&view, rowStyle.Render(label))
 	}
-	fmt.Fprintf(&view, "\n%d selected · showing %d–%d of %d\n", m.count, start+1, end, len(m.networkIDs))
-	fmt.Fprint(&view, "↑/↓ move · space select · enter leave · esc cancel")
-	return tea.NewView(view.String())
+	fmt.Fprintf(&view, "\n%d selected", m.count)
+	if len(m.networkIDs) > m.rows {
+		fmt.Fprintf(&view, " · %d–%d of %d", start+1, end, len(m.networkIDs))
+	}
+	fmt.Fprintln(&view)
+	fmt.Fprintln(&view, mutedStyle.Render("↑/↓ move  ·  space toggle  ·  enter continue  ·  esc cancel"))
+	frame := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(accent).Padding(1, 2).Width(max(14, m.width-6))
+	return tea.NewView(frame.Render(view.String()))
 }
