@@ -424,6 +424,33 @@ func runManagedConfigs(options managedConfigsRunOptions) error {
 
 const daemonConfigWatchInterval = 2 * time.Second
 
+type daemonConfigWarning struct {
+	message string
+	err     error
+}
+
+func logChangedDaemonConfigWarnings(previous map[string]string, current map[string]daemonConfigWarning) {
+	for key, warning := range current {
+		fingerprint := warning.message
+		if warning.err != nil {
+			fingerprint += "\x00" + warning.err.Error()
+		}
+		if previous[key] != fingerprint {
+			if warning.err == nil {
+				slog.Warn(warning.message)
+			} else {
+				slog.Warn(warning.message, "error", warning.err)
+			}
+		}
+		previous[key] = fingerprint
+	}
+	for key := range previous {
+		if _, stillPresent := current[key]; !stillPresent {
+			delete(previous, key)
+		}
+	}
+}
+
 type managedConfigWorker struct {
 	item    managedConfig
 	runtime *managedConfigRuntime
@@ -494,6 +521,7 @@ func runDynamicManagedConfigs(options managedConfigsRunOptions) error {
 		activeConfigs.Store(active)
 	}
 	stopped := make(map[string]managedConfig)
+	previousWarnings := make(map[string]string)
 	start := func(item managedConfig) error {
 		lock, err := acquireJoinLock(ctx, options.layout.StateDir)
 		if err != nil {
@@ -599,21 +627,26 @@ func runDynamicManagedConfigs(options managedConfigsRunOptions) error {
 					slog.Warn("could not stop a removed network cleanly; stopping managed workers", "error", err)
 					return stopManagedWorkers(workers, err)
 				}
-				slog.Warn("could not read the network configuration directory; currently running networks remain active", "error", err)
+				logChangedDaemonConfigWarnings(previousWarnings, map[string]daemonConfigWarning{
+					"directory": {message: "could not read the network configuration directory; currently running networks remain active", err: err},
+				})
 				continue
 			}
 			publishActiveConfigs()
 			next, present, failures, err := discoverDaemonConfigsForWatch(options.layout)
 			if err != nil {
-				slog.Warn("could not scan network configurations; check the configuration directory and file names", "error", err)
+				logChangedDaemonConfigWarnings(previousWarnings, map[string]daemonConfigWarning{
+					"scan": {message: "could not scan network configurations; check the configuration directory and file names", err: err},
+				})
 				continue
 			}
+			warnings := make(map[string]daemonConfigWarning, len(failures)+1)
 			for _, failure := range failures {
 				var filenameMismatch configFilenameMismatchError
 				if errors.As(failure, &filenameMismatch) {
-					slog.Warn("skipped a network configuration with a mismatched filename", "error", failure)
+					warnings["config:"+failure.Error()] = daemonConfigWarning{message: "skipped a network configuration with a mismatched filename", err: failure}
 				} else {
-					slog.Warn("skipped an invalid network configuration; validate it with 'peerimeter-agent validate-config --config <file>'", "error", failure)
+					warnings["config:"+failure.Error()] = daemonConfigWarning{message: "skipped an invalid network configuration; validate it with 'peerimeter-agent validate-config --config <file>'", err: failure}
 				}
 			}
 			selected := make(map[string]bool, len(next))
@@ -641,9 +674,11 @@ func runDynamicManagedConfigs(options managedConfigsRunOptions) error {
 				err = errors.New("Android VPN supports one configured network; select one with --network")
 			}
 			if err != nil {
-				slog.Warn("could not scan network configurations; currently running networks remain active", "error", err)
+				warnings["selection"] = daemonConfigWarning{message: "could not scan network configurations; currently running networks remain active", err: err}
+				logChangedDaemonConfigWarnings(previousWarnings, warnings)
 				continue
 			}
+			logChangedDaemonConfigWarnings(previousWarnings, warnings)
 			if err := reconcileManagedWorkers(next, workers, stopped, options.layout, start); err != nil {
 				return stopManagedWorkers(workers, err)
 			}
