@@ -599,6 +599,75 @@ func TestPurgeRemovesNestedInstallationMetadataAtFinalization(t *testing.T) {
 	}
 }
 
+func TestPurgePreservesSiblingInstallationUnderInstallationsRoot(t *testing.T) {
+	avoidHostfileMutation(t)
+	base, err := os.MkdirTemp("/tmp", "pm-uninstall-sibling-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+
+	installDir := filepath.Join(base, "install")
+	peerimeterRoot := filepath.Join(base, "Peerimeter")
+	resourceRoot := filepath.Join(peerimeterRoot, "Installations", "deadbeef")
+	siblingRoot := filepath.Join(peerimeterRoot, "Installations", "other-install")
+	docDir := filepath.Join(resourceRoot, "Documentation")
+	dataDir := filepath.Join(resourceRoot, "State")
+	lockDir := filepath.Join(resourceRoot, "Locks")
+	siblingData := filepath.Join(siblingRoot, "State", "keep.txt")
+	for _, dir := range []string{installDir, docDir, dataDir, lockDir, filepath.Dir(siblingData)} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range installstate.ProgramNames() {
+		programDir := installDir
+		if name == "peerimeter-agent.NOTICES.txt" {
+			programDir = docDir
+		}
+		if err := os.WriteFile(filepath.Join(programDir, name), []byte(name), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(siblingData, []byte("keep sibling"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := installstate.RegisterWithDirectories(installDir, docDir, dataDir, lockDir, false); err != nil {
+		t.Fatal(err)
+	}
+	profile := installstate.Profile{ConfigDir: peerimeterRoot, StateDir: peerimeterRoot, RuntimeDir: peerimeterRoot}
+	for _, path := range []string{filepath.Join(peerimeterRoot, "service.yaml"), filepath.Join(peerimeterRoot, "service.key")} {
+		if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := installstate.RegisterProfile(installDir, profile); err != nil {
+		t.Fatal(err)
+	}
+	profile.ClaimConfig = true
+	if err := installstate.RegisterProfile(installDir, profile); err != nil {
+		t.Fatal(err)
+	}
+
+	extraFile := filepath.Join(peerimeterRoot, "extra.txt")
+	if err := os.WriteFile(extraFile, []byte("remove me"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var output bytes.Buffer
+	if err := Execute(context.Background(), Options{InstallDir: installDir, Purge: true, Yes: true}, &output); err != nil {
+		t.Fatalf("purge uninstall failed: %v", err)
+	}
+	if contents, err := os.ReadFile(siblingData); err != nil || string(contents) != "keep sibling" {
+		t.Fatalf("purge removed or altered sibling installation file: %q, %v", contents, err)
+	}
+	for _, path := range []string{extraFile, lockDir, dataDir, docDir, resourceRoot, installDir} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("purge retained %s: %v", path, err)
+		}
+	}
+}
+
 func TestPurgeAllowsExactInstallationDataAndLockDirectories(t *testing.T) {
 	root := filepath.Join(string(filepath.Separator), "tmp", "peerimeter-purge-test")
 	for _, protected := range []string{"data", "locks"} {
