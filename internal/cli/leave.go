@@ -220,6 +220,9 @@ func runLeave(ctx context.Context, networkID, nodeIDOverride, apiURL string, all
 		if err := removeManagedFile(filepath.Join(stateLayout.StateDir, "network.yaml")); err != nil {
 			return err
 		}
+		if err := removeManagedFile(filepath.Join(stateLayout.StateDir, "ownership")); err != nil {
+			return err
+		}
 		for _, directory := range []string{stateLayout.StateDir, stateLayout.RuntimeDir} {
 			if err := removeLeaveDirectory(directory); err != nil {
 				return err
@@ -457,6 +460,9 @@ func runLocalOnlyLeaveWithNodeID(ctx context.Context, layout paths.Layout, netwo
 	}
 	if removeRuntimeConfig && stateLayout.StateDir != layout.StateDir {
 		if err := removeManagedFile(filepath.Join(stateLayout.StateDir, "network.yaml")); err != nil {
+			return err
+		}
+		if err := removeManagedFile(filepath.Join(stateLayout.StateDir, "ownership")); err != nil {
 			return err
 		}
 		for _, directory := range []string{stateLayout.StateDir, stateLayout.RuntimeDir} {
