@@ -344,10 +344,10 @@ func statusFields(status service.Status, inspectionErr error) (*bool, *bool, str
 	return &status.Installed, &status.Running, ""
 }
 
-func requestAllNetworks(ctx context.Context, layout paths.Layout, requestedID, operation string, out io.Writer) error {
+func requestAllNetworks(ctx context.Context, layout paths.Layout, requestedID, operation string, out io.Writer) (int, error) {
 	runtimes, err := networkRuntimeLayouts(ctx, layout, requestedID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	var failures []error
 	succeeded := 0
@@ -360,19 +360,19 @@ func requestAllNetworks(ctx context.Context, layout paths.Layout, requestedID, o
 		succeeded++
 		if len(runtimes) == 1 {
 			if _, err := out.Write(raw.Bytes()); err != nil {
-				return err
+				return succeeded, err
 			}
 		}
 	}
 	if len(failures) > 0 {
-		return errors.Join(failures...)
+		return succeeded, errors.Join(failures...)
 	}
 	if len(runtimes) > 1 && succeeded > 0 {
 		if err := json.NewEncoder(out).Encode(map[string]any{"state": operation, "network_count": succeeded}); err != nil {
-			return err
+			return succeeded, err
 		}
 	}
-	return nil
+	return succeeded, nil
 }
 
 type bufferWriter struct{ data []byte }

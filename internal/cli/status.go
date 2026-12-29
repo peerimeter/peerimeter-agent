@@ -51,11 +51,14 @@ func newStatusCommand(app *application) *cobra.Command {
 			return err
 		}
 		snapshots, readErr := readNetworkSnapshots(cmd.Context(), layout, networkID)
+		if len(snapshots) == 0 {
+			readErr = explainMissingAgentConfig(layout, networkID, readErr)
+		}
 		snapshots = append(snapshots, readSupportSnapshots(cmd.Context(), layout, networkID)...)
 		if err := writeStatusSnapshots(app.out, snapshots, serviceStatus, serviceStatusErr); err != nil {
 			return err
 		}
-		return errors.Join(explainMissingAgentConfig(layout, networkID, readErr), serviceStatusErr)
+		return errors.Join(readErr, serviceStatusErr)
 	})
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if !watch {
