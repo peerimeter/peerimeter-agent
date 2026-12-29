@@ -86,6 +86,10 @@ func runLeave(ctx context.Context, networkID, nodeIDOverride, apiURL string, all
 	if !config.ValidIdentifier(networkID) {
 		return errors.New("network ID is invalid")
 	}
+	installDir, err := resolveLeaveInstallDirectory()
+	if err != nil {
+		return err
+	}
 	layout, err := paths.Resolve(dirs)
 	if err != nil {
 		return err
@@ -102,7 +106,7 @@ func runLeave(ctx context.Context, networkID, nodeIDOverride, apiURL string, all
 		result = errors.Join(result, closeLeaveResource(lock, filepath.Join(managedDir, ".join.lock"), "release network leave coordination lock"))
 	}()
 	if localOnly {
-		return runLocalOnlyLeaveWithNodeID(ctx, layout, networkID, managedDir, nodeIDOverride, out)
+		return runLocalOnlyLeaveWithInstallDir(ctx, layout, networkID, managedDir, nodeIDOverride, installDir, out)
 	}
 	metadataPath := filepath.Join(managedDir, networkID+".yaml")
 	var metadata managedNetworkMetadata
@@ -191,6 +195,11 @@ func runLeave(ctx context.Context, networkID, nodeIDOverride, apiURL string, all
 			}
 		}()
 	}
+	if stateLayout.StateDir != layout.StateDir {
+		if err := installstate.ValidateProfileRelease(installDir, stateLayout.StateDir, stateLayout.RuntimeDir); err != nil {
+			return profileReleaseError(err, stateLayout.StateDir)
+		}
+	}
 	if unregisterRemote != nil {
 		if err := unregisterRemote(ctx); err != nil {
 			return err
@@ -225,7 +234,7 @@ func runLeave(ctx context.Context, networkID, nodeIDOverride, apiURL string, all
 		if err := removeManagedFile(filepath.Join(stateLayout.StateDir, "ownership")); err != nil {
 			return err
 		}
-		if err := removeStoppedNetworkProfile(installstate.ExecutableDirectory(), stateLayout, &stateGuard); err != nil {
+		if err := removeStoppedNetworkProfile(installDir, stateLayout, &stateGuard); err != nil {
 			return err
 		}
 	}
@@ -244,6 +253,14 @@ func runLocalOnlyLeave(ctx context.Context, layout paths.Layout, networkID, mana
 }
 
 func runLocalOnlyLeaveWithNodeID(ctx context.Context, layout paths.Layout, networkID, managedDir, nodeIDOverride string, out io.Writer) (result error) {
+	installDir, err := resolveLeaveInstallDirectory()
+	if err != nil {
+		return err
+	}
+	return runLocalOnlyLeaveWithInstallDir(ctx, layout, networkID, managedDir, nodeIDOverride, installDir, out)
+}
+
+func runLocalOnlyLeaveWithInstallDir(ctx context.Context, layout paths.Layout, networkID, managedDir, nodeIDOverride, installDir string, out io.Writer) (result error) {
 	stateLayout := networkLayout(layout, networkID)
 	metadataPath := filepath.Join(managedDir, networkID+".yaml")
 	cleanupMarkerPath := filepath.Join(managedDir, networkID+".leave-state")
@@ -461,6 +478,11 @@ func runLocalOnlyLeaveWithNodeID(ctx context.Context, layout paths.Layout, netwo
 			}()
 		}
 	}
+	if removeRuntimeConfig && stateLayout.StateDir != layout.StateDir {
+		if err := installstate.ValidateProfileRelease(installDir, stateLayout.StateDir, stateLayout.RuntimeDir); err != nil {
+			return profileReleaseError(err, stateLayout.StateDir)
+		}
+	}
 	filesToRemove := make([]string, 0, 4)
 	if removeConfig {
 		filesToRemove = append(filesToRemove, filepath.Join(layout.ConfigDir, networkID+".yaml"))
@@ -480,7 +502,7 @@ func runLocalOnlyLeaveWithNodeID(ctx context.Context, layout paths.Layout, netwo
 		if err := removeManagedFile(filepath.Join(stateLayout.StateDir, "ownership")); err != nil {
 			return err
 		}
-		if err := removeStoppedNetworkProfile(installstate.ExecutableDirectory(), stateLayout, &stateGuard); err != nil {
+		if err := removeStoppedNetworkProfile(installDir, stateLayout, &stateGuard); err != nil {
 			return err
 		}
 	}
@@ -773,17 +795,14 @@ func removeLeaveDirectory(path string) error {
 
 func removeStoppedNetworkProfile(installDir string, layout paths.Layout, guard **local.Guard) error {
 	if err := installstate.ReleaseProfile(installDir, layout.StateDir, layout.RuntimeDir); err != nil {
-		message := errors.New("network state profile could not be released; check local state directory access and retry leave")
-		if resource, detail, ok := diagnostic.Resource(err); ok {
-			return diagnostic.WithResource(message, resource, detail)
-		}
-		return diagnostic.WithResource(message, layout.StateDir, "operation=release_profile; cause="+err.Error())
+		return profileReleaseError(err, layout.StateDir)
 	}
 	if *guard != nil {
-		if err := closeLeaveResource(*guard, layout.StateDir, "release network state lock after leave"); err != nil {
+		current := *guard
+		*guard = nil
+		if err := closeLeaveResource(current, layout.StateDir, "release network state lock after leave"); err != nil {
 			return err
 		}
-		*guard = nil
 	}
 	for _, directory := range []string{layout.StateDir, layout.RuntimeDir} {
 		if err := removeLeaveDirectory(directory); err != nil {
@@ -791,6 +810,25 @@ func removeStoppedNetworkProfile(installDir string, layout paths.Layout, guard *
 		}
 	}
 	return nil
+}
+
+func profileReleaseError(err error, stateDir string) error {
+	message := errors.New("network state profile could not be released; check local state directory access and retry leave")
+	if resource, detail, ok := diagnostic.Resource(err); ok {
+		return diagnostic.WithResource(message, resource, detail)
+	}
+	return diagnostic.WithResource(message, stateDir, "operation=release_profile; cause="+err.Error())
+}
+
+func resolveLeaveInstallDirectory() (string, error) {
+	executable, err := os.Executable()
+	if err != nil {
+		return "", diagnostic.WithResource(errors.New("cannot identify the Peerimeter installation; no network files were removed"), "agent executable", "operation=resolve; cause="+err.Error())
+	}
+	if executable == "" {
+		return "", diagnostic.WithResource(errors.New("cannot identify the Peerimeter installation; no network files were removed"), "agent executable", "operation=resolve; reason=empty_path")
+	}
+	return filepath.Dir(executable), nil
 }
 
 func containsOnlyLeaveLockFiles(entries []os.DirEntry) bool {
