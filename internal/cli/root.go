@@ -100,6 +100,9 @@ func ExecuteWithEnvironment(ctx context.Context, args []string, out, errOut io.W
 		if requestedJSONOutput(args) {
 			format = "json"
 		}
+		if service.IsNativeServiceProcess() {
+			logNativeServiceCommandError(settings, requestedJSONOutput(args), formatCLIErrorMessage(format, err), false, err)
+		}
 		writeCLIError(errOut, format, err)
 		return 2
 	}
@@ -216,7 +219,7 @@ func executeWithEnvironment(options executionOptions) int {
 	}
 	message := formatCLIErrorMessage(format, err)
 	if service.IsNativeServiceProcess() {
-		logNativeServiceCommandError(settings, message, app.debug, err)
+		logNativeServiceCommandError(settings, app.jsonOutput, message, app.debug, err)
 	}
 	handler, handlerErr := logging.NewHandler(format, errOut)
 	if handlerErr != nil {
@@ -247,15 +250,22 @@ func executeWithEnvironment(options executionOptions) int {
 	return 1
 }
 
-func logNativeServiceCommandError(settings config.Environment, message string, debug bool, err error) {
+func logNativeServiceCommandError(settings config.Environment, jsonOutput bool, message string, debug bool, err error) {
 	file, openErr := logging.OpenDaemonLog()
 	if openErr != nil {
 		return
 	}
 	defer file.Close()
-	handler, handlerErr := logging.NewDaemonHandlerWithLevel(settings.LogFormat, settings.LogLevel, file)
+	format := settings.LogFormat
+	if jsonOutput {
+		format = "json"
+	}
+	handler, handlerErr := logging.NewDaemonHandlerWithLevel(format, settings.LogLevel, file)
 	if handlerErr != nil {
-		return
+		handler, handlerErr = logging.NewDaemonHandlerWithLevel("json", "info", file)
+		if handlerErr != nil {
+			return
+		}
 	}
 	logger := slog.New(handler)
 	if debug {

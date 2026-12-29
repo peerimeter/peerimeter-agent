@@ -63,6 +63,8 @@ sudo peerimeter-agent service logs
 If `status` cannot reach the local agent, check its configuration and
 `peerimeter-agent service status`. Use `--debug` on the failing command to see
 the resource and the control operation.
+Errors from the native service process are also written to the daemon log;
+`--debug` includes available resource, operation and stack details.
 
 ### Offline static WireGuard mode
 
