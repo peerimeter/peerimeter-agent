@@ -80,7 +80,7 @@ func leaveSelectedNetworks(ctx context.Context, networkIDs []string, leave func(
 	return errors.Join(failures...)
 }
 
-func runLeave(ctx context.Context, networkID, nodeIDOverride, apiURL string, allowInsecureHTTP, localOnly bool, dirs paths.Options, out io.Writer, debug bool) error {
+func runLeave(ctx context.Context, networkID, nodeIDOverride, apiURL string, allowInsecureHTTP, localOnly bool, dirs paths.Options, out io.Writer, debug bool) (result error) {
 	installstate.TrustSudoUserForRun()
 	secret.TrustSudoUser()
 	if !config.ValidIdentifier(networkID) {
@@ -98,7 +98,9 @@ func runLeave(ctx context.Context, networkID, nodeIDOverride, apiURL string, all
 	if err != nil {
 		return fmt.Errorf("serialize network leave: %w", err)
 	}
-	defer lock.Close()
+	defer func() {
+		result = errors.Join(result, closeLeaveResource(lock, filepath.Join(managedDir, ".join.lock"), "release network leave coordination lock"))
+	}()
 	if localOnly {
 		return runLocalOnlyLeaveWithNodeID(ctx, layout, networkID, managedDir, nodeIDOverride, out)
 	}
@@ -161,9 +163,10 @@ func runLeave(ctx context.Context, networkID, nodeIDOverride, apiURL string, all
 	}
 	var unregisterRemote func(context.Context) error
 	if !metadata.Unregistered {
-		unregisterKey, err := revocation.LoadPrivateKey(filepath.Join(managedDir, networkID+".revoke"))
+		revocationKeyPath := filepath.Join(managedDir, networkID+".revoke")
+		unregisterKey, err := revocation.LoadPrivateKey(revocationKeyPath)
 		if err != nil {
-			return errors.New("self-unregistration key is unavailable; remove this node from the service and rejoin before leaving")
+			return leaveKeyReadError(revocationKeyPath, err)
 		}
 		client, err := managedServiceClient(serviceConfigOptions{networkID: networkID, apiURL: apiURL, allowInsecureHTTP: allowInsecureHTTP, debug: debug}, layout)
 		if err != nil {
@@ -182,7 +185,9 @@ func runLeave(ctx context.Context, networkID, nodeIDOverride, apiURL string, all
 		return err
 	}
 	if stateGuard != nil {
-		defer stateGuard.Close()
+		defer func() {
+			result = errors.Join(result, closeLeaveResource(stateGuard, stateLayout.StateDir, "release network state lock after leave"))
+		}()
 	}
 	if unregisterRemote != nil {
 		if err := unregisterRemote(ctx); err != nil {
@@ -215,8 +220,11 @@ func runLeave(ctx context.Context, networkID, nodeIDOverride, apiURL string, all
 		if err := removeManagedFile(filepath.Join(stateLayout.StateDir, "network.yaml")); err != nil {
 			return err
 		}
-		_ = os.Remove(stateLayout.StateDir)
-		_ = os.Remove(stateLayout.RuntimeDir)
+		for _, directory := range []string{stateLayout.StateDir, stateLayout.RuntimeDir} {
+			if err := removeLeaveDirectory(directory); err != nil {
+				return err
+			}
+		}
 	}
 	if err := removeManagedFile(filepath.Join(managedDir, networkID+".yaml")); err != nil {
 		return err
@@ -232,7 +240,7 @@ func runLocalOnlyLeave(ctx context.Context, layout paths.Layout, networkID, mana
 	return runLocalOnlyLeaveWithNodeID(ctx, layout, networkID, managedDir, "", out)
 }
 
-func runLocalOnlyLeaveWithNodeID(ctx context.Context, layout paths.Layout, networkID, managedDir, nodeIDOverride string, out io.Writer) error {
+func runLocalOnlyLeaveWithNodeID(ctx context.Context, layout paths.Layout, networkID, managedDir, nodeIDOverride string, out io.Writer) (result error) {
 	metadataPath := filepath.Join(managedDir, networkID+".yaml")
 	cleanupMarkerPath := filepath.Join(managedDir, networkID+".leave-state")
 	legacyCleanupMarkerPath := filepath.Join(managedDir, networkID+".leave.yaml")
@@ -430,7 +438,9 @@ func runLocalOnlyLeaveWithNodeID(ctx context.Context, layout paths.Layout, netwo
 			return err
 		}
 		if stateGuard != nil {
-			defer stateGuard.Close()
+			defer func() {
+				result = errors.Join(result, closeLeaveResource(stateGuard, stateLayout.StateDir, "release network state lock after leave"))
+			}()
 		}
 	}
 	filesToRemove := make([]string, 0, 4)
@@ -449,8 +459,11 @@ func runLocalOnlyLeaveWithNodeID(ctx context.Context, layout paths.Layout, netwo
 		if err := removeManagedFile(filepath.Join(stateLayout.StateDir, "network.yaml")); err != nil {
 			return err
 		}
-		_ = os.Remove(stateLayout.StateDir)
-		_ = os.Remove(stateLayout.RuntimeDir)
+		for _, directory := range []string{stateLayout.StateDir, stateLayout.RuntimeDir} {
+			if err := removeLeaveDirectory(directory); err != nil {
+				return err
+			}
+		}
 	}
 	for _, path := range []string{filepath.Join(managedDir, networkID+".token"), filepath.Join(managedDir, networkID+".revoke")} {
 		if err := removeManagedFile(path); err != nil {
@@ -693,6 +706,45 @@ func stopManagedNetwork(ctx context.Context, layout paths.Layout, networkID stri
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+}
+
+func closeLeaveResource(closer io.Closer, resource, action string) error {
+	if err := closer.Close(); err != nil {
+		return diagnostic.WithResource(errors.New(action+" failed; check local state directory access"), resource, "operation=close; cause="+err.Error())
+	}
+	return nil
+}
+
+func leaveKeyReadError(path string, cause error) error {
+	resource, detail, ok := diagnostic.Resource(cause)
+	if !ok {
+		resource = path
+		detail = "operation=read; cause=" + cause.Error()
+	}
+	return diagnostic.WithResource(errors.New("self-unregistration key is unavailable; remove this node from the service and rejoin before leaving"), resource, detail)
+}
+
+func removeLeaveDirectory(path string) error {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		entries, readErr := os.ReadDir(path)
+		if readErr == nil && containsOnlyLeaveLockFiles(entries) {
+			return nil
+		}
+		return diagnostic.WithResource(errors.New("network files were removed but an empty state directory could not be removed; check local state directory access and retry leave"), path, "operation=remove; cause="+err.Error())
+	}
+	return nil
+}
+
+func containsOnlyLeaveLockFiles(entries []os.DirEntry) bool {
+	if len(entries) == 0 {
+		return false
+	}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || (entry.Name() != "agent.lock" && entry.Name() != "runtime.lock") {
+			return false
+		}
+	}
+	return true
 }
 
 func removeManagedFile(path string) error {
