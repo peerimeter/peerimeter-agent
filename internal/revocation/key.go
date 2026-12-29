@@ -7,10 +7,12 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"github.com/peerimeter/peerimeter-agent/internal/secret"
 )
 
@@ -20,14 +22,14 @@ func LoadOrCreatePrivateKey(path string) (ed25519.PrivateKey, error) {
 	if _, err := os.Lstat(path); err == nil {
 		return LoadPrivateKey(path)
 	} else if !os.IsNotExist(err) {
-		return nil, errors.New("cannot inspect self-unregistration key")
+		return nil, diagnostic.WithResource(errors.New("cannot inspect self-unregistration key"), path, "operation=inspect; cause="+err.Error())
 	}
 	var seed [32]byte
 	if _, err := rand.Read(seed[:]); err != nil {
 		return nil, errors.New("generate self-unregistration key: random source failed")
 	}
 	if err := secret.WriteNew(path, seed); err != nil {
-		return nil, errors.New("cannot save protected self-unregistration key")
+		return nil, fmt.Errorf("cannot save protected self-unregistration key: %w", err)
 	}
 	return ed25519.NewKeyFromSeed(seed[:]), nil
 }
@@ -52,18 +54,26 @@ func RotatePrivateKey(path string) error {
 		}
 		temporary := filepath.Join(filepath.Dir(path), ".peerimeter-revoke-"+hex.EncodeToString(suffix[:])+".tmp")
 		if err := secret.WriteNew(temporary, seed); err != nil {
+			if errors.Is(err, secret.ErrIncompleteKeyCleanup) {
+				return fmt.Errorf("cannot stage replacement self-unregistration key: %w", err)
+			}
 			if _, statErr := os.Lstat(temporary); os.IsNotExist(statErr) {
-				return errors.New("cannot stage replacement self-unregistration key")
+				return fmt.Errorf("cannot stage replacement self-unregistration key: %w", err)
+			} else if statErr != nil {
+				return diagnostic.WithResource(errors.New("cannot inspect temporary self-unregistration key"), temporary, "operation=inspect; cause="+statErr.Error())
 			}
 			continue
 		}
 		if err := replacePrivateKey(temporary, path); err != nil {
-			_ = os.Remove(temporary)
-			return errors.New("cannot atomically replace self-unregistration key")
+			replaceErr := diagnostic.WithResource(errors.New("cannot atomically replace self-unregistration key"), path, "operation=replace; source="+temporary+"; cause="+err.Error())
+			if removeErr := os.Remove(temporary); removeErr != nil && !os.IsNotExist(removeErr) {
+				return errors.Join(replaceErr, diagnostic.WithResource(errors.New("cannot remove staged self-unregistration key"), temporary, "operation=remove; cause="+removeErr.Error()))
+			}
+			return replaceErr
 		}
 		return nil
 	}
-	return errors.New("cannot create temporary self-unregistration key")
+	return diagnostic.WithResource(errors.New("cannot create temporary self-unregistration key"), filepath.Dir(path), "operation=create; attempts=8")
 }
 
 func PublicKey(privateKey ed25519.PrivateKey) (string, error) {

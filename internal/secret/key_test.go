@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 )
 
 func mustGenerate(t *testing.T) [32]byte {
@@ -98,6 +100,33 @@ func TestInvalidFilesAndRedaction(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("zero key attempt created a file")
+	}
+}
+
+func TestPrivateKeyFileErrorsRetainSafeResourceDetails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing-directory", "private.key")
+
+	_, err := Load(path)
+	assertPrivateKeyResource(t, err, path, "operation=open")
+	if strings.Contains(err.Error(), path) {
+		t.Fatalf("normal key read error exposed its path: %q", err)
+	}
+
+	err = WriteNew(path, mustGenerate(t))
+	assertPrivateKeyResource(t, err, path, "operation=create")
+	if strings.Contains(err.Error(), path) {
+		t.Fatalf("normal key write error exposed its path: %q", err)
+	}
+}
+
+func assertPrivateKeyResource(t *testing.T, err error, path, wantDetail string) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("expected private-key file error")
+	}
+	resource, detail, ok := diagnostic.Resource(err)
+	if !ok || resource != path || !strings.Contains(detail, wantDetail) {
+		t.Fatalf("private-key resource = (%q, %q, %t), want path %q and detail containing %q", resource, detail, ok, path, wantDetail)
 	}
 }
 
