@@ -488,21 +488,113 @@ func TestPurgeDoesNotFollowSymlinkRootsOrEntries(t *testing.T) {
 }
 
 func TestPurgeRejectsRootsContainingInstallationMetadata(t *testing.T) {
-	for _, protected := range []string{"install", "data", "locks"} {
-		root := filepath.Join(string(filepath.Separator), "tmp", "peerimeter-purge-test")
+	root := filepath.Join(string(filepath.Separator), "tmp", "peerimeter-purge-test")
+	inv := installstate.Inventory{
+		InstallDir: filepath.Join(root, "state", "install"),
+		DataDir:    filepath.Join(root, "data"),
+		LockDir:    filepath.Join(root, "locks"),
+	}
+	plan := removalPlan{PurgeDirs: []string{filepath.Join(root, "state")}}
+	err := validatePurgeRoots(inv, plan)
+	if err == nil || !strings.Contains(err.Error(), inv.InstallDir) {
+		t.Fatalf("purge root was not rejected for nested install directory: %v", err)
+	}
+}
+
+func TestPurgeAllowsRootsContainingNestedInstallationDataAndLockDirectories(t *testing.T) {
+	root := filepath.Join(string(filepath.Separator), "tmp", "peerimeter-purge-test")
+	for _, protected := range []string{"data", "locks"} {
 		inv := installstate.Inventory{InstallDir: filepath.Join(root, "install"), DataDir: filepath.Join(root, "data"), LockDir: filepath.Join(root, "locks")}
-		if protected == "install" {
-			inv.InstallDir = filepath.Join(root, "state", "install")
-		} else if protected == "data" {
-			inv.DataDir = filepath.Join(root, "state", "inventory")
+		if protected == "data" {
+			inv.DataDir = filepath.Join(root, "state", "Installations", "abc", "State")
 		} else {
-			inv.LockDir = filepath.Join(root, "state", "locks")
+			inv.LockDir = filepath.Join(root, "state", "Installations", "abc", "Locks")
 		}
 		plan := removalPlan{PurgeDirs: []string{filepath.Join(root, "state")}}
-		err := validatePurgeRoots(inv, plan)
-		protectedPath := map[string]string{"install": inv.InstallDir, "data": inv.DataDir, "locks": inv.LockDir}[protected]
-		if err == nil || !strings.Contains(err.Error(), protectedPath) {
-			t.Fatalf("purge root was not rejected for nested %s directory: %v", protected, err)
+		if err := validatePurgeRoots(inv, plan); err != nil {
+			t.Fatalf("purge rejected parent of nested %s directory: %v", protected, err)
+		}
+	}
+}
+
+func TestPurgeRemovesNestedInstallationMetadataAtFinalization(t *testing.T) {
+	avoidHostfileMutation(t)
+	base, err := os.MkdirTemp("/tmp", "pm-uninstall-nested-meta-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+
+	installDir := filepath.Join(base, "install")
+	peerimeterRoot := filepath.Join(base, "Peerimeter")
+	resourceRoot := filepath.Join(peerimeterRoot, "Installations", "deadbeef")
+	docDir := filepath.Join(resourceRoot, "Documentation")
+	dataDir := filepath.Join(resourceRoot, "State")
+	lockDir := filepath.Join(resourceRoot, "Locks")
+	for _, dir := range []string{installDir, docDir, dataDir, lockDir} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range installstate.ProgramNames() {
+		programDir := installDir
+		if name == "peerimeter-agent.NOTICES.txt" {
+			programDir = docDir
+		}
+		if err := os.WriteFile(filepath.Join(programDir, name), []byte(name), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := installstate.RegisterWithDirectories(installDir, docDir, dataDir, lockDir, false); err != nil {
+		t.Fatal(err)
+	}
+	profile := installstate.Profile{
+		ConfigDir:  peerimeterRoot,
+		StateDir:   peerimeterRoot,
+		RuntimeDir: peerimeterRoot,
+	}
+	for _, path := range []string{filepath.Join(peerimeterRoot, "service.yaml"), filepath.Join(peerimeterRoot, "service.key")} {
+		if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := installstate.RegisterProfile(installDir, profile); err != nil {
+		t.Fatal(err)
+	}
+	profile.ClaimConfig = true
+	if err := installstate.RegisterProfile(installDir, profile); err != nil {
+		t.Fatal(err)
+	}
+
+	extraFiles := []string{
+		filepath.Join(peerimeterRoot, "extra.txt"),
+		filepath.Join(peerimeterRoot, "managed", "net-a", "cache.json"),
+		filepath.Join(peerimeterRoot, "Installations", "extra.txt"),
+		filepath.Join(resourceRoot, "extra.txt"),
+		filepath.Join(dataDir, "extra.txt"),
+		filepath.Join(lockDir, "extra.txt"),
+		filepath.Join(docDir, "extra.txt"),
+	}
+	for _, path := range extraFiles {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("remove me"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var output bytes.Buffer
+	if err := Execute(context.Background(), Options{InstallDir: installDir, Purge: true, Yes: true}, &output); err != nil {
+		t.Fatalf("purge uninstall failed: %v", err)
+	}
+	var result report
+	if err := json.Unmarshal(output.Bytes(), &result); err != nil || result.State != "removed" {
+		t.Fatalf("purge result = %s, err = %v", output.String(), err)
+	}
+	for _, path := range append(extraFiles, lockDir, dataDir, docDir, resourceRoot, filepath.Join(peerimeterRoot, "Installations"), peerimeterRoot, installDir) {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("purge retained %s: %v", path, err)
 		}
 	}
 }

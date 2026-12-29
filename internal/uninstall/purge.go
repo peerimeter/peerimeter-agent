@@ -80,7 +80,7 @@ func removeDirectoryContents(path string, markers map[string]bool, approvedConte
 		if markers[fullPath] {
 			continue
 		}
-		if err := removeApprovedTree(approvedTreeOptions{root: root, name: name, rootPath: path, approved: approved, enforceApproved: len(approvedContents) > 0, removed: &removed}); err != nil {
+		if err := removeApprovedTree(approvedTreeOptions{root: root, name: name, rootPath: path, approved: approved, enforceApproved: len(approvedContents) > 0, markers: markers, removed: &removed}); err != nil {
 			return removed, err
 		}
 	}
@@ -93,12 +93,16 @@ type approvedTreeOptions struct {
 	rootPath        string
 	approved        map[string]bool
 	enforceApproved bool
+	markers         map[string]bool
 	removed         *[]string
 }
 
 func removeApprovedTree(options approvedTreeOptions) error {
-	root, name, rootPath, approved, enforceApproved, removed := options.root, options.name, options.rootPath, options.approved, options.enforceApproved, options.removed
+	root, name, rootPath, approved, enforceApproved, markers, removed := options.root, options.name, options.rootPath, options.approved, options.enforceApproved, options.markers, options.removed
 	fullPath := filepath.Join(rootPath, name)
+	if markers[fullPath] {
+		return nil
+	}
 	if enforceApproved && !approved[fullPath] {
 		return fmt.Errorf("purge contents changed after confirmation: %s", fullPath)
 	}
@@ -128,9 +132,12 @@ func removeApprovedTree(options approvedTreeOptions) error {
 			return closeErr
 		}
 		for _, entry := range entries {
-			if err := removeApprovedTree(approvedTreeOptions{root: root, name: filepath.Join(name, entry.Name()), rootPath: rootPath, approved: approved, enforceApproved: enforceApproved, removed: removed}); err != nil {
+			if err := removeApprovedTree(approvedTreeOptions{root: root, name: filepath.Join(name, entry.Name()), rootPath: rootPath, approved: approved, enforceApproved: enforceApproved, markers: markers, removed: removed}); err != nil {
 				return err
 			}
+		}
+		if hasDescendantPath(markers, fullPath) {
+			return nil
 		}
 	}
 	if err := root.Remove(name); err != nil {
@@ -138,6 +145,15 @@ func removeApprovedTree(options approvedTreeOptions) error {
 	}
 	*removed = append(*removed, fullPath)
 	return nil
+}
+
+func hasDescendantPath(paths map[string]bool, dir string) bool {
+	for path := range paths {
+		if path != dir && purgeRootContains(dir, path) {
+			return true
+		}
+	}
+	return false
 }
 
 func isPathSubset(paths, approved []string) bool {
