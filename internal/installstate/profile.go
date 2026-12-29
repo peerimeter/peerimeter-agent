@@ -107,6 +107,9 @@ func removeOwnedRuntime(inv Inventory, profile Profile) error {
 		if entry.Name() == RuntimeMarkerFilename {
 			continue
 		}
+		if entry.Name() == MarkerFilename && profile.StateDir == profile.RuntimeDir {
+			continue
+		}
 		if (entry.Name() == "agent.lock" || entry.Name() == "runtime.lock") && entry.Type().IsRegular() {
 			continue
 		}
