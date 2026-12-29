@@ -22,6 +22,31 @@ func TestDaemonSyncIntervalDefaultsToFiveMinutes(t *testing.T) {
 	}
 }
 
+func TestLogChangedDaemonConfigWarningsSuppressesUnchangedErrors(t *testing.T) {
+	var output bytes.Buffer
+	previousLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	defer slog.SetDefault(previousLogger)
+
+	previous := make(map[string]string)
+	warnings := map[string]daemonConfigWarning{
+		"scan": {message: "could not scan network configurations", err: errors.New("permission denied")},
+	}
+	logChangedDaemonConfigWarnings(previous, warnings)
+	logChangedDaemonConfigWarnings(previous, warnings)
+	if got := strings.Count(output.String(), "could not scan network configurations"); got != 1 {
+		t.Fatalf("unchanged scan warning count = %d; want 1; output = %q", got, output.String())
+	}
+
+	warnings["scan"] = daemonConfigWarning{message: "could not scan network configurations", err: errors.New("directory unavailable")}
+	logChangedDaemonConfigWarnings(previous, warnings)
+	logChangedDaemonConfigWarnings(previous, nil)
+	logChangedDaemonConfigWarnings(previous, warnings)
+	if got := strings.Count(output.String(), "could not scan network configurations"); got != 3 {
+		t.Fatalf("changed and recovered scan warning count = %d; want 3; output = %q", got, output.String())
+	}
+}
+
 func TestDaemonSyncArgsTargetActiveNetworkAndCarryDirectoryOverrides(t *testing.T) {
 	got := daemonSyncArgs(paths.Options{ConfigDir: "/config", StateDir: "/state", RuntimeDir: "/runtime"}, "network-1", false)
 	want := []string{"sync", "--network-id", "network-1", "--config-dir", "/config", "--state-dir", "/state", "--runtime-dir", "/runtime"}
