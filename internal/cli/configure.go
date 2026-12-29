@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 
 	"github.com/peerimeter/peerimeter-agent/internal/paths"
@@ -13,24 +14,78 @@ import (
 const (
 	configureActionInstallService = "install_service"
 	configureActionSkipService    = "skip_service"
+	configureEngineAuto           = "auto"
+	configureEngineKernel         = "kernel"
+	configureEngineUserspace      = "userspace"
 )
+
+func parseConfigureEngine(raw, goos string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", configureEngineAuto:
+		return "", nil
+	case configureEngineKernel:
+		if goos == "darwin" || goos == "android" {
+			return "", errors.New("--engine kernel is not supported on this platform; use userspace or auto")
+		}
+		return configureEngineKernel, nil
+	case configureEngineUserspace:
+		return configureEngineUserspace, nil
+	default:
+		return "", errors.New("--engine must be auto, kernel, or userspace")
+	}
+}
+
+func serviceEnvForEngine(engine string) []string {
+	if engine == configureEngineKernel || engine == configureEngineUserspace {
+		return []string{"PEERIMETER_WG_ENGINE=" + engine}
+	}
+	return nil
+}
+
+func configureEngineChoices(goos string) []selectChoice {
+	var choices []selectChoice
+	if goos != "darwin" && goos != "android" {
+		choices = append(choices, selectChoice{
+			id:          configureEngineKernel,
+			title:       "Kernel (PEERIMETER_WG_ENGINE=kernel)",
+			description: "Native kernel WireGuard; STUN probes separately",
+		})
+	}
+	choices = append(choices,
+		selectChoice{
+			id:          configureEngineUserspace,
+			title:       "Userspace + active-socket STUN (PEERIMETER_WG_ENGINE=userspace)",
+			description: "Embedded WireGuard engine; probes STUN through the active UDP socket",
+		},
+		selectChoice{
+			id:          configureEngineAuto,
+			title:       "Auto (platform default)",
+			description: "Leave PEERIMETER_WG_ENGINE unset (kernel on Linux/Windows, userspace on macOS)",
+		},
+	)
+	return choices
+}
 
 func newConfigureCommand(app *application) *cobra.Command {
 	var installService, skipService bool
 	var joinOpts joinOptions
-	var authMode string
+	var authMode, engine string
 	var dirs paths.Options
 
 	cmd := &cobra.Command{
 		Use:   "configure",
 		Short: "Interactively configure the system service and enroll this agent",
-		Long:  "Guide initial agent setup in two steps: optionally install and enable the native OS service, then run the join enrollment flow (browser or QR code authorization).",
+		Long:  "Guide initial agent setup: optionally install and enable the native OS service (choosing kernel or userspace WireGuard / STUN socket mode via service environment), then run the join enrollment flow (browser or QR code authorization).",
 		Args:  noArguments,
 		RunE: app.handleResponse(func(cmd *cobra.Command) error {
 			if installService && skipService {
 				return errors.New("--install-service and --skip-service cannot be used together")
 			}
 			parsedAuthMode, err := parseJoinAuthMode(authMode)
+			if err != nil {
+				return err
+			}
+			parsedEngine, err := parseConfigureEngine(engine, runtime.GOOS)
 			if err != nil {
 				return err
 			}
@@ -72,6 +127,18 @@ func newConfigureCommand(app *application) *cobra.Command {
 						return err
 					}
 				} else {
+					selectedEngine := parsedEngine
+					if !cmd.Flags().Changed("engine") && isInteractiveTerminalIO(app.in, app.promptOut) {
+						choice, err := promptConfigureEngineChoice(app)
+						if err != nil {
+							return err
+						}
+						selectedEngine, err = parseConfigureEngine(choice, runtime.GOOS)
+						if err != nil {
+							return err
+						}
+					}
+					cfg.Environment = serviceEnvForEngine(selectedEngine)
 					if err := prepareAndInstallDirectoryService(cmd.Context(), cfg); err != nil {
 						return err
 					}
@@ -115,6 +182,7 @@ func newConfigureCommand(app *application) *cobra.Command {
 
 	cmd.Flags().BoolVar(&installService, "install-service", false, "Install and enable the native OS service without prompting")
 	cmd.Flags().BoolVar(&skipService, "skip-service", false, "Skip native OS service installation without prompting")
+	cmd.Flags().StringVar(&engine, "engine", "", "Service WireGuard engine (sets PEERIMETER_WG_ENGINE): auto, kernel, or userspace")
 	cmd.Flags().StringVar(&authMode, "auth-mode", "", "Enrollment authorization mode: browser or qr_code")
 	cmd.Flags().StringVar(&joinOpts.apiURL, "api-url", "", "Service API URL for enrollment authorization")
 	cmd.Flags().StringVar(&joinOpts.token, "token", "", "Join token (prefer --token-file for sensitive values)")
@@ -141,4 +209,8 @@ func promptConfigureServiceChoice(app *application) (string, error) {
 		},
 	}
 	return promptSelectChoice(app.in, app.promptOut, "Peerimeter Agent setup — step 1 of 2: System service", choices, shouldColor(app.promptOut, app.color))
+}
+
+func promptConfigureEngineChoice(app *application) (string, error) {
+	return promptSelectChoice(app.in, app.promptOut, "Peerimeter Agent setup — WireGuard engine & STUN socket mode", configureEngineChoices(runtime.GOOS), shouldColor(app.promptOut, app.color))
 }
