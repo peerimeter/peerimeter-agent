@@ -3,9 +3,11 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -14,8 +16,10 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"github.com/peerimeter/peerimeter-agent/internal/config"
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"github.com/peerimeter/peerimeter-agent/internal/installstate"
 	"github.com/peerimeter/peerimeter-agent/internal/local"
 	"github.com/peerimeter/peerimeter-agent/internal/maintenance"
@@ -69,8 +73,7 @@ func managedUpdateSchedulerAvailable() bool {
 		return err == nil && info.Mode().IsRegular()
 	case "windows":
 		_, taskSchedulerErr := exec.LookPath("schtasks.exe")
-		_, powershellErr := exec.LookPath("powershell.exe")
-		return taskSchedulerErr == nil && powershellErr == nil
+		return taskSchedulerErr == nil
 	default:
 		return false
 	}
@@ -119,55 +122,129 @@ func scheduleLaunchdUpdate(ctx context.Context, executable, receiptPath, tag, di
 func scheduleWindowsManagedUpdate(ctx context.Context, executable string, args []string, id string) error {
 	taskName := "PeerimeterAgentUpdate-" + id
 	parts := make([]string, 0, len(args)+1)
-	parts = append(parts, quoteWindowsCommandArg(executable))
 	for _, arg := range args {
 		parts = append(parts, quoteWindowsCommandArg(arg))
 	}
-	commandLine := strings.Join(parts, " ")
-	runAt := time.Now().Add(2 * time.Minute)
-	startDate, err := windowsTaskStartDate(ctx, runAt)
+	taskDir, err := installstate.CreatePrivateTempDir(filepath.Dir(executable), ".peerimeter-managed-task-")
 	if err != nil {
-		return errors.New("could not format the managed update task date")
+		return diagnostic.WithResource(fmt.Errorf("cannot create protected managed update task directory: %w", err), filepath.Dir(executable), err.Error())
 	}
-	create := exec.CommandContext(ctx, "schtasks.exe", "/Create", "/TN", taskName, "/SC", "ONCE", "/SD", startDate, "/ST", runAt.Format("15:04"), "/TR", commandLine, "/RU", "SYSTEM", "/F")
-	if err := create.Run(); err != nil {
-		return errors.New("Task Scheduler could not create the managed update helper")
+	defer func() { _ = os.RemoveAll(taskDir) }()
+	definition, err := windowsManagedUpdateTaskXML(executable, strings.Join(parts, " "), time.Now().Add(2*time.Minute))
+	if err != nil {
+		return err
+	}
+	definitionPath := filepath.Join(taskDir, "task.xml")
+	if err := installstate.WritePrivate(definitionPath, definition); err != nil {
+		return diagnostic.WithResource(fmt.Errorf("cannot write protected managed update task definition: %w", err), definitionPath, err.Error())
+	}
+	create := exec.CommandContext(ctx, "schtasks.exe", "/Create", "/TN", taskName, "/XML", definitionPath, "/F")
+	if output, err := create.CombinedOutput(); err != nil {
+		return fmt.Errorf("Task Scheduler could not create the managed update helper: %s", strings.TrimSpace(string(output)))
 	}
 	run := exec.CommandContext(ctx, "schtasks.exe", "/Run", "/TN", taskName)
-	if err := run.Run(); err != nil {
+	if output, err := run.CombinedOutput(); err != nil {
 		_ = exec.CommandContext(ctx, "schtasks.exe", "/Delete", "/TN", taskName, "/F").Run()
-		return errors.New("Task Scheduler could not start the managed update helper")
+		return fmt.Errorf("Task Scheduler could not start the managed update helper: %s", strings.TrimSpace(string(output)))
 	}
 	return nil
 }
 
-func windowsTaskStartDate(ctx context.Context, runAt time.Time) (string, error) {
-	date := runAt.Format("2006-01-02")
-	script := "$culture = [Globalization.CultureInfo]::CurrentCulture; " +
-		"$date = [DateTime]::ParseExact('" + date + "', 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture); " +
-		"$date.ToString($culture.DateTimeFormat.ShortDatePattern, $culture)"
-	command := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
-	output, err := command.Output()
+func windowsManagedUpdateTaskXML(executable, arguments string, runAt time.Time) ([]byte, error) {
+	if strings.ContainsAny(executable+arguments, "\x00\r\n") {
+		return nil, errors.New("managed update helper arguments are invalid")
+	}
+	definition := windowsManagedUpdateTaskDefinition{
+		XMLNS:   "http://schemas.microsoft.com/windows/2004/02/mit/task",
+		Version: "1.2",
+		Triggers: windowsManagedUpdateTaskTriggers{Time: windowsManagedUpdateTaskTimeTrigger{
+			StartBoundary: runAt.Format("2006-01-02T15:04:05"),
+			Enabled:       true,
+		}},
+		Principals: windowsManagedUpdateTaskPrincipals{Principal: windowsManagedUpdateTaskPrincipal{
+			ID:       "Author",
+			UserID:   "S-1-5-18",
+			RunLevel: "HighestAvailable",
+		}},
+		Settings: windowsManagedUpdateTaskSettings{
+			MultipleInstancesPolicy:    "IgnoreNew",
+			DisallowStartIfOnBatteries: false,
+			StopIfGoingOnBatteries:     false,
+			AllowHardTerminate:         true,
+			StartWhenAvailable:         true,
+			Enabled:                    true,
+			Hidden:                     true,
+			ExecutionTimeLimit:         "PT72H",
+			Priority:                   7,
+		},
+		Actions: windowsManagedUpdateTaskActions{Context: "Author", Exec: windowsManagedUpdateTaskExec{
+			Command:   executable,
+			Arguments: arguments,
+		}},
+	}
+	data, err := xml.Marshal(definition)
 	if err != nil {
-		return "", err
+		return nil, errors.New("cannot encode managed update task definition")
 	}
-	startDate := strings.TrimSpace(string(output))
-	if !validWindowsTaskDate(startDate) {
-		return "", errors.New("Windows returned an invalid short date")
+	document := append([]byte("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n"), data...)
+	codeUnits := utf16.Encode([]rune(string(document)))
+	encoded := make([]byte, 2+2*len(codeUnits))
+	encoded[0], encoded[1] = 0xff, 0xfe
+	for index, codeUnit := range codeUnits {
+		binary.LittleEndian.PutUint16(encoded[2+2*index:], codeUnit)
 	}
-	return startDate, nil
+	return encoded, nil
 }
 
-func validWindowsTaskDate(value string) bool {
-	if len(value) < 8 || len(value) > 16 {
-		return false
-	}
-	for _, char := range value {
-		if (char < '0' || char > '9') && char != '/' && char != '.' && char != '-' && char != ' ' {
-			return false
-		}
-	}
-	return true
+type windowsManagedUpdateTaskDefinition struct {
+	XMLName    xml.Name                           `xml:"Task"`
+	XMLNS      string                             `xml:"xmlns,attr"`
+	Version    string                             `xml:"version,attr"`
+	Triggers   windowsManagedUpdateTaskTriggers   `xml:"Triggers"`
+	Principals windowsManagedUpdateTaskPrincipals `xml:"Principals"`
+	Settings   windowsManagedUpdateTaskSettings   `xml:"Settings"`
+	Actions    windowsManagedUpdateTaskActions    `xml:"Actions"`
+}
+
+type windowsManagedUpdateTaskTriggers struct {
+	Time windowsManagedUpdateTaskTimeTrigger `xml:"TimeTrigger"`
+}
+
+type windowsManagedUpdateTaskTimeTrigger struct {
+	StartBoundary string `xml:"StartBoundary"`
+	Enabled       bool   `xml:"Enabled"`
+}
+
+type windowsManagedUpdateTaskPrincipals struct {
+	Principal windowsManagedUpdateTaskPrincipal `xml:"Principal"`
+}
+
+type windowsManagedUpdateTaskPrincipal struct {
+	ID       string `xml:"id,attr"`
+	UserID   string `xml:"UserId"`
+	RunLevel string `xml:"RunLevel"`
+}
+
+type windowsManagedUpdateTaskSettings struct {
+	MultipleInstancesPolicy    string `xml:"MultipleInstancesPolicy"`
+	DisallowStartIfOnBatteries bool   `xml:"DisallowStartIfOnBatteries"`
+	StopIfGoingOnBatteries     bool   `xml:"StopIfGoingOnBatteries"`
+	AllowHardTerminate         bool   `xml:"AllowHardTerminate"`
+	StartWhenAvailable         bool   `xml:"StartWhenAvailable"`
+	Enabled                    bool   `xml:"Enabled"`
+	Hidden                     bool   `xml:"Hidden"`
+	ExecutionTimeLimit         string `xml:"ExecutionTimeLimit"`
+	Priority                   int    `xml:"Priority"`
+}
+
+type windowsManagedUpdateTaskActions struct {
+	Context string                       `xml:"Context,attr"`
+	Exec    windowsManagedUpdateTaskExec `xml:"Exec"`
+}
+
+type windowsManagedUpdateTaskExec struct {
+	Command   string `xml:"Command"`
+	Arguments string `xml:"Arguments"`
 }
 
 func quoteWindowsCommandArg(value string) string {
