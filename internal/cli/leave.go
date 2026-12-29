@@ -773,7 +773,11 @@ func removeLeaveDirectory(path string) error {
 
 func removeStoppedNetworkProfile(installDir string, layout paths.Layout, guard **local.Guard) error {
 	if err := installstate.ReleaseProfile(installDir, layout.StateDir, layout.RuntimeDir); err != nil {
-		return diagnostic.WithResource(errors.New("network state profile could not be released; check local state directory access and retry leave"), layout.StateDir, "operation=release_profile; cause="+err.Error())
+		message := errors.New("network state profile could not be released; check local state directory access and retry leave")
+		if resource, detail, ok := diagnostic.Resource(err); ok {
+			return diagnostic.WithResource(message, resource, detail)
+		}
+		return diagnostic.WithResource(message, layout.StateDir, "operation=release_profile; cause="+err.Error())
 	}
 	if *guard != nil {
 		if err := closeLeaveResource(*guard, layout.StateDir, "release network state lock after leave"); err != nil {

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+
+	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 )
 
 // ReleaseProfile removes one stopped network profile and its owned runtime
@@ -98,7 +100,7 @@ func removeOwnedRuntime(inv Inventory, profile Profile) error {
 		var got runtimeMarker
 		owned = json.Unmarshal(markerData, &got) == nil && got == expectedRuntime(inv, profile)
 		if !owned {
-			return errors.New("network runtime marker belongs to another installation profile")
+			return diagnostic.WithResource(errors.New("network runtime marker belongs to another installation profile"), markerPath, "operation=compare; reason=profile_mismatch")
 		}
 	} else if !os.IsNotExist(markerErr) {
 		return markerErr
@@ -114,17 +116,19 @@ func removeOwnedRuntime(inv Inventory, profile Profile) error {
 			continue
 		}
 		if entry.Name() != "control.sock" || !owned {
-			return errors.New("network runtime directory contains an unowned resource")
+			path := filepath.Join(profile.RuntimeDir, entry.Name())
+			return diagnostic.WithResource(errors.New("network runtime directory contains an unowned resource"), path, "operation=inspect; reason=unowned_runtime_resource")
 		}
-		info, err := os.Lstat(filepath.Join(profile.RuntimeDir, entry.Name()))
+		path := filepath.Join(profile.RuntimeDir, entry.Name())
+		info, err := os.Lstat(path)
 		if err != nil {
-			return err
+			return diagnostic.WithResource(errors.New("cannot inspect network runtime resource"), path, "operation=lstat; cause="+err.Error())
 		}
 		if info.Mode()&os.ModeSocket == 0 {
-			return errors.New("network control socket path is not a socket")
+			return diagnostic.WithResource(errors.New("network control socket path is not a socket"), path, "operation=inspect; reason=not_a_socket")
 		}
-		if err := os.Remove(filepath.Join(profile.RuntimeDir, entry.Name())); err != nil && !os.IsNotExist(err) {
-			return err
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return diagnostic.WithResource(errors.New("cannot remove network control socket"), path, "operation=remove; cause="+err.Error())
 		}
 	}
 	if owned {
@@ -150,7 +154,8 @@ func removeProfileMarker(stateDir string) error {
 		if (entry.Name() == "agent.lock" || entry.Name() == "runtime.lock") && entry.Type().IsRegular() {
 			continue
 		}
-		return errors.New("network state directory contains an unowned resource")
+		path := filepath.Join(stateDir, entry.Name())
+		return diagnostic.WithResource(errors.New("network state directory contains an unowned resource"), path, "operation=inspect; reason=unowned_state_resource")
 	}
 	if err := os.Remove(filepath.Join(stateDir, MarkerFilename)); err != nil && !os.IsNotExist(err) {
 		return err

@@ -135,6 +135,7 @@ type leavePromptModel struct {
 	cursor     int
 	rows       int
 	width      int
+	height     int
 	color      bool
 	closed     bool
 	confirmed  bool
@@ -148,16 +149,7 @@ func (m leavePromptModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.width = max(20, min(80, msg.Width))
-		innerWidth := max(1, m.width-6)
-		status := fmt.Sprintf("%d selected", len(m.networkIDs))
-		if len(m.networkIDs) > 1 {
-			status = fmt.Sprintf("%d selected · 1–%d of %d", len(m.networkIDs), min(10, len(m.networkIDs)), len(m.networkIDs))
-		}
-		fixedRows := wrappedPromptLines(m.title, innerWidth) + wrappedPromptLines(leavePromptDescription, innerWidth) + 1
-		fixedRows += wrappedPromptLines(status, innerWidth)
-		fixedRows += wrappedPromptLines(leavePromptHelpNavigation, innerWidth) + wrappedPromptLines(leavePromptHelpAction, innerWidth) + 4
-		m.rows = max(1, min(10, msg.Height-fixedRows))
+		m.resize(msg.Width, msg.Height)
 	case tea.KeyPressMsg:
 		switch msg.String() {
 		case "esc", "ctrl+c", "q":
@@ -180,6 +172,7 @@ func (m leavePromptModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.Quit
 			}
 		}
+		m.resize(m.width, m.height)
 	}
 	return m, nil
 }
@@ -222,6 +215,7 @@ func (m leavePromptModel) View() tea.View {
 		}
 		fmt.Fprintln(&view, rowStyle.Render(label))
 	}
+	fmt.Fprintf(&view, "\nCurrent network: %s\n", m.networkIDs[m.cursor])
 	fmt.Fprintf(&view, "\n%d selected", m.count)
 	if len(m.networkIDs) > m.rows {
 		fmt.Fprintf(&view, " · %d–%d of %d", start+1, end, len(m.networkIDs))
@@ -229,8 +223,23 @@ func (m leavePromptModel) View() tea.View {
 	fmt.Fprintln(&view)
 	fmt.Fprintln(&view, mutedStyle.Render(leavePromptHelpNavigation))
 	fmt.Fprintln(&view, mutedStyle.Render(leavePromptHelpAction))
-	frame := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(accent).Padding(1, 2).Width(max(14, m.width-6))
+	frame := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(accent).Padding(1, 2).Width(m.width)
 	return tea.NewView(frame.Render(view.String()))
+}
+
+func (m *leavePromptModel) resize(width, height int) {
+	m.width = max(20, min(80, width))
+	m.height = height
+	innerWidth := max(1, m.width-6)
+	status := fmt.Sprintf("%d selected", len(m.networkIDs))
+	if len(m.networkIDs) > 1 {
+		status = fmt.Sprintf("%d selected · 1–%d of %d", len(m.networkIDs), min(10, len(m.networkIDs)), len(m.networkIDs))
+	}
+	focus := "Current network: " + m.networkIDs[m.cursor]
+	fixedRows := wrappedPromptLines(m.title, innerWidth) + wrappedPromptLines(leavePromptDescription, innerWidth) + 1
+	fixedRows += wrappedPromptLines(focus, innerWidth) + 1 + wrappedPromptLines(status, innerWidth)
+	fixedRows += wrappedPromptLines(leavePromptHelpNavigation, innerWidth) + wrappedPromptLines(leavePromptHelpAction, innerWidth) + 5
+	m.rows = max(1, min(10, height-fixedRows))
 }
 
 func wrappedPromptLines(text string, width int) int {
