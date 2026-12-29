@@ -6,7 +6,11 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"strconv"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestWindowsKernelSessionRequestsListenPortProbeFallback(t *testing.T) {
@@ -14,6 +18,40 @@ func TestWindowsKernelSessionRequestsListenPortProbeFallback(t *testing.T) {
 	_, err := session.ProbeMappedAddress(context.Background(), "127.0.0.1:3478")
 	if !errors.Is(err, ErrMappedEndpointProbeUnavailable) {
 		t.Fatalf("kernel session active socket probe error = %v, want ErrMappedEndpointProbeUnavailable", err)
+	}
+}
+
+func TestWindowsAdapterLockCloseIsIdempotent(t *testing.T) {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		t.Skip("Windows adapter lock test requires an elevated token")
+	}
+	t.Setenv("ProgramData", t.TempDir())
+	networkID := "lock-close-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	first, acquired, err := acquireWindowsAdapterLock(networkID)
+	if err != nil {
+		t.Fatalf("acquire first adapter lock: %v", err)
+	}
+	if !acquired {
+		t.Fatalf("acquire first adapter lock = %v, %v; want acquired", acquired, err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("close first adapter lock: %v", err)
+	}
+	second, acquired, err := acquireWindowsAdapterLock(networkID)
+	if err != nil || !acquired {
+		t.Fatalf("acquire second adapter lock = %v, %v; want acquired after first close", acquired, err)
+	}
+	defer second.Close()
+	if err := first.Close(); err != nil {
+		t.Fatalf("repeat first adapter lock close: %v", err)
+	}
+	third, acquired, err := acquireWindowsAdapterLock(networkID)
+	if err != nil {
+		t.Fatalf("probe third adapter lock: %v", err)
+	}
+	if acquired {
+		_ = third.Close()
+		t.Fatal("repeated close released a separately acquired adapter lock")
 	}
 }
 
