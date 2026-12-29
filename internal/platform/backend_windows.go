@@ -47,6 +47,7 @@ func (windowsUserspaceBackend) RuntimeDescription() BackendDescription {
 type windowsSession struct {
 	mu      sync.Mutex
 	adapter *driver.Adapter
+	lock    *windowsAdapterLock
 	luid    winipcfg.LUID
 	name    string
 	desired Desired
@@ -56,6 +57,7 @@ type windowsSession struct {
 
 type windowsUserspaceSession struct {
 	mu                   sync.Mutex
+	lock                 *windowsAdapterLock
 	device               *device.Device
 	tunnel               tun.Device
 	bind                 *stunbind.Bind
@@ -86,6 +88,21 @@ func (windowsUserspaceBackend) Start(ctx context.Context, desired Desired) (Sess
 	if desired.PrivateKey == [32]byte{} {
 		return nil, errors.New("WireGuard private key must not be zero")
 	}
+	adapterLock, acquired, err := acquireWindowsAdapterLock(desired.Config.Network.ID)
+	if err != nil {
+		name := windowsAdapterName(desired.Config.Network.ID)
+		return nil, diagnostic.WithResource(fmt.Errorf("acquire Windows tunnel adapter lock: %w", err), name, "operation=acquire;network_id="+desired.Config.Network.ID)
+	}
+	if !acquired {
+		name := windowsAdapterName(desired.Config.Network.ID)
+		return nil, diagnostic.WithResource(errors.New("the Windows tunnel adapter is already active"), name, "operation=acquire;reason=adapter_active;network_id="+desired.Config.Network.ID)
+	}
+	keepAdapterLock := true
+	defer func() {
+		if keepAdapterLock {
+			_ = adapterLock.Close()
+		}
+	}()
 	name := windowsAdapterName(desired.Config.Network.ID)
 	if desired.InterfaceName != "" && desired.InterfaceName != name {
 		return nil, fmt.Errorf("userspace Windows interface name must be %q", name)
@@ -117,7 +134,7 @@ func (windowsUserspaceBackend) Start(ctx context.Context, desired Desired) (Sess
 	}
 	luid := winipcfg.LUID(luidSource.LUID())
 	session := &windowsUserspaceSession{
-		tunnel: tunnel, luid: luid, name: name, desired: Desired{Config: config.Config{Network: desired.Config.Network}, InterfaceName: name},
+		lock: adapterLock, tunnel: tunnel, luid: luid, name: name, desired: Desired{Config: config.Config{Network: desired.Config.Network}, InterfaceName: name},
 		routes: make(map[netip.Prefix]bool), pendingRoutes: make(map[netip.Prefix]bool), addresses: make(map[netip.Prefix]bool),
 	}
 	cleanup := func(cause error) (Session, error) {
@@ -154,6 +171,7 @@ func (windowsUserspaceBackend) Start(ctx context.Context, desired Desired) (Sess
 	}
 	session.desired = cloneDesired(desired)
 	session.desired.InterfaceName = name
+	keepAdapterLock = false
 	return session, nil
 }
 
@@ -404,6 +422,10 @@ func (session *windowsUserspaceSession) closeLocked() error {
 		}
 	}
 	session.desired.PrivateKey = [32]byte{}
+	if session.lock != nil {
+		problems = append(problems, session.lock.Close())
+		session.lock = nil
+	}
 	return errors.Join(problems...)
 }
 
@@ -432,6 +454,134 @@ var wireGuardLogger sync.Once
 func windowsAdapterName(networkID string) string {
 	sum := sha256.Sum256([]byte(networkID))
 	return "Peerimeter-" + hex.EncodeToString(sum[:8])
+}
+
+// StopUnusedWindowsAdapter closes an orphaned Peerimeter WireGuardNT adapter
+// after the caller has proved that its network state lock is unowned.
+func StopUnusedWindowsAdapter(ctx context.Context, networkID string, expectedAddresses []string) (bool, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, false, err
+	}
+	if !config.ValidIdentifier(networkID) {
+		return false, false, diagnostic.WithResource(errors.New("invalid network ID for Windows adapter cleanup"), networkID, "operation=validate_network_id")
+	}
+	adapterLock, acquired, err := acquireWindowsAdapterLock(networkID)
+	if err != nil {
+		return false, false, diagnostic.WithResource(fmt.Errorf("acquire Windows tunnel adapter lock: %w", err), windowsAdapterName(networkID), "operation=acquire;network_id="+networkID)
+	}
+	if !acquired {
+		return false, false, nil
+	}
+	defer adapterLock.Close()
+	name := windowsAdapterName(networkID)
+	interfaces, err := winipcfg.GetIfTable2Ex(winipcfg.MibIfEntryNormalWithoutStatistics)
+	if err != nil {
+		return false, false, diagnostic.WithResource(fmt.Errorf("inspect Windows adapter names: %w", err), name, "operation=inspect;network_id="+networkID)
+	}
+	var luid winipcfg.LUID
+	for i := range interfaces {
+		if strings.EqualFold(interfaces[i].Alias(), name) {
+			luid = interfaces[i].InterfaceLUID
+			break
+		}
+	}
+	if luid == 0 {
+		return false, true, nil
+	}
+	if len(expectedAddresses) == 0 {
+		return false, false, nil
+	}
+	adapterGUID, err := luid.GUID()
+	if err != nil {
+		return false, false, diagnostic.WithResource(fmt.Errorf("inspect unused Windows adapter identity: %w", err), name, "operation=inspect_identity;network_id="+networkID)
+	}
+	addresses, err := winipcfg.GetUnicastIPAddressTable(windows.AF_UNSPEC)
+	if err != nil {
+		return false, false, diagnostic.WithResource(fmt.Errorf("inspect addresses for unused Peerimeter Windows adapter: %w", err), name, "operation=inspect_addresses;network_id="+networkID)
+	}
+	owned := make(map[netip.Addr]bool, len(expectedAddresses))
+	for _, raw := range expectedAddresses {
+		prefix, err := netip.ParsePrefix(raw)
+		if err != nil {
+			return false, false, diagnostic.WithResource(errors.New("configured Windows tunnel address is invalid"), name, "operation=validate_address;network_id="+networkID+";address="+raw)
+		}
+		owned[prefix.Addr()] = true
+	}
+	matchedAddress := false
+	for _, address := range addresses {
+		if address.InterfaceLUID == luid && owned[address.Address.Addr()] {
+			matchedAddress = true
+			break
+		}
+	}
+	if !matchedAddress {
+		return false, false, nil
+	}
+	if err := removeWireGuardAdapterDevice(name, *adapterGUID); err != nil {
+		return false, false, diagnostic.WithResource(fmt.Errorf("remove unused Peerimeter Windows tunnel adapter: %w", err), name, "operation=remove;network_id="+networkID)
+	}
+	remaining, err := winipcfg.GetIfTable2Ex(winipcfg.MibIfEntryNormalWithoutStatistics)
+	if err != nil {
+		return false, false, diagnostic.WithResource(fmt.Errorf("verify removal of unused Windows tunnel adapter: %w", err), name, "operation=verify_remove;network_id="+networkID)
+	}
+	for i := range remaining {
+		if strings.EqualFold(remaining[i].Alias(), name) {
+			return false, false, diagnostic.WithResource(errors.New("unused Peerimeter Windows tunnel adapter remains after removal"), name, "operation=verify_remove;network_id="+networkID)
+		}
+	}
+	return true, true, nil
+}
+
+var wireGuardNameProperty = windows.DEVPROPKEY{
+	FmtID: windows.DEVPROPGUID(windows.GUID{Data1: 0x65726957, Data2: 0x7547, Data3: 0x7261, Data4: [8]byte{0x64, 0x4e, 0x61, 0x6d, 0x65, 0x4b, 0x65, 0x79}}),
+	PID:   windows.DEVPROPID_FIRST_USABLE + 1,
+}
+
+var networkDeviceClassGUID = windows.GUID{Data1: 0x4d36e972, Data2: 0xe325, Data3: 0x11ce, Data4: [8]byte{0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}}
+
+func removeWireGuardAdapterDevice(name string, adapterGUID windows.GUID) error {
+	if runtime.GOARCH == "386" {
+		return diagnostic.WithResource(errors.New("Windows 386 builds cannot remove a WireGuardNT adapter; use a supported amd64 or arm64 build"), name, "operation=remove;reason=unsupported_architecture")
+	}
+	devices, err := windows.SetupDiGetClassDevsEx(&networkDeviceClassGUID, `SWD\WireGuard`, 0, windows.DIGCF_PRESENT, 0, "")
+	if err != nil {
+		return err
+	}
+	defer devices.Close()
+	for index := 0; ; index++ {
+		device, err := windows.SetupDiEnumDeviceInfo(devices, index)
+		if errors.Is(err, windows.ERROR_NO_MORE_ITEMS) {
+			return errors.New("matching WireGuardNT device was not found")
+		}
+		if err != nil {
+			return err
+		}
+		value, err := windows.SetupDiGetDeviceProperty(devices, device, &wireGuardNameProperty)
+		deviceName, ok := value.(string)
+		if err != nil || !ok || !strings.EqualFold(deviceName, name) {
+			continue
+		}
+		instanceID, err := windows.SetupDiGetDeviceInstanceId(devices, device)
+		if err != nil {
+			continue
+		}
+		instancePrefix := `SWD\WireGuard\`
+		if !strings.HasPrefix(strings.ToUpper(instanceID), strings.ToUpper(instancePrefix)) {
+			continue
+		}
+		instanceGUID, err := windows.GUIDFromString(instanceID[len(instancePrefix):])
+		if err != nil || instanceGUID != adapterGUID {
+			continue
+		}
+		params := windows.RemoveDeviceParams{
+			ClassInstallHeader: *windows.MakeClassInstallHeader(windows.DIF_REMOVE),
+			Scope:              windows.DI_REMOVEDEVICE_GLOBAL,
+		}
+		if err := windows.SetupDiSetClassInstallParams(devices, device, &params.ClassInstallHeader, uint32(unsafe.Sizeof(params))); err != nil {
+			return err
+		}
+		return windows.SetupDiCallClassInstaller(windows.DIF_REMOVE, devices, device)
+	}
 }
 
 func windowsUserspaceGUID(networkID string) windows.GUID {
@@ -786,6 +936,21 @@ func (nativeBackend) Start(ctx context.Context, desired Desired) (Session, error
 	if desired.PrivateKey == [32]byte{} {
 		return nil, errors.New("private key must not be zero")
 	}
+	adapterLock, acquired, err := acquireWindowsAdapterLock(desired.Config.Network.ID)
+	if err != nil {
+		name := windowsAdapterName(desired.Config.Network.ID)
+		return nil, diagnostic.WithResource(fmt.Errorf("acquire Windows tunnel adapter lock: %w", err), name, "operation=acquire;network_id="+desired.Config.Network.ID)
+	}
+	if !acquired {
+		name := windowsAdapterName(desired.Config.Network.ID)
+		return nil, diagnostic.WithResource(errors.New("the Windows tunnel adapter is already active"), name, "operation=acquire;reason=adapter_active;network_id="+desired.Config.Network.ID)
+	}
+	keepAdapterLock := true
+	defer func() {
+		if keepAdapterLock {
+			_ = adapterLock.Close()
+		}
+	}()
 	name := windowsAdapterName(desired.Config.Network.ID)
 	if desired.InterfaceName != "" && desired.InterfaceName != name {
 		return nil, errors.New("explicit Linux interface names are unsupported on Windows")
@@ -804,7 +969,7 @@ func (nativeBackend) Start(ctx context.Context, desired Desired) (Session, error
 	if err != nil {
 		return nil, fmt.Errorf("create native WireGuardNT adapter (administrator privileges required): %w", err)
 	}
-	session := &windowsSession{adapter: adapter, luid: adapter.LUID(), name: name, desired: desired, routes: map[netip.Prefix]bool{}}
+	session := &windowsSession{adapter: adapter, lock: adapterLock, luid: adapter.LUID(), name: name, desired: desired, routes: map[netip.Prefix]bool{}}
 	complete := false
 	defer func() {
 		if !complete {
@@ -845,6 +1010,7 @@ func (nativeBackend) Start(ctx context.Context, desired Desired) (Session, error
 		return nil, err
 	}
 	complete = true
+	keepAdapterLock = false
 	return session, nil
 }
 
@@ -1038,6 +1204,10 @@ func (s *windowsSession) Close(context.Context) error {
 	// on the API contract: closing our created handle removes our adapter.
 	_ = s.adapter.Close()
 	s.desired.PrivateKey = [32]byte{}
+	if s.lock != nil {
+		problems = append(problems, s.lock.Close())
+		s.lock = nil
+	}
 	return errors.Join(problems...)
 }
 

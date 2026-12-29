@@ -662,7 +662,7 @@ verification during [managed endpoint recovery](#managed-endpoint-recovery).
 | --- | --- |
 | `status` | Readable state for configured networks, peer path health, and native service state. Empty leftover runtime profile directories are ignored. `--network` selects one and `--watch` requires a selection when ambiguous. Android returns a single snapshot and supports neither option |
 | `wg` / `wg show` | WireGuard interfaces, peers, and available path health. `--network` selects one |
-| `stop` | Stop all configured tunnels; `--network` selects one |
+| `stop` | Stop all configured tunnels; `--network` selects one. On Windows, it also closes an unused WireGuardNT adapter when both network locks are free and a configured tunnel address matches |
 | `sync` | Refresh all joined network registrations and peer lists; `--network-id` selects one |
 | `join` | Enroll with a token or browser authorization; save managed YAML, private key and protected credential |
 | `leave [network-id]` | Stop and remove local enrollment. Omit the ID in a terminal to select networks with ↑/↓ and space; long list IDs are shortened, and the full focused ID appears below the list. Use `--local-only` to skip service contact; it also removes an empty leftover runtime profile in the selected runtime directory when no enrollment files remain. |
@@ -829,6 +829,13 @@ supplied consistently. Persistent state locks prevent two managers for one state
 across different runtime overrides, and a runtime lock prevents two states from
 sharing a live control endpoint. Stopping removes disposable control resources;
 keys and interface identity survive in their respective directories.
+
+On Windows, `stop` also checks configured networks for leftover WireGuardNT
+adapters after the runtime stop request. It only closes an adapter when that
+network's state lock and adapter lock are free and one of its configured
+interface addresses is present on the exact Peerimeter adapter. This lets a
+later `stop` clean up an adapter left by an interrupted process without
+stopping an active network.
 
 Ordinary peer/endpoint changes reconcile in place without resetting unaffected
 peers. Invalid updates leave the current tunnel running. Changing local network

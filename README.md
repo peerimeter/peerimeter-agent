@@ -119,7 +119,7 @@ On Android, set both `PEERIMETER_WG_ENGINE=userspace` and
 | `sync` | Refresh all joined networks or select one with `--network-id`; under `sudo`, detects managed credentials in the invoking user's state directory |
 | `status` | Show local tunnel status and peer path health; empty leftover runtime profiles are ignored. Native backends support `--network` and `--watch`, while Android returns one snapshot and supports neither |
 | `wg [show]` | Show all local WireGuard interfaces, peers, and available path health |
-| `stop` | Stop all configured tunnels or select one with `--network` |
+| `stop` | Stop all configured tunnels or select one with `--network`; Windows also closes unused WireGuardNT adapters when both network locks are free and a configured tunnel address matches |
 | `service install` | Install and register the native OS service; repeat `--env KEY=VALUE` to set service-only environment variables |
 | `service start` / `service stop` / `service restart` | Start, stop, or restart the installed service; console output uses complete English sentences, while `--json` keeps machine-readable state values |
 | `service status` | Show whether the native service is installed and running |

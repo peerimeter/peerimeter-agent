@@ -20,6 +20,7 @@ import (
 	"github.com/peerimeter/peerimeter-agent/internal/diagnostic"
 	"github.com/peerimeter/peerimeter-agent/internal/logging"
 	"github.com/peerimeter/peerimeter-agent/internal/platform"
+	"github.com/peerimeter/peerimeter-agent/internal/service"
 	"github.com/spf13/cobra"
 )
 
@@ -214,6 +215,9 @@ func executeWithEnvironment(options executionOptions) int {
 		format = "json"
 	}
 	message := formatCLIErrorMessage(format, err)
+	if service.IsNativeServiceProcess() {
+		logNativeServiceCommandError(settings, message, app.debug, err)
+	}
 	handler, handlerErr := logging.NewHandler(format, errOut)
 	if handlerErr != nil {
 		_, _ = io.WriteString(errOut, "ERROR: "+message+"\n")
@@ -241,6 +245,36 @@ func executeWithEnvironment(options executionOptions) int {
 		return 3
 	}
 	return 1
+}
+
+func logNativeServiceCommandError(settings config.Environment, message string, debug bool, err error) {
+	file, openErr := logging.OpenDaemonLog()
+	if openErr != nil {
+		return
+	}
+	defer file.Close()
+	handler, handlerErr := logging.NewDaemonHandlerWithLevel(settings.LogFormat, settings.LogLevel, file)
+	if handlerErr != nil {
+		return
+	}
+	logger := slog.New(handler)
+	if debug {
+		var attrs []any
+		if resource, detail, ok := diagnostic.Resource(err); ok {
+			if resource != "" {
+				attrs = append(attrs, "resource", resource)
+			}
+			if detail != "" {
+				attrs = append(attrs, "detail", detail)
+			}
+		}
+		if trace, ok := diagnostic.StackTrace(err); ok {
+			attrs = append(attrs, "stacktrace", trace)
+		}
+		logger.Error(message, attrs...)
+		return
+	}
+	logger.Error(message)
 }
 
 func conciseCommandError(err error) error {
