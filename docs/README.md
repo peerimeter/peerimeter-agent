@@ -660,14 +660,21 @@ verification during [managed endpoint recovery](#managed-endpoint-recovery).
 
 | Command | Output or action |
 | --- | --- |
-| `status` | Readable state for configured networks, peer path health, and native service state. `--network` selects one and `--watch` requires a selection when ambiguous. Android returns a single snapshot and supports neither option |
+| `status` | Readable state for configured networks, peer path health, and native service state. Empty leftover runtime profile directories are ignored. `--network` selects one and `--watch` requires a selection when ambiguous. Android returns a single snapshot and supports neither option |
 | `wg` / `wg show` | WireGuard interfaces, peers, and available path health. `--network` selects one |
 | `stop` | Stop all configured tunnels; `--network` selects one |
 | `sync` | Refresh all joined network registrations and peer lists; `--network-id` selects one |
 | `join` | Enroll with a token or browser authorization; save managed YAML, private key and protected credential |
-| `leave [network-id]` | Stop and remove local enrollment. Omit the ID in a terminal to select networks. Use `--local-only` to skip service contact. |
+| `leave [network-id]` | Stop and remove local enrollment. Omit the ID in a terminal to select networks. Use `--local-only` to skip service contact; it also removes an empty leftover runtime profile in the selected runtime directory when no enrollment files remain. |
 | `run` | Run configured tunnels; `--manage-hosts=false` disables hosts-file updates |
 | `daemon` | Run configured tunnels, sync joined networks and watch config-dir for changes |
+
+On Unix, running a command with `sudo` selects the system config, state and
+runtime directories by default. `leave --local-only` can remove a leftover
+runtime profile only from its selected runtime directory and only when the
+caller has permission to remove it. Pass `--config-dir`, `--state-dir`, and
+`--runtime-dir` explicitly when an operation needs to combine a user's saved
+enrollment with a system-owned runtime directory.
 
 Press Ctrl-C to stop `run` or `daemon`. Foreground shutdown allows up to 20
 seconds for tunnel cleanup, including the Android companion's forced-stop

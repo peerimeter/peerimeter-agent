@@ -152,12 +152,29 @@ func readNetworkSnapshots(ctx context.Context, layout paths.Layout, requestedID 
 	for _, runtime := range runtimes {
 		snapshot, err := readNetworkSnapshot(ctx, runtime.layout.RuntimeDir)
 		if err != nil {
+			if errors.Is(err, local.ErrNotReachable) {
+				empty, profileErr := isEmptyRuntimeProfile(runtime.layout.RuntimeDir)
+				if profileErr == nil && empty {
+					continue
+				}
+			}
 			failures = append(failures, wrapNetworkError(runtime.networkID, err))
 			continue
 		}
 		snapshots = append(snapshots, snapshot)
 	}
 	return snapshots, errors.Join(failures...)
+}
+
+func isEmptyRuntimeProfile(runtimeDir string) (bool, error) {
+	entries, err := os.ReadDir(runtimeDir)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return len(entries) == 0, nil
 }
 
 func readSupportSnapshots(ctx context.Context, layout paths.Layout, requestedID string) []platform.Snapshot {

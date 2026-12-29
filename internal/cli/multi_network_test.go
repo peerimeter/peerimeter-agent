@@ -189,7 +189,7 @@ func TestStatusAndStopDefaultToEveryConfiguredNetwork(t *testing.T) {
 	}
 }
 
-func TestStatusKeepsRunningNetworksVisibleWhenAnotherIsStopped(t *testing.T) {
+func TestStatusIgnoresEmptyRuntimeProfilesAndKeepsRunningNetworksVisible(t *testing.T) {
 	tempDir := os.TempDir()
 	if runtime.GOOS != "windows" {
 		tempDir = "/tmp"
@@ -217,12 +217,12 @@ func TestStatusKeepsRunningNetworksVisibleWhenAnotherIsStopped(t *testing.T) {
 	t.Cleanup(func() { _ = closeServer() })
 	args := []string{"--config-dir", layout.ConfigDir, "--state-dir", layout.StateDir, "--runtime-dir", layout.RuntimeDir}
 	code, output, stderr := invoke(t, append([]string{"status"}, args...)...)
-	if code == 0 || !strings.Contains(output, "network-b") || !strings.Contains(stderr, "network-a") {
-		t.Fatalf("partial status = %d %q %q; want network-b data and network-a failure", code, output, stderr)
+	if code != 0 || !strings.Contains(output, "network-b") || stderr != "" {
+		t.Fatalf("status with an empty runtime profile = %d %q %q; want network-b data without a stale-profile error", code, output, stderr)
 	}
 	code, output, stderr = invoke(t, append([]string{"wg"}, append(args, "--json")...)...)
-	if code == 0 || output != "[]\n" || !strings.Contains(stderr, "network-a") {
-		t.Fatalf("partial wg JSON = %d %q %q; want available peer data and network-a failure", code, output, stderr)
+	if code != 0 || output != "[]\n" || stderr != "" {
+		t.Fatalf("wg JSON with an empty runtime profile = %d %q %q; want empty peers without a stale-profile error", code, output, stderr)
 	}
 	code, _, stderr = invoke(t, append([]string{"stop"}, args...)...)
 	if code == 0 || !strings.Contains(stderr, "network-a") || !strings.Contains(stderr, local.ErrNotReachable.Error()) {
