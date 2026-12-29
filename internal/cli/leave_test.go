@@ -46,6 +46,14 @@ func TestRunLeaveLocalOnlyRemovesLocalEnrollmentWithoutServiceCredentials(t *tes
 	if err := os.MkdirAll(managedDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	stateDir := networkLayout(layout, networkID).StateDir
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ownershipPath := filepath.Join(stateDir, "ownership")
+	if err := os.WriteFile(ownershipPath, []byte(strings.Repeat("a", 64)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := saveManagedToken(filepath.Join(managedDir, networkID+".token"), "pmcli_revoked"); err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +94,7 @@ func TestRunLeaveLocalOnlyRemovesLocalEnrollmentWithoutServiceCredentials(t *tes
 		keyPath,
 		filepath.Join(managedDir, networkID+".token"),
 		filepath.Join(managedDir, networkID+".yaml"),
+		ownershipPath,
 	} {
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
 			t.Errorf("local enrollment file %q still exists (err=%v)", path, err)
