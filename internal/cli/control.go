@@ -219,9 +219,8 @@ func stopUnusedWindowsAdapters(ctx context.Context, layout paths.Layout, request
 	complete := true
 	var failures []error
 	type stateLockResult struct {
-		guard *local.Guard
-		busy  bool
-		err   error
+		busy bool
+		err  error
 	}
 	stateLocks := make(map[string]stateLockResult)
 	for _, target := range targets {
@@ -230,13 +229,12 @@ func stopUnusedWindowsAdapters(ctx context.Context, layout paths.Layout, request
 			complete = false
 			break
 		}
-		var guards []*local.Guard
 		locked := true
 		for _, stateDir := range target.stateDirs {
 			result, exists := stateLocks[stateDir]
 			if !exists {
 				guard, err := local.TryAcquireExisting(stateDir)
-				result = stateLockResult{guard: guard, busy: errors.Is(err, local.ErrBusy)}
+				result = stateLockResult{busy: errors.Is(err, local.ErrBusy)}
 				if err != nil && !result.busy {
 					result.err = err
 				}
@@ -255,14 +253,8 @@ func stopUnusedWindowsAdapters(ctx context.Context, layout paths.Layout, request
 				locked = false
 				break
 			}
-			if result.guard != nil {
-				guards = append(guards, result.guard)
-			}
 		}
 		if !locked {
-			for _, guard := range guards {
-				_ = guard.Close()
-			}
 			complete = false
 			continue
 		}

@@ -549,7 +549,7 @@ func StopUnusedWindowsAdapter(ctx context.Context, networkID string, expectedAdd
 		return false, false, diagnostic.WithResource(fmt.Errorf("verify removal of unused Windows tunnel adapter: %w", err), name, "operation=verify_remove;network_id="+networkID)
 	}
 	for i := range remaining {
-		if strings.EqualFold(remaining[i].Alias(), name) {
+		if remaining[i].InterfaceLUID == luid {
 			return false, false, diagnostic.WithResource(errors.New("unused Peerimeter Windows tunnel adapter remains after removal"), name, "operation=verify_remove;network_id="+networkID)
 		}
 	}
