@@ -200,11 +200,6 @@ func TestStatusKeepsRunningNetworksVisibleWhenAnotherIsStopped(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	layout := paths.Layout{ConfigDir: filepath.Join(root, "config"), StateDir: filepath.Join(root, "state"), RuntimeDir: filepath.Join(root, "runtime")}
-	if err := os.MkdirAll(layout.ConfigDir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	writeManagedConfigFixture(t, layout, "network-a", 51820, []string{configAddress(0)})
-	writeManagedConfigFixture(t, layout, "network-b", 51821, []string{configAddress(1)})
 	stoppedRuntime := networkLayout(layout, "network-a").RuntimeDir
 	if err := os.MkdirAll(stoppedRuntime, 0700); err != nil {
 		t.Fatal(err)
@@ -214,6 +209,7 @@ func TestStatusKeepsRunningNetworksVisibleWhenAnotherIsStopped(t *testing.T) {
 		Snapshot: func(context.Context) (platform.Snapshot, error) {
 			return platform.Snapshot{NetworkID: "network-b", NetworkName: "network-b", InterfaceName: "pm-network-b", Peers: []platform.PeerState{}}, nil
 		},
+		Stop: func() {},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -227,6 +223,10 @@ func TestStatusKeepsRunningNetworksVisibleWhenAnotherIsStopped(t *testing.T) {
 	code, output, stderr = invoke(t, append([]string{"wg"}, append(args, "--json")...)...)
 	if code == 0 || output != "[]\n" || !strings.Contains(stderr, "network-a") {
 		t.Fatalf("partial wg JSON = %d %q %q; want available peer data and network-a failure", code, output, stderr)
+	}
+	code, _, stderr = invoke(t, append([]string{"stop"}, args...)...)
+	if code == 0 || !strings.Contains(stderr, "network-a") || !strings.Contains(stderr, local.ErrNotReachable.Error()) {
+		t.Fatalf("partial stop = %d %q; want network-a control failure", code, stderr)
 	}
 }
 

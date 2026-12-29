@@ -189,7 +189,14 @@ func listenWithHooks(dir, operator string, beforeListen, onClose func() error) (
 }
 func dial(ctx context.Context, dir string) (net.Conn, error) {
 	var d net.Dialer
-	return d.DialContext(ctx, "unix", controlResourcePath(dir))
+	conn, err := d.DialContext(ctx, "unix", controlResourcePath(dir))
+	if errors.Is(err, unix.EINVAL) {
+		// The kernel rejects an overlong socket path before checking its parent.
+		if _, statErr := os.Stat(dir); errors.Is(statErr, os.ErrNotExist) {
+			return nil, statErr
+		}
+	}
+	return conn, err
 }
 
 func controlResourcePath(dir string) string { return filepath.Join(dir, "control.sock") }

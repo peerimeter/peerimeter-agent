@@ -55,9 +55,11 @@ func TestRequestDistinguishesMissingAgentFromResponseFailure(t *testing.T) {
 }
 
 func TestRequestReportsMissingAgent(t *testing.T) {
-	err := Request(context.Background(), filepath.Join(t.TempDir(), "missing"), "stop", io.Discard)
-	if !errors.Is(err, ErrNotReachable) {
-		t.Fatalf("Request() error = %v, want ErrNotReachable", err)
+	for _, name := range []string{"missing", strings.Repeat("x", 120)} {
+		err := Request(t.Context(), filepath.Join(t.TempDir(), name), "stop", io.Discard)
+		if !errors.Is(err, ErrNotReachable) {
+			t.Fatalf("Request() error = %v, want ErrNotReachable", err)
+		}
 	}
 }
 

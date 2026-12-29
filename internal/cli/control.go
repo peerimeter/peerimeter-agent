@@ -28,7 +28,7 @@ func newControlCommand(app *application, name, short, operation string) *cobra.C
 			}
 			// Cancel foreground workers first. Android's synchronous STOP below is
 			// the final barrier; workers cannot issue a new START.
-			if err := requestAllNetworks(cmd.Context(), layout, networkID, operation, io.Discard); err != nil {
+			if _, err := requestAllNetworks(cmd.Context(), layout, networkID, operation, io.Discard); err != nil {
 				if !allErrorsMatch(err, local.ErrNotReachable, errRuntimeUnavailable) {
 					return err
 				}
@@ -51,8 +51,12 @@ func newControlCommand(app *application, name, short, operation string) *cobra.C
 		if err != nil {
 			return err
 		}
-		if err := requestAllNetworks(cmd.Context(), layout, networkID, operation, app.out); err != nil {
-			return explainMissingAgentConfig(layout, networkID, err)
+		succeeded, err := requestAllNetworks(cmd.Context(), layout, networkID, operation, app.out)
+		if succeeded == 0 {
+			err = explainMissingAgentConfig(layout, networkID, err)
+		}
+		if err != nil {
+			return err
 		}
 		if operation == "stop" && hostsFilePath != "" {
 			if networkID != "" {

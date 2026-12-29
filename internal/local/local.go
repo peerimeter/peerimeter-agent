@@ -605,7 +605,7 @@ func newControlClient(dir string, timeout time.Duration) (*http.Client, func()) 
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
 			return nil, ErrNotReachable
 		}
-		return conn, nil
+		return conn, err
 	}, DisableKeepAlives: true}
 	return &http.Client{Transport: transport, Timeout: timeout}, transport.CloseIdleConnections
 }
