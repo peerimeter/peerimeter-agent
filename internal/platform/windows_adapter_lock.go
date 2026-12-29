@@ -27,7 +27,7 @@ func acquireWindowsAdapterLock(networkID string) (*windowsAdapterLock, bool, err
 	}
 	sum := sha256.Sum256([]byte(networkID))
 	path := filepath.Join(directory, hex.EncodeToString(sum[:])+".lock")
-	descriptor, err := windows.SecurityDescriptorFromString("O:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)")
+	descriptor, err := windows.SecurityDescriptorFromString("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)")
 	if err != nil {
 		return nil, false, errors.New("cannot prepare Windows adapter lock permissions")
 	}
@@ -82,7 +82,7 @@ func windowsAdapterLockDirectory() (string, error) {
 }
 
 func createWindowsAdapterLockDirectory(path string) error {
-	descriptor, err := windows.SecurityDescriptorFromString("O:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+	descriptor, err := windows.SecurityDescriptorFromString("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
 	if err != nil {
 		return errors.New("cannot prepare Windows adapter lock directory permissions")
 	}
