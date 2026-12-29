@@ -47,6 +47,9 @@ func ReleaseProfile(dir, stateDir, runtimeDir string) error {
 	if profile.RuntimeDir != runtimeDir {
 		return errors.New("network runtime path does not match the installation profile")
 	}
+	if profile.ConfigOwned {
+		return errors.New("network profile still owns service configuration and cannot be released")
+	}
 	if err := verifyProfileForRelease(inv, profile); err != nil {
 		return err
 	}
@@ -59,6 +62,50 @@ func ReleaseProfile(dir, stateDir, runtimeDir string) error {
 
 	inv.Profiles = append(inv.Profiles[:index], inv.Profiles[index+1:]...)
 	return save(inv)
+}
+
+// ValidateProfileRelease checks that releasing a stopped network profile is
+// safe before leave unregisters the node or removes network configuration.
+func ValidateProfileRelease(dir, stateDir, runtimeDir string) error {
+	dir, err := Canonical(dir)
+	if err != nil {
+		return err
+	}
+	stateDir, err = Canonical(stateDir)
+	if err != nil {
+		return err
+	}
+	runtimeDir, err = Canonical(runtimeDir)
+	if err != nil {
+		return err
+	}
+	if _, err := Load(dir); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	lock, err := Lock(dir)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+
+	inv, err := Load(dir)
+	if err != nil {
+		return err
+	}
+	index := findProfileByStateDir(inv.Profiles, stateDir)
+	if index < 0 {
+		return nil
+	}
+	profile := inv.Profiles[index]
+	if profile.RuntimeDir != runtimeDir {
+		return errors.New("network runtime path does not match the installation profile")
+	}
+	if profile.ConfigOwned {
+		return errors.New("network profile still owns service configuration and cannot be released")
+	}
+	return nil
 }
 
 func verifyProfileForRelease(inv Inventory, profile Profile) error {

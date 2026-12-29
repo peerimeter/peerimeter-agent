@@ -605,3 +605,32 @@ func TestClearServiceProfiles(t *testing.T) {
 		t.Fatalf("ClearServiceProfiles(without inventory) error = %v, want nil", err)
 	}
 }
+
+func TestReleaseProfileRejectsServiceConfigOwner(t *testing.T) {
+	dir := fixtureInstall(t)
+	profile := fixtureProfile(t)
+	profile.Service = true
+	profile.ConfigOwned = true
+	if err := RegisterProfile(dir, profile); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile = inv.Profiles[0]
+
+	if err := ValidateProfileRelease(dir, profile.StateDir, profile.RuntimeDir); err == nil {
+		t.Fatal("ValidateProfileRelease() succeeded for a profile that owns service configuration")
+	}
+	if err := ReleaseProfile(dir, profile.StateDir, profile.RuntimeDir); err == nil {
+		t.Fatal("ReleaseProfile() succeeded for a profile that owns service configuration")
+	}
+	after, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Profiles) != 1 || after.Profiles[0].ID != profile.ID {
+		t.Fatal("service profile was removed despite owning configuration")
+	}
+}
