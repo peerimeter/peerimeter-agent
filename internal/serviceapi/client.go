@@ -31,6 +31,7 @@ const serviceAPIRetryBaseDelay = 250 * time.Millisecond
 
 var ErrPublicEndpointConflict = errors.New("public endpoint is already registered by another node in this network")
 var ErrEnrollmentTokenRejected = errors.New("Peerimeter Service rejected this device's credential; authorize the device again or get a fresh join token and run 'peerimeter-agent join'")
+var ErrServiceAccessDenied = errors.New("Peerimeter Service denied this request; verify this device has access to the selected network")
 var ErrSelfUnregistrationUnavailable = errors.New("service cannot verify this node's self-unregistration key; an administrator must remove the old node before rejoining")
 var ErrRevocationKeyConflict = errors.New("the existing node registration has no self-unregistration key; an administrator must remove the old node before rejoining")
 var ErrNodeRegistrationRouteUnavailable = errors.New("node registration route is unavailable")
@@ -759,6 +760,13 @@ func (c *Client) responseError(response *http.Response, method, path string, ret
 		}
 		detail := fmt.Sprintf("method=%s; status=%d; retries=%d", method, response.StatusCode, retries)
 		return diagnostic.WithResource(ErrEnrollmentTokenRejected, c.sanitizedRequestURL(path), detail)
+	}
+	if response.StatusCode == http.StatusForbidden {
+		if !c.debug {
+			return ErrServiceAccessDenied
+		}
+		detail := fmt.Sprintf("method=%s; status=%d; retries=%d", method, response.StatusCode, retries)
+		return diagnostic.WithResource(ErrServiceAccessDenied, c.sanitizedRequestURL(path), detail)
 	}
 	if response.StatusCode == http.StatusConflict {
 		data, err := io.ReadAll(io.LimitReader(response.Body, maxConfigSize+1))
